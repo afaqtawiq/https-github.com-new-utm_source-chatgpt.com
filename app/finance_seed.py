@@ -99,6 +99,34 @@ def apply(bundle, actor):
                                   'sha256': k['sha256'][:12]} for k in kept]}
 
 
+def apply_voids(bundle, actor):
+    """Void owner-named drafts only after every expected detail matches; posted records are never touched."""
+    from app import finance_service as service
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+    out = []
+    for v in bundle['voids']:
+        with db() as c:
+            row = c.execute('''SELECT d.id,d.kind,d.status,d.customs_ref,d.amount_minor,p.name party FROM finance_documents d
+                JOIN finance_party_display p ON p.id=d.counterparty_id WHERE d.id=%s''', (v['id'],)).fetchone()
+        e = v['expect']
+        ok = bool(row) and row['kind'] == e['kind'] and row['customs_ref'] == e['customs_ref'] and e['party_contains'] in row['party'] \
+            and row['status'] in ('draft', 'reviewed', 'void')
+        if not ok:
+            out.append({'id': v['id'], 'result': 'skipped_mismatch', 'found': dict(row) if row else None})
+            continue
+        service.void_document(v['id'], actor, {'reason': v['reason']})
+        with db() as c:
+            after = c.execute('SELECT status,reversal_reason FROM finance_documents WHERE id=%s', (v['id'],)).fetchone()
+        out.append({'id': v['id'], 'party': row['party'], 'declaration': row['customs_ref'], 'before': row['status'], 'after': after['status']})
+    if all(o.get('after') == 'void' for o in out):
+        with db() as c:
+            c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+    return {'voids': out}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -109,7 +137,7 @@ def run_all():
         bundle = None
         try:
             bundle = decrypt(path.read_bytes(), key)
-            result = apply(bundle, actor)
+            result = apply_voids(bundle, actor) if 'voids' in bundle else apply(bundle, actor)
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
             if bundle:
