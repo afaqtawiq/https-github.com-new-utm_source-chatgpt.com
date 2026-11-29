@@ -1,0 +1,129 @@
+"""Owner-authorized one-time finance entries delivered as encrypted bundles.
+
+The repository is public, so customer names, amounts and original PDFs travel only inside
+data/finance_seed/*.enc (AES-256-GCM). The key lives in the FINANCE_SEED_KEY service variable.
+Each bundle runs once (system_migrations key), creates DRAFT claims only (posting stays with the
+owner's «نفذ»), keeps the original PDF with each claim, never edits or voids existing records, and
+logs a read-back of what is now kept under the customer card.
+"""
+import base64
+import hashlib
+import json
+import os
+import pathlib
+import threading
+import time
+import uuid
+
+from app.storage import db, utcnow
+
+ROOT = pathlib.Path(__file__).resolve().parents[1] / 'data' / 'finance_seed'
+
+
+def decrypt(blob, key):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    return json.loads(AESGCM(key).decrypt(blob[:12], blob[12:], b'afaq-finance-seed'))
+
+
+def encrypt(bundle, key):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = os.urandom(12)
+    return nonce + AESGCM(key).encrypt(nonce, json.dumps(bundle, ensure_ascii=False).encode(), b'afaq-finance-seed')
+
+
+def _key():
+    raw = os.getenv('FINANCE_SEED_KEY', '').strip()
+    if not raw:
+        return None
+    key = base64.urlsafe_b64decode(raw + '=' * (-len(raw) % 4))
+    return key if len(key) == 32 else None
+
+
+def find_party(c, spec):
+    """Existing counterparty whose name matches; never one whose name carries a forbidden link (e.g. عمران)."""
+    rows = c.execute("SELECT id,name FROM finance_party_display WHERE kind='counterparty' ORDER BY id").fetchall()
+    forbid = [f.lower() for f in spec.get('forbid', [])]
+    for r in rows:
+        low = r['name'].lower()
+        if any(m.lower() in low for m in spec['match']) and not any(f in low for f in forbid):
+            return r['id'], False
+    return None, True
+
+
+def apply(bundle, actor):
+    from app import finance_files, finance_service as service
+    from app.billing_rules import owner_id
+    finance_files.init_storage()
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS finance_seed_runs(key TEXT PRIMARY KEY,status TEXT NOT NULL,updated_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        # One process only; a failed run may be retried on the next start.
+        if not c.execute('''INSERT INTO finance_seed_runs(key,status,updated_at) VALUES(%s,'running',%s)
+                ON CONFLICT(key) DO UPDATE SET status='running',updated_at=EXCLUDED.updated_at
+                WHERE finance_seed_runs.status='failed' RETURNING key''', (bundle['key'], utcnow())).fetchone():
+            return {'already_running_or_done': True}
+        owner = owner_id(c)
+        party, new = find_party(c, bundle['party'])
+        refs = [d['customs_ref'] for d in bundle['documents']]
+        elsewhere = [dict(r) for r in c.execute('''SELECT d.id,d.customs_ref,d.kind,d.status,p.name party FROM finance_documents d
+            JOIN finance_party_display p ON p.id=d.counterparty_id WHERE d.customs_ref = ANY(%s)
+            AND d.status NOT IN ('void','reversed') ORDER BY d.id''', (refs,)).fetchall()]
+    if new:
+        party = service.create_party({'name': bundle['party']['name'], 'identity_ref': bundle['party']['identity_ref'],
+                                      'kind': 'counterparty', 'confirmed': '1'}, actor)
+    out = []
+    for d in bundle['documents']:
+        pdf = base64.b64decode(d['pdf_b64'])
+        if hashlib.sha256(pdf).hexdigest() != d['sha256']:
+            raise ValueError('ملف ' + d['filename'] + ' لا يطابق بصمته')
+        form = {'kind': 'claim', 'currency': 'SAR', 'amount': d['amount'], 'document_date': d['date'],
+                'amount_basis': 'gross', 'source_role': 'detail', 'source_verification': 'recorded',
+                'owner_id': str(owner), 'counterparty_id': str(party), 'source_ref': d['source_ref'],
+                'source_locator': d['source_locator'], 'economic_ref': 'PAYMENT-REQUEST:' + d['customs_ref'] + ':SAR',
+                'source_amount_raw': d['amount_raw'], 'customs_ref': d['customs_ref'], 'notes': d['notes'],
+                'idempotency_key': str(uuid.uuid5(uuid.NAMESPACE_URL, bundle['key'] + ':' + d['customs_ref']))}
+        doc_id = service.create_document(form, actor)
+        with db() as c:
+            fid = finance_files.attach(c, doc_id, d['filename'], pdf, actor, d.get('label', ''))
+        out.append((doc_id, fid))
+    with db() as c:
+        kept = [dict(r) for r in finance_files.for_party(c, party)]
+        name = c.execute('SELECT name FROM finance_party_display WHERE id=%s', (party,)).fetchone()['name']
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+        c.execute("UPDATE finance_seed_runs SET status='done',updated_at=%s WHERE key=%s", (utcnow(), bundle['key']))
+    return {'party_id': party, 'party_name': name, 'party_created': new, 'created': out, 'other_parties_same_declaration': elsewhere,
+            'kept_under_party': [{'doc': k['document_id'], 'declaration': k['customs_ref'], 'date': str(k['document_date']),
+                                  'amount_minor': k['amount_minor'], 'status': k['status'], 'file': k['filename'],
+                                  'sha256': k['sha256'][:12]} for k in kept]}
+
+
+def run_all():
+    key = _key()
+    if not key or not ROOT.is_dir():
+        return
+    from app.prospect_autopilot import system_user
+    actor = system_user()
+    for path in sorted(ROOT.glob('*.enc')):
+        bundle = None
+        try:
+            bundle = decrypt(path.read_bytes(), key)
+            result = apply(bundle, actor)
+            print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
+        except Exception as exc:
+            if bundle:
+                try:
+                    with db() as c:
+                        c.execute("UPDATE finance_seed_runs SET status='failed',updated_at=%s WHERE key=%s AND status='running'",
+                                  (utcnow(), bundle['key']))
+                except Exception:
+                    pass
+            print('FINANCE_SEED_FAILED', path.name, type(exc).__name__, str(exc)[:300], flush=True)
+
+
+def register_worker(app):
+    @app.on_event('startup')
+    def _start():
+        if os.getenv('FINANCE_SEED_KEY'):
+            threading.Thread(target=lambda: (time.sleep(45), run_all()), daemon=True).start()

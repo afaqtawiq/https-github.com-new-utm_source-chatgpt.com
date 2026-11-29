@@ -190,6 +190,10 @@ from app.finance_schema import init_storage as init_finance_storage
 init_finance_storage()
 from app.finance_workspace import router as finance_workspace_router
 app.include_router(finance_workspace_router)
+from app import finance_files, finance_seed
+finance_files.init_storage()
+app.include_router(finance_files.router)
+finance_seed.register_worker(app)
 
 from app.whatsapp_agent import router as whatsapp_agent_router, register_worker as register_whatsapp_agent_worker
 app.include_router(whatsapp_agent_router)
