@@ -399,7 +399,8 @@ def tool_shipment_file(c, a):
     # for HLCUSGN2610BKGW9 instead of tracking it). Not again within 6 hours of the last check.
     try:
         found = shipment_files.find(q)
-        if len(found) == 1 and found[0].get('bill_no') and found[0].get('stage') not in ('arrived', 'released', 'delivered', 'closed'):
+        if (len(found) == 1 and found[0].get('bill_no') and found[0].get('stage') in ('booked', 'arriving')
+                and not found[0].get('declaration_no')):  # once declared/arrived the arrival date is no longer the question
             f = found[0]
             recent = c.execute('''SELECT eta FROM shipment_tracks WHERE ref=%s AND checked_at > NOW() - INTERVAL '6 hours' ''',
                                (f['bill_no'],)).fetchone() if c.execute("SELECT to_regclass('shipment_tracks') t").fetchone()['t'] else None

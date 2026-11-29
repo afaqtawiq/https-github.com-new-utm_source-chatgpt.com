@@ -77,6 +77,20 @@ def seed(c):
                                                                    ' — فُتح الملف من البوليصة وتتبع ميرسك'], ensure_ascii=False), now, now))
 
 
+def broker_name(name):
+    """The broker as read from a declaration. Misread forms of «آفاق طويق» become «آفاق طويق (نحن)»."""
+    import difflib
+    raw = re.sub(r'\s+', ' ', str(name or '')).strip()
+    t = re.sub(r'[^ء-ي]', '', _fold(raw).replace('مؤسسه', '').replace('للتخليص', '').replace('الجمركي', ''))
+    target = 'افاقطويق'
+    if t and re.search(r'طويق|طريق|افاق|فاق|فاط', t):
+        best = max(difflib.SequenceMatcher(None, t[i:i + len(target) + 2], target).ratio()
+                   for i in range(max(1, len(t) - len(target) + 1)))
+        if best >= 0.65:
+            return 'آفاق طويق (نحن)' + (f' — مقروء في المستند: «{raw}»' if 'طويق' not in raw else '')
+    return raw
+
+
 def _clean(v, n=200):
     return ' '.join(str(v or '').split())[:n]
 
@@ -221,11 +235,23 @@ def find(query):
     words = [w for w in _fold(q).split() if len(w) > 1 and w not in {_fold(x) for x in STOP}]
     if not words:
         return []
+    from app.shipment_tracking import PORT_ALIASES, port_code
+    want = port_code(q)
+    rest = words
+    if want:  # the port is matched by its code on pod/pol (Arabic ↔ English); the other words as usual
+        alias_words = {_fold(w) for a in PORT_ALIASES[want] for w in a.split()} | {'ميناء', 'port', 'عبد'}
+        rest = [w for w in words if w not in alias_words and not any(w in a for a in alias_words)]
     hits = []
     for r in rows:
+        codes = {port_code(r.get('pod')), port_code(r.get('pol'))} - {''}
+        need = words
+        if want and codes:
+            if want not in codes:
+                continue
+            need = rest
         hay = _fold(' '.join(str(r.get(k) or '') for k in ('customer', 'contact_name', 'email', 'pol', 'pod', 'shipper', 'goods',
                                                            'broker', 'notes', 'vessel', 'shipping_line', 'bill_no')))
-        if all(w in hay for w in words):
+        if all(w in hay for w in need):
             hits.append(r)
     return hits[:12]
 
@@ -341,7 +367,7 @@ def card(r):
              f"🧱 الحاويات ({len(boxes)}): " + ('، '.join(boxes) if boxes else '—'),
              movement_line(r),
              (f"🧾 البيان: {r['declaration_no']}" if r.get('declaration_no') else '🧾 البيان: لم يُسجل بعد'),
-             (f"🏢 المخلص/المكتب المفوّض: {r['broker']}" if r.get('broker') else ''),
+             (f"🏢 المخلص/المكتب المفوّض: {broker_name(r['broker'])}" if r.get('broker') else ''),
              ('📎 المستندات المحفوظة: ' + (documents_text(r['bill_no']) or 'لا يوجد — ارفع البوليصة ليحفظها الملف')),
              f'📍 المرحلة: {label}', f'➡️ الخطوة التالية: {nxt}',
              (f"📝 ملاحظات: {r['notes']}" if r.get('notes') else '')]
@@ -390,7 +416,7 @@ def update(query, stage='', declaration_no='', phone='', contact_name='', email=
         changes.append('ملاحظة')
     extra = ''
     if broker:
-        sets['broker'] = _clean(broker, 120)
+        sets['broker'] = _clean(broker_name(broker), 160)
         changes.append('المكتب المفوّض: ' + sets['broker'])
     if pod:
         sets['pod'] = _clean(pod, 60)

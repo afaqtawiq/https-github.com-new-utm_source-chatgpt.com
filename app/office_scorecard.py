@@ -86,3 +86,82 @@ def text(days=7, now=None):
         ('ملفات بلا موعد وصول', g.get('files_no_eta')), ('ملفات بلا بند جمركي', g.get('files_no_hs'))) if v is not None))
     lines.append('«أنجزه بنفسه» = رد بدون طلب موافقة وبدون «تعذر»؛ يُراجع بالعيّنة قبل منح أي قسم صلاحية الإرسال المباشر.')
     return '\n'.join(lines)
+
+
+# ---------- daily review by هند (الإدارة) ----------
+# Owner, 27 Nov 2026: «بما انو هند مدير ادارة المفروض هي الترسل» — the daily summary of the office's mistakes comes from
+# هند, the administration manager, every evening (20:30 Riyadh), only on days with work.
+
+CORRECTION = re.compile(r'غلط|خطأ|تصحيح|صحح|ليش|ما فهم|مافهم|ما يعرف|مايعرف|ما عندو|ماعنده|ما مرو|مرت عليك|قلت لك|كيف ما', re.I)
+REVIEW_HOUR = (20, 30)
+
+
+def daily_review(day=None):
+    """(text, has_work). Mistakes of the day: replies that failed, owner corrections, codes still waiting."""
+    from app.virtual_office import DEPARTMENTS
+    day = day or dt.datetime.now(RIYADH).date()
+    start = dt.datetime.combine(day, dt.time(0), RIYADH)
+    with db() as c:
+        try:
+            c.execute('SAVEPOINT score')
+            rows = c.execute('''SELECT department, channel, author, command, reply, created_at FROM office_messages
+                WHERE created_at >= %s AND created_at < %s ORDER BY id''', (start, start + dt.timedelta(days=1))).fetchall()
+            c.execute('RELEASE SAVEPOINT score')
+        except Exception:
+            c.execute('ROLLBACK TO SAVEPOINT score')
+            rows = []
+    if not rows:
+        return '', False
+    person = {k: d.get('person') or d['name'] for k, d in DEPARTMENTS.items()}
+    fails = [r for r in rows if FAIL.search(r['reply'] or '')]
+    fixes = [r for r in rows if r['channel'] in ('المنصة', 'واتساب') and CORRECTION.search(r['command'] or '')]
+    codes = [r for r in rows if CODE.search(r['reply'] or '')]
+    short = lambda t, n=110: ' '.join(str(t or '').split())[:n]
+    lines = [f'🗂️ مراجعة شغل المكتب اليوم {day:%d/%m} — {len(rows)} طلب']
+    if fixes:
+        lines.append(f'✋ صحّحتهم أنت ({len(fixes)}):')
+        lines += [f"• {person.get(r['department'], r['department'])}: «{short(r['command'])}»" for r in fixes[:6]]
+    if fails:
+        lines.append(f'⚠️ ما قدروا يخلّصونه ({len(fails)}):')
+        lines += [f"• {person.get(r['department'], r['department'])} ({r['channel']}): «{short(r['command'], 80)}» ← «{short(r['reply'], 90)}»"
+                  for r in fails[:6]]
+    if codes:
+        lines.append(f'⏳ تنتظر موافقتك بـ«نفذ»: {len(codes)} (' + '، '.join(sorted({person.get(r["department"], "") for r in codes})) + ')')
+    if not (fixes or fails):
+        lines.append('✅ ما فيه أخطاء مسجلة اليوم.')
+    lines.append('— هند (الإدارة)')
+    return '\n'.join(lines), True
+
+
+def _claim(day):
+    with db() as c:
+        c.execute('CREATE TABLE IF NOT EXISTS office_daily_reviews(day DATE PRIMARY KEY, sent_at TIMESTAMPTZ NOT NULL)')
+        return bool(c.execute('INSERT INTO office_daily_reviews(day,sent_at) VALUES(%s,NOW()) ON CONFLICT DO NOTHING RETURNING day',
+                              (day,)).fetchone())
+
+
+def register_worker(app):
+    import asyncio
+    from starlette.concurrency import run_in_threadpool
+
+    async def loop():
+        await asyncio.sleep(90)
+        while True:
+            try:
+                now = dt.datetime.now(RIYADH)
+                if (now.hour, now.minute) >= REVIEW_HOUR:
+                    text, work = await run_in_threadpool(daily_review, now.date())
+                    if work and await run_in_threadpool(_claim, now.date()):
+                        from app.owner_briefing import deliver
+                        await deliver(text)
+                        from app import virtual_office
+                        await run_in_threadpool(virtual_office.log, 'admin', 'مراجعة يومية', 'هند', 'مراجعة شغل المكتب اليوم', text)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print('OFFICE_DAILY_REVIEW', type(exc).__name__, str(exc)[:160], flush=True)
+            await asyncio.sleep(600)
+
+    @app.on_event('startup')
+    async def start():
+        app.state.office_daily_review = asyncio.create_task(loop())
