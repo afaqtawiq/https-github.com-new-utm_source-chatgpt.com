@@ -70,7 +70,14 @@ def detail(doc_id: int, request: Request):
     session = auth(request)
     data=list(service.detail_data(doc_id))
     if not session['can_view_profit']:data[2]=[a for a in data[2] if not a['action'].startswith('closing_')]
-    return HTMLResponse(view.render_document(session, *data), headers={'Cache-Control':'no-store'})
+    page = view.render_document(session, *data)
+    from app import finance_files
+    from app.storage import db
+    with db() as c:
+        files = finance_files.section(c, doc_id)
+    if files:
+        page = page.replace('</main>', files + '</main>', 1)
+    return HTMLResponse(page, headers={'Cache-Control':'no-store'})
 
 
 @router.get('/finance/documents/{doc_id}/claim', response_class=HTMLResponse)
