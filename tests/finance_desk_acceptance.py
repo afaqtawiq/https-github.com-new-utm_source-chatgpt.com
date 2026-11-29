@@ -71,7 +71,7 @@ def run():
 
     ck = fd.checks(as_of)  # (before posting)
     assert 'قد تكون مكررة' in ck and 'مصروفات 700.00' in ck and 'مسودات عمرها أكثر من 7 أيام' not in ck
-    later = fd.checks(dt.date(2026, 12, 5))  # the same drafts, 10 days on: now unposted for more than 7 days
+    later = fd.checks(dt.date.today() + dt.timedelta(days=10))  # the same drafts, 10 days on: now unposted for more than 7 days
     assert 'مسودات عمرها أكثر من 7 أيام' in later and 'سندات قبض: 1 بقيمة 900.00' in later
     assert '1 مطالبة مرحّلة بدون رقم فاتورة ولا رقم بيان' in ck
 
