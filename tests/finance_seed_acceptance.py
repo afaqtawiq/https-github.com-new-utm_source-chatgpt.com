@@ -68,6 +68,15 @@ def run():
         raise AssertionError('files must be immutable')
     except Exception as exc:
         assert 'immutable' in str(exc)
+    # The owner then asks to void the wrong عمران draft: a mismatched expectation touches nothing.
+    bad = finance_seed.apply_voids({'key': 'fixture_void_bad', 'voids': [{'id': prior, 'reason': 'x',
+        'expect': {'kind': 'claim', 'customs_ref': '900005', 'party_contains': 'عمران'}}]}, actor)
+    assert bad['voids'][0]['result'] == 'skipped_mismatch'
+    good = finance_seed.apply_voids({'key': 'fixture_void', 'voids': [{'id': prior, 'reason': 'owner: not عمران',
+        'expect': {'kind': 'claim', 'customs_ref': '900003', 'party_contains': 'عمران'}}]}, actor)
+    assert good['voids'][0]['after'] == 'void' and finance_seed.apply_voids({'key': 'fixture_void', 'voids': []}, actor) == {'already_applied': True}
+    with db() as c:
+        assert c.execute("SELECT COUNT(*) n FROM finance_documents WHERE status='void'").fetchone()['n'] == 1
     # A second run in another process finds the customer by name and adds nothing.
     with db() as c:
         assert finance_seed.find_party(c, b['party']) == (r['party_id'], False)
