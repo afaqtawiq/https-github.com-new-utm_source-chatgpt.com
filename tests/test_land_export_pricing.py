@@ -47,7 +47,7 @@ def test_existing_prices_and_transport_routes_are_unchanged():
     assert tiers == {1: 400, 2: 250, 6: 200}
     assert routes == {
         'من ميناء جدة الإسلامي إلى جدة (الخمرة)': 900,
-        'من ميناء جدة الإسلامي إلى الرياض': 4500,
+        'من ميناء جدة الإسلامي إلى الرياض': 4800,
         'من ميناء جدة الإسلامي إلى الخرج': 4600,
         'من ميناء جدة الإسلامي إلى القصيم': 4500,
         'من ميناء الملك عبدالله (رابغ) إلى الرياض': 6000,
@@ -135,7 +135,7 @@ def test_legacy_container_calculation_unchanged(monkeypatch, n, expected):
     tiers, routes = prospects.price_table()
     monkeypatch.setattr(calculator, 'prices', lambda: {'tiers': tiers, 'routes': routes})
     assert calculator.compute('clearance', '', n) == (n, expected, 0)
-    assert calculator.compute('both', 'من ميناء جدة الإسلامي إلى الرياض', n) == (n, expected, n * 4500)
+    assert calculator.compute('both', 'من ميناء جدة الإسلامي إلى الرياض', n) == (n, expected, n * 4800)
 
 
 def test_calculator_explicitly_excludes_land_export_and_explains_its_fee(monkeypatch):
@@ -181,7 +181,7 @@ elems.scope.value='containers';elems.n.value='1';elems.route.value='من مين�
 const document={getElementById:id=>elems[id],querySelectorAll:()=>[]};
 """
     checks = r"""
-assert.equal(elems.tot.textContent,'4,900 ريال');
+assert.equal(elems.tot.textContent,'5,200 ريال');
 assert.equal(elems.exportResult.hidden,true);
 for (let i=0;i<3;i++) {
  elems.scope.value='land_export';elems.scope.oninput();
@@ -196,7 +196,7 @@ for (let i=0;i<3;i++) {
  assert.equal(elems.containerOptions.hidden,false);
  assert.equal(elems.leadForm.hidden,false);
  assert.equal(elems.exportResult.hidden,true);
- assert.equal(elems.tot.textContent,'32,900 ريال');
+ assert.equal(elems.tot.textContent,'35,000 ريال');
 }
 """
     subprocess.run([node, '-e', harness + script + checks], check=True, capture_output=True, text=True)

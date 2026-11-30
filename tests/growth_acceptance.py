@@ -84,7 +84,7 @@ def run():
                                               'route': 'من ميناء جدة الإسلامي إلى الرياض', 'containers': 3, 'source': 'social'})
         assert ok.status_code == 200, ok.text
         link = ok.json()['whatsapp']
-        assert link.startswith('https://wa.me/966507665873?text=') and '14%2C250' in link
+        assert link.startswith('https://wa.me/966507665873?text=') and '15%2C150' in link
         assert client.post('/price/lead', json={'company': 'x', 'phone': '1', 'service': 'both'}).status_code == 400
         assert client.post('/price/lead', json={'company': 'بوت', 'phone': '0551234567', 'service': 'both', 'website': 'x'}).status_code == 400
         for _ in range(4):
@@ -92,7 +92,7 @@ def run():
         assert client.post('/price/lead', json={'company': 'مؤسسة النخبة', 'phone': '0551234567', 'service': 'clearance'}).status_code == 429
     with db() as c:
         row = c.execute('SELECT * FROM price_leads ORDER BY id LIMIT 1').fetchone()
-    assert row['phone'] == '966551234567' and row['total'] == 3 * 250 + 3 * 4500 and row['source'] == 'social'
+    assert row['phone'] == '966551234567' and row['total'] == 3 * 250 + 3 * 4800 and row['source'] == 'social'
 
 
 def main():

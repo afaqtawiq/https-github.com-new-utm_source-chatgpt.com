@@ -9,7 +9,7 @@ with patch.dict(sys.modules, {'app.storage': _storage}):
 def test_prices_come_from_approved_knowledge():
     tiers, routes = pr.price_table()
     assert tiers == {1: 400, 2: 250, 6: 200}
-    assert routes['من ميناء جدة الإسلامي إلى الرياض'] == 4500
+    assert routes['من ميناء جدة الإسلامي إلى الرياض'] == 4800
 
 
 def test_quote_tiers_and_unknown_route():

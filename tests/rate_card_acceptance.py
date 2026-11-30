@@ -63,7 +63,7 @@ def run():
         reply, _ = driver_quotes.capture(phone, price)
         assert 'تم تسجيل سعرك' in reply and first['destination'] in reply
     text = rate_card.card()
-    assert 'من ميناء جدة الإسلامي إلى الرياض: 4,500 ريال' in text
+    assert 'من ميناء جدة الإسلامي إلى الرياض: 4,800 ريال' in text
     line = [l for l in text.split('\n') if 'الدمام إلى الرياض' in l][0]
     assert '3 سعر' in line and 'الوسيط 2,500' in line and 'مقترح للعميل 2,900' in line, line
     assert 'من ميناء جدة الإسلامي إلى المدينة المنورة: ما وصلت أسعار بعد' in text
@@ -76,7 +76,7 @@ def run():
     again = rate_card.approve('ميناء الملك عبدالعزيز بالدمام', 'الرياض', '3000', 'المدير')
     assert '(كان 2,900)' in again
     _, routes = prospect_replies.price_table()
-    assert routes['من ميناء الملك عبدالعزيز بالدمام إلى الرياض'] == 3000 and routes['من ميناء جدة الإسلامي إلى الرياض'] == 4500
+    assert routes['من ميناء الملك عبدالعزيز بالدمام إلى الرياض'] == 3000 and routes['من ميناء جدة الإسلامي إلى الرياض'] == 4800
     assert 'من ميناء الملك عبدالعزيز بالدمام إلى الرياض: 3,000 ريال' in rate_card.approved_text()
     from app import price_calculator
     assert price_calculator.compute('transport', 'من ميناء الملك عبدالعزيز بالدمام إلى الرياض', 2)[2] == 6000
