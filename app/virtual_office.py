@@ -78,10 +78,15 @@ DEPARTMENTS = {
                  'وتسجّل المؤسسة في منصات النقل (transport_platforms / platform_signup): أي دعوة تسجيل تصل تُحفظ تلقائيًا، والتسجيل بأمر المدير فقط، '
                  'وجهاز العمل يعبئ البيانات ويرفع المستندات والمدير يكتب كلمة المرور ويضغط الإرسال بنفسه. '
                  'وتبني شبكة الناقلين الشركاء: شركات النقل شركاء وليست عملاء؛ تدعوها لإرسال أنواع شاحناتها ومساراتها وأسعارها '
-                 '(carrier_invite برمز «نفذ» واحد لكل دفعة) وتتابع ردودها (carrier_partners) وتقارن أسعارها بجدول الأسعار.'),
+                 '(carrier_invite برمز «نفذ» واحد لكل دفعة) وتتابع ردودها (carrier_partners) وتقارن أسعارها بجدول الأسعار. '
+                 'وأنت مسؤول أسعار السوق (قرار المالك 30 نوفمبر 2026: «نواكب السوق»): أي عرض سعر من مورد نقل أو ناقل شريك (PDF أو جدول أو رسالة) '
+                 'أو سعر يسمعه المالك أو الفريق تسجله فورًا لكل مسار بأداة market_price_record (المصدر والتاريخ)، وردود السائقين تُجمع تلقائيًا. '
+                 'سؤال «أسعار السوق» أو «هل أسعارنا مناسبة» = market_watch: سعرنا مقابل السوق لكل مسار (خسارة، هامش ضعيف، أعلى من السوق، مناسب، بدون سعر سوق). '
+                 'المسارات بدون سعر سوق حديث تجهّز لها مسحًا من السائقين بـ rate_card_survey مع stale=true (رمز «نفذ» واحد). '
+                 'كل أحد صباحًا يوصل المالك تقرير السوق منك. لا تغيّر سعرًا معتمدًا: تعرض الفرق وتقترح، والقرار للمالك.'),
         'tools': ('add_driver', 'load_offer', 'broadcast_load', 'negotiate_owner', 'assign_driver', 'load_acceptances', 'approve_owner_load',
                   'owner_load_status', 'broadcast_status', 'stop_broadcast', 'driver_price_request', 'driver_prices', 'rate_card', 'rate_card_survey',
-                  'approve_route_price', 'carrier_invite', 'carrier_partners', 'send_whatsapp',
+                  'approve_route_price', 'carrier_invite', 'carrier_partners', 'send_whatsapp', 'market_watch', 'market_price_record',
                   'transport_platforms', 'platform_signup', 'company_profile'),
         'actions': (('🌐 منصات النقل وحالة التسجيل', 'وش وضع منصات النقل؟'),
                     ('📝 سجّل في كل المنصات الجديدة', 'سجّل في كل المنصات الجديدة'),

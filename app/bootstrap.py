@@ -147,6 +147,8 @@ from app.office_scorecard import register_worker as register_office_review
 register_office_review(app)
 from app.clearance_handoff import register_worker as register_clearance_handoff
 register_clearance_handoff(app)
+from app.market_watch import register_worker as register_market_watch
+register_market_watch(app)
 app.include_router(readiness_router)
 
 from app.spacemail import router as spacemail_router, register_worker as register_spacemail_worker
