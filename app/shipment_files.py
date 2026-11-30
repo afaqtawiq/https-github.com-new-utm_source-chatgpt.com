@@ -171,7 +171,18 @@ def upsert_from_document(fields, source='مستند ملاحي'):
                        data['pod'], data['movement'], data['destination'], eta, json.dumps(boxes),
                        _log(None, f'فُتح الملف من {source}'), now, now))
             _start_flow(bill)
-        return c.execute('SELECT * FROM shipment_files WHERE bill_no=%s', (bill,)).fetchone()
+        out = c.execute('SELECT * FROM shipment_files WHERE bill_no=%s', (bill,)).fetchone()
+    _handoff(bill)
+    return out
+
+
+def _handoff(bill):
+    """Sultan checks the B/L and hands Faisal the shipment (app.clearance_handoff), in the background."""
+    try:
+        from app import clearance_handoff
+        clearance_handoff.auto(bill)
+    except Exception as exc:
+        print('CLEARANCE_HANDOFF_HOOK', type(exc).__name__, str(exc)[:120], flush=True)
 
 
 def _start_flow(bill):
@@ -204,6 +215,7 @@ def from_tracking(ref, info):
                   (info.get('eta'), info.get('vessel') or '', stage,
                    _log(row, 'تتبع: ' + ('وصلت' if info.get('arrived') else 'الوصول ' + (info['eta'].astimezone(RIYADH).strftime('%d/%m %H:%M') if info.get('eta') else '—'))),
                    utcnow(), row['id']))
+    _handoff(row['bill_no'])
 
 
 def _fold(text):
@@ -369,9 +381,16 @@ def card(r):
              (f"🧾 البيان: {r['declaration_no']}" if r.get('declaration_no') else '🧾 البيان: لم يُسجل بعد'),
              (f"🏢 المخلص/المكتب المفوّض: {broker_name(r['broker'])}" if r.get('broker') else ''),
              ('📎 المستندات المحفوظة: ' + (documents_text(r['bill_no']) or 'لا يوجد — ارفع البوليصة ليحفظها الملف')),
-             f'📍 المرحلة: {label}', f'➡️ الخطوة التالية: {nxt}',
+             f'📍 المرحلة: {label}', f'➡️ الخطوة التالية: {nxt}', _handoff_line(r),
              (f"📝 ملاحظات: {r['notes']}" if r.get('notes') else '')]
     return '\n'.join(x for x in lines if x)
+
+
+def _handoff_line(r):
+    if r.get('stage') in ('released', 'trucking', 'delivered', 'returned', 'closed'):
+        return ''
+    from app import clearance_handoff
+    return clearance_handoff.latest_line(r['bill_no'])
 
 
 def lookup_text(query):

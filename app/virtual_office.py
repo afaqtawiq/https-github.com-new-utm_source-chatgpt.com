@@ -26,7 +26,8 @@ router = APIRouter()
 RIYADH = dt.timezone(dt.timedelta(hours=3))
 _READY = False
 
-COMMON = ('search', 'list_recent', 'report', 'ask_document', 'ask_colleague', 'shipment_file', 'shipment_file_update', 'shipment_workflow')
+COMMON = ('search', 'list_recent', 'report', 'ask_document', 'ask_colleague', 'shipment_file', 'shipment_file_update', 'shipment_workflow',
+          'clearance_handoff')
 DEPARTMENTS = {
     'clearance': {
         'person': 'فيصل', 'model': 'suit_male',
@@ -48,7 +49,10 @@ DEPARTMENTS = {
                  'سؤال «وش صار في شحنة … وكيف أتابعها ومع مين»: افتح ملف الشحنة (shipment_file) بأي معلومة يذكرها المالك (الميناء، العميل، '
                  'البوليصة) ولا تطلب منه رقمًا قبل البحث. إذا الشحنة عندها بيان أو وصلت فلا تبحث عن موعد وصول: الأولوية مرحلة البيان '
                  '(معاينة، رسوم، فسح)، والأرضيات المتراكمة، ومطابقة البند للبضاعة، ثم أعطِ خطوات المتابعة بالاسم: من يحضر المعاينة، '
-                 'ومن يسدد، ومع أي وكيل ملاحي يُطلب أمر التسليم، ومن ينقل. «آفاق طويق» المقروءة خطأً في المستندات الممسوحة هي نحن، لا تعتبرها مكتبًا آخر.'),
+                 'ومن يسدد، ومع أي وكيل ملاحي يُطلب أمر التسليم، ومن ينقل. «آفاق طويق» المقروءة خطأً في المستندات الممسوحة هي نحن، لا تعتبرها مكتبًا آخر. '
+                 'سلطان (الملاحة) يسلّمك كل شحنة بـ«تسليم الملاحة» (clearance_handoff): اقرأه أولًا قبل أي عمل على الشحنة. إذا معلومة ملاحية ناقصة '
+                 '(الوصول، السفينة، ميناء التفريغ، الحاويات، آخر يوم مجاني) شغّل clearance_handoff (يعيد التتبع باسم سلطان) ولا تسأل المالك عنها؛ '
+                 'وأنت تكمّل ما يخصك: البند، نوع البيان، المستندات الناقصة من العميل، وتقديم البيان قبل الوصول بـ48 ساعة.'),
         'tools': ('saber_certificate', 'tariff', 'import_requirements', 'saber_exemptions', 'clearance_expert', 'zatca_rules', 'port_storage', 'customs_question', 'update_declaration', 'shipment_status', 'add_shipment', 'fasah_tracking',
                   'fasah_importer_phone', 'fasah_authorizations', 'open_fasah', 'fasah_containers', 'runner_task', 'runner_status', 'runner_stop',
                   'runner_deny', 'fasah_billing', 'fasah_fill'),
@@ -94,7 +98,10 @@ DEPARTMENTS = {
                  'لا تقل «ما عندنا وكيل للمسار» ولا تطلب أسماء أو إيميلات قبل تشغيل الأداة. '
                  'أي رقم بوليصة أو حاوية أو سؤال «متى توصل»: شغّل track_shipment أولًا (يقرأ صفحة الخط مباشرة ويتابع التحويل للسفينة الثانية)، '
                  'ولا تقترح مراسلة الوكيل أو جهاز آفاق طويق قبل ما ترجع نتيجتها بلا موعد. افصل دائمًا الوصول المتوقع (تقديري) عن التفريغ الفعلي، '
-                 'وآخر يوم مجاني يتأكد من الخط الملاحي أو المحطة.'),
+                 'وآخر يوم مجاني يتأكد من الخط الملاحي أو المحطة. '
+                 'مسؤوليتك (قرار المالك 30 نوفمبر 2026): تشيك كل بوليصة وتاريخ وصولها وتسلّم فيصل (التخليص) معلومات كافية عن الشحنة بأداة '
+                 'clearance_handoff: البوليصة مقابل التتبع (ميناء التفريغ، السفينة، أرقام الحاويات)، الوصول المتوقع منفصل عن التفريغ الفعلي، '
+                 'آخر يوم مجاني، العميل وتواصله، البضاعة، والمستندات. أي نقص من جهة الملاحة تكمّله أنت قبل ما تقول إن الشحنة جاهزة لفيصل.'),
         'tools': ('track_container', 'container_update', 'containers_status', 'container_line', 'line_tariff',
                   'free_time_extension', 'free_time_result', 'detention_claim', 'detention_exposure', 'port_storage',
                   'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request'),
