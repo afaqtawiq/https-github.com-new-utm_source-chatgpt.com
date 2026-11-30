@@ -53,6 +53,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {}}},
     {'name': 'shipment_file', 'description': 'The shared SHIPMENT FILE (one per bill of lading): customer/consignee and HOW TO CONTACT them (name, phone, email), shipper, goods, vessel, ETA, containers, declaration, current stage and next step with the responsible department. query = bill no, container no, declaration no, customer name or phone. query «اللوحة»/«board» = all open files by stage. Use it FIRST whenever someone asks who owns a shipment or how to reach the customer.',
      'input_schema': {'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query']}},
+    {'name': 'clearance_handoff', 'description': 'HAND-OVER from the shipping desk (سلطان) to clearance (فيصل) for one bill of lading: Sultan checks the B/L against live tracking (arrival expected vs actual discharge, port of discharge, vessel, containers matched) and hands Faisal everything needed to clear it (customer + contact, goods/HS, import/transit, last free day, documents held/missing) with what is missing and who completes it, and the next steps. query = bill no, container, customer or port. Sultan: run it after every B/L or tracking. Faisal: read it before working a shipment; if shipping facts are missing, run it (it re-tracks) instead of asking the owner.',
+     'input_schema': {'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query']}},
     {'name': 'declaration_info', 'description': 'For given declaration number(s): what the agent read from FASAH (date, details text), whether it was recognised as سلة الرحائب, and its billing status. Use it when the manager says a declaration belongs to a party but is not counted.',
      'input_schema': {'type': 'object', 'properties': {'numbers': {'type': 'string'}}, 'required': ['numbers']}},
     {'name': 'fasah_count', 'description': 'EXACT number of an importer/exporter declarations in FASAH for a month, read live from FASAH by the desktop runner (list filtered by the name). Use it for «كم بيان استيراد لسلة الرحائب شهر نوفمبر». party = name as in FASAH (e.g. سلة)، which = import|export، month = YYYY-MM. If a reading for the same request finished in the last 90 minutes the tool returns that exact number at once, and if one is still running it says so — ALWAYS call this tool for «كم العدد/كم بيان» and quote its number first; never start the question over. refresh=true only when the owner asks for a fresh reading.',
@@ -419,6 +421,34 @@ def tool_shipment_file(c, a):
     except Exception as exc:
         print('SHIPMENT_FILE_TRACK_NOW', type(exc).__name__, str(exc)[:160], flush=True)
     return text
+
+
+def tool_clearance_handoff(c, a):
+    from app import clearance_handoff, shipment_files
+    q = str(a.get('query') or '').strip()
+    found = shipment_files.find(q)
+    if not found:
+        return shipment_files.lookup_text(q)
+    if len(found) > 1:
+        return 'لقيت أكثر من ملف؛ حدد البوليصة: ' + '، '.join(f"{x['bill_no']} ({(x['customer'] or '؟')[:30]})" for x in found[:8])
+    f = found[0]
+    live = ''
+    if f.get('stage') in ('booked', 'arriving') and not f.get('declaration_no'):
+        try:
+            recent = c.execute("""SELECT 1 FROM shipment_tracks WHERE upper(ref)=%s AND checked_at > NOW() - INTERVAL '6 hours'""",
+                               (f['bill_no'],)).fetchone() if c.execute("SELECT to_regclass('shipment_tracks') t").fetchone()['t'] else None
+            if not recent:
+                from app import shipment_tracking, transport_desk
+                boxes = json.loads(f.get('containers') or '[]')
+                live = transport_desk.run_async(lambda: shipment_tracking.track(
+                    f['bill_no'], f.get('shipping_line') or '', 'سلطان', chat=CHAT.get(), vessel=f.get('vessel') or '',
+                    voyage=f.get('voyage') or '', containers=boxes[:10]), timeout=240) or ''
+                f = c.execute('SELECT * FROM shipment_files WHERE bill_no=%s', (f['bill_no'],)).fetchone() or f
+        except Exception as exc:
+            print('CLEARANCE_HANDOFF_TRACK', type(exc).__name__, str(exc)[:160], flush=True)
+    text, ready, gaps = clearance_handoff.build(f)
+    clearance_handoff.save(f, text, ready, gaps)
+    return text + ('\n\n— تتبع مباشر الآن —\n' + live if live else '')
 
 
 def tool_shipment_file_update(c, a):
