@@ -127,6 +127,20 @@ def apply_voids(bundle, actor):
     return {'voids': out}
 
 
+def apply_market(bundle):
+    """Supplier offers (business-sensitive) recorded as market prices, once."""
+    from app import market_watch
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+    out = [market_watch.record(p['origin'], p['destination'], p['price'], p.get('source', ''), p.get('kind', 'supplier'),
+                               p.get('observed_on'), p.get('note', ''), p.get('vehicle', ''), 'المالك') for p in bundle['market_prices']]
+    with db() as c:
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+    return {'market_prices': out}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -137,7 +151,8 @@ def run_all():
         bundle = None
         try:
             bundle = decrypt(path.read_bytes(), key)
-            result = apply_voids(bundle, actor) if 'voids' in bundle else apply(bundle, actor)
+            result = (apply_voids(bundle, actor) if 'voids' in bundle else apply_market(bundle) if 'market_prices' in bundle
+                      else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
             if bundle:

@@ -191,8 +191,20 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'origin': {'type': 'string'}, 'destination': {'type': 'string'}, 'cargo': {'type': 'string'}, 'loading_date': {'type': 'string'}, 'vehicle_type': {'type': 'string'}, 'limit': {'type': 'string'}}, 'required': ['origin', 'destination', 'cargo']}},
     {'name': 'rate_card', 'description': 'Transport rate card: every approved customer price per lane, plus the lanes still being priced with the drivers\' market prices (lowest/median/count, last 60 days) and a suggested customer price. Use for «جدول الأسعار» «أسعار المسارات» «وش المسارات الناقصة».',
      'input_schema': {'type': 'object', 'properties': {}}},
+    {'name': 'market_watch', 'description': 'MARKET PRICES vs OUR PRICES on every transport lane: our approved customer price against the market cost (drivers\' answers of the last 45 days, the latest offer of each transport supplier / partner carrier, prices heard by the team) with a verdict per lane: 🔴 loss, 🟠 thin margin, 🟡 far above the market, 🟢 fine, 🔵 not priced by us (suggested price), ⚪ no recent market price. Use for «أسعار السوق» «نواكب السوق» «هل أسعارنا مناسبة» «قارن أسعارنا بالسوق».',
+     'input_schema': {'type': 'object', 'properties': {}}},
+    {'name': 'market_price_record', 'description': 'Record market prices per lane from a transport supplier offer (quotation PDF/table), a partner carrier reply, a driver, or a price the owner/team heard. One entry per lane. kind: supplier / carrier / driver / owner. observed_on = the offer date (YYYY-MM-DD). Read the attached offer (ask_document) first and record EVERY lane in it; do not change our approved prices (that is approve_route_price / the owner).',
+     'input_schema': {'type': 'object', 'properties': {'source': {'type': 'string', 'description': 'supplier/carrier name'},
+                                                       'kind': {'type': 'string', 'enum': ['supplier', 'carrier', 'driver', 'owner']},
+                                                       'observed_on': {'type': 'string'}, 'note': {'type': 'string'},
+                                                       'prices': {'type': 'array', 'items': {'type': 'object', 'properties': {
+                                                           'origin': {'type': 'string'}, 'destination': {'type': 'string'},
+                                                           'price': {'type': 'number'}, 'vehicle': {'type': 'string'}},
+                                                           'required': ['origin', 'destination', 'price']}}},
+                      'required': ['prices']}},
     {'name': 'rate_card_survey', 'description': 'Manager only. Ask the registered drivers for their price on ALL lanes missing from the approved price list (Dammam port → Riyadh/Jubail/Qassim, Jeddah port → Makkah/Madinah/Dammam/Abha, Riyadh → Dammam curtain trailer) with ONE «نفذ» code; each driver is asked about one lane only. Use for «اجمع أسعار المسارات الناقصة» «مسح الأسعار». Results: rate_card / driver_prices.',
-     'input_schema': {'type': 'object', 'properties': {'per_lane': {'type': 'integer'}}}},
+     'input_schema': {'type': 'object', 'properties': {'per_lane': {'type': 'integer'},
+                                                       'stale': {'type': 'boolean', 'description': 'true = survey the lanes with no recent market price (from market_watch), e.g. «امسح أسعار المسارات القديمة»'}}}},
     {'name': 'approve_route_price', 'description': 'Manager only. Approve a CUSTOMER transport price for a lane not in the base price list (e.g. «اعتمد سعر مسار ميناء الدمام إلى الرياض 2800»). It immediately joins quotes, the /price calculator and the customer agent. price in SAR for a truck up to 27 t.',
      'input_schema': {'type': 'object', 'properties': {'origin': {'type': 'string'}, 'destination': {'type': 'string'}, 'price': {'type': 'string'}}, 'required': ['origin', 'destination', 'price']}},
     {'name': 'carrier_invite', 'description': 'Manager only. Invite transport COMPANIES from the carrier directory (partners, not customers) to send their truck types, lanes and rates, in the approved partnership template — up to 20 per batch with ONE «نفذ» code; companies contacted by the daily outreach in the last 14 days or that declined are skipped. Use for «ادعُ شركات النقل للشراكة» «اطلب أسعار شركات النقل» «تواصل مع الناقلين».',
@@ -845,11 +857,33 @@ def tool_rate_card_survey(c, a):
     if not _member().get('manager'):
         return 'مسح الأسعار يطلبه المدير فقط.'
     per = max(5, min(int(re.sub(r'\D', '', str(a.get('per_lane') or '')) or rate_card.PER_LANE), 30))
-    rows, text = rate_card.survey_preview(None, per)
+    lanes = None
+    if a.get('stale'):  # the lanes with no recent market price (market_watch)
+        from app import market_watch
+        lanes = market_watch.report()[1]
+        if not lanes:
+            return 'كل المسارات عندها سعر سوق حديث (آخر 30 يومًا)؛ ما يحتاج مسح الآن.'
+    rows, text = rate_card.survey_preview(lanes, per)
     if not rows:
         return text
-    token = _pending(c, {'tool': 'rate_card_survey', 'per_lane': per})
+    token = _pending(c, {'tool': 'rate_card_survey', 'per_lane': per, **({'lanes': lanes} if lanes else {})})
     return text + f'\nللإرسال اكتب: نفذ {token}'
+
+
+def tool_market_watch(c, a):
+    from app import market_watch
+    return market_watch.report()[0]
+
+
+def tool_market_price_record(c, a):
+    from app import market_watch
+    items = a.get('prices') or []
+    if not items:
+        return 'أرسل الأسعار: لكل مسار من وين إلى وين والسعر.'
+    who = _member().get('name') or ''
+    lines = [market_watch.record(p.get('origin'), p.get('destination'), p.get('price'), a.get('source') or '', a.get('kind') or 'supplier',
+                                 a.get('observed_on'), a.get('note') or '', p.get('vehicle') or '', who) for p in items[:40]]
+    return '\n'.join(lines) + '\n\nتدخل في «أسعار السوق» (market_watch) ومقارنتها بأسعارنا. أسعارنا المعتمدة ما تتغير إلا بقرار المالك.'
 
 
 def tool_approve_route_price(c, a):
