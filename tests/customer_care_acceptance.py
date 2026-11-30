@@ -54,7 +54,7 @@ def run():
     with patch('app.transport_desk.manager_chat', return_value=('966500000001', 'conv-manager')):
         text = cc.prepare(now)
     assert 'دفعة #' in text and 'عرض النقل لعملاء التخليص: 1' in text and 'استرجاع عميل متوقف: 2' in text and 'نفذ ' in text
-    assert '4,500 ريال للحاوية' in text and 'لإيقاف الرسائل أرسل: إيقاف' in text
+    assert '4,800 ريال للحاوية' in text and 'لإيقاف الرسائل أرسل: إيقاف' in text
     with db() as c:
         bid = c.execute('SELECT MAX(id) b FROM customer_care_batches').fetchone()['b']
         action = json.loads(c.execute('SELECT command FROM whatsapp_voice_pending').fetchone()['command'].partition(':')[2])
@@ -91,7 +91,7 @@ def run():
         out = cc.process_replies(now + dt.timedelta(minutes=5))
         assert cc.process_replies(now + dt.timedelta(minutes=6)) == []
     hot = next(x for x in out if 'شركة التخليص فقط' in x)
-    assert 'يطلب سعر' in hot and '2 حاوية × 250 ريال = 500 ريال' in hot and '9,500 ريال' in hot and 'نفذ ' in hot
+    assert 'يطلب سعر' in hot and '2 حاوية × 250 ريال = 500 ريال' in hot and '10,100 ريال' in hot and 'نفذ ' in hot
     assert any('أوقفت عنه' in x for x in out)
     with db() as c:
         assert c.execute("SELECT 1 FROM marketing_suppressions WHERE recipient='+966500000403'").fetchone()

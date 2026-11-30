@@ -55,8 +55,8 @@ def run():
         assert pr.process() == []  # every reply handled once
     assert len(out) == 3, out
     hot = next(x for x in out if 'مؤسسة المثال' in x)
-    assert 'يطلب سعر' in hot and '3 حاوية × 250 ريال = 750 ريال' in hot and '3 × 4,500 ريال = 13,500 ريال' in hot
-    assert '14,250 ريال' in hot and 'نفذ ' in hot and 'لا تشمل الأسعار' in hot
+    assert 'يطلب سعر' in hot and '3 حاوية × 250 ريال = 750 ريال' in hot and '3 × 4,800 ريال = 14,400 ريال' in hot
+    assert '15,150 ريال' in hot and 'نفذ ' in hot and 'لا تشمل الأسعار' in hot
     assert any('شركة الرفض' in x and 'غير مهتم' in x for x in out)
     assert any('شركة الإيقاف' in x and 'أوقفت عنه' in x for x in out)
     with db() as c:

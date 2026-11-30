@@ -34,7 +34,7 @@ def template_spec():
     return {'name': TEMPLATE, 'language': 'ar', 'category': 'MARKETING', 'components': [
         {'type': 'body', 'text': body('{{1}}', '{{2}}'),
          'example': {'body_text': [['مؤسسة المثال التجارية',
-                                    'يسعدنا نقل حاوياتكم من ميناء جدة الإسلامي إلى مستودعكم في الرياض بسعر معتمد 4,500 ريال للحاوية.']]}}]}
+                                    'يسعدنا نقل حاوياتكم من ميناء جدة الإسلامي إلى مستودعكم في الرياض بسعر معتمد 4,800 ريال للحاوية.']]}}]}
 
 
 async def ensure_template():

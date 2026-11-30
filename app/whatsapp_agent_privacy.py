@@ -558,7 +558,7 @@ color colour gate phrase distinctive unique
 # Reviewed, public local knowledge only. Pinning the entire source prevents a
 # future edit from silently expanding this permission to new or private text.
 # This is NOT an approval for any PDF bearing the same textual content.
-_PUBLIC_KNOWLEDGE_SHA256 = 'b58c63c0523238a4e2ca42da3757d5e65d20af35586a5a140356cf668545d6f8'
+_PUBLIC_KNOWLEDGE_SHA256 = '2f27171543853d5bc8bb094b52d976221ae5df67db3ab1bfcbe51dd036b149ed'
 # Only verified company services remain admitted from this legacy document.
 # Its regulatory sections are superseded by the dated guidance below; filtering
 # individual risky words had silently removed invoice facts but kept stale rules.
