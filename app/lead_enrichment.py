@@ -55,6 +55,10 @@ def phone(v):
 
 def places(query):
     key = os.getenv('GOOGLE_MAPS_API_KEY', '').strip()
+    if not key:  # the key the owner pasted on /settings/tracking (encrypted)
+        from app import carrier_tracking_api
+        conn = carrier_tracking_api._conn('GOOGLE_MAPS')
+        key = (conn or {}).get('key', '')
     if not key:
         return None
     body = json.dumps({'textQuery': query, 'languageCode': 'ar', 'regionCode': 'sa', 'pageSize': 3}).encode()
@@ -79,8 +83,14 @@ def web(query):
     if not conn:
         return None
     import httpx
+    import time
+    time.sleep(2)
     r = httpx.post('https://api.firecrawl.dev/v2/search', json={'query': query + ' رقم الهاتف العنوان', 'limit': 5, 'country': 'SA'},
                    headers={'Authorization': 'Bearer ' + conn['key']}, timeout=60)
+    if r.status_code == 429:
+        time.sleep(20)
+        r = httpx.post('https://api.firecrawl.dev/v2/search', json={'query': query + ' رقم الهاتف العنوان', 'limit': 5, 'country': 'SA'},
+                       headers={'Authorization': 'Bearer ' + conn['key']}, timeout=60)
     if r.status_code in (401, 402, 403):
         raise RuntimeError('Firecrawl ' + str(r.status_code))
     r.raise_for_status()
@@ -172,7 +182,7 @@ def register_worker(app):
                 now = dt.datetime.now(RIYADH)
                 if 9 <= now.hour < 21 and pending(1):
                     text = await run_in_threadpool(run, 30)
-                    print('LEAD_ENRICH', text.split('\n')[0], '| places_key' if os.getenv('GOOGLE_MAPS_API_KEY', '').strip() else '| web_fallback',
+                    print('LEAD_ENRICH', text.split('\n')[0], '| places_key' if (os.getenv('GOOGLE_MAPS_API_KEY', '').strip() or __import__('app.carrier_tracking_api', fromlist=['x'])._conn('GOOGLE_MAPS')) else '| web_fallback',
                           '|', ' / '.join(x for x in text.split('\n') if x.startswith('⚠️'))[:200], flush=True)
                     from app import virtual_office
                     await run_in_threadpool(virtual_office.log, 'sales', 'خرائط Google', 'ريم', 'جمع أرقام وعناوين العملاء المحتملين', text)
