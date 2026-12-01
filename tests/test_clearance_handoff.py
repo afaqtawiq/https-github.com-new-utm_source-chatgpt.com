@@ -77,3 +77,33 @@ def test_port_mismatch_is_not_arrival():
         assert not ready and 'ميناء التفريغ في البوليصة Jeddah والتتبع يقول DAMMAM' in text
     finally:
         _clean()
+
+
+def test_push_once_a_day_for_shipments_arriving_within_48h(monkeypatch):
+    from app import agent_runner, shipment_workflow
+    _setup(eta_hours=30)
+    sent, ran = [], []
+    monkeypatch.setattr(agent_runner, 'notify', lambda text: sent.append(text))
+    monkeypatch.setattr(shipment_workflow, 'run', lambda bill, actor='': ran.append(bill) or 'سير الشحنة: نفذ ABC123')
+    try:
+        assert ch.push() >= 1 and BILL in ran
+        mine = [t for t in sent if BILL in t]
+        assert len(mine) == 1 and 'تصل' in mine[0] and 'نفذ ABC123' in mine[0] and 'تسليم من سلطان' in mine[0]
+        ran.clear()
+        ch.push()
+        assert BILL not in ran            # not again the same day
+    finally:
+        _clean()
+
+
+def test_no_push_for_far_arrivals(monkeypatch):
+    from app import agent_runner, shipment_workflow
+    _setup(eta_hours=24 * 6)
+    ran = []
+    monkeypatch.setattr(agent_runner, 'notify', lambda text: None)
+    monkeypatch.setattr(shipment_workflow, 'run', lambda bill, actor='': ran.append(bill) or '')
+    try:
+        ch.push()
+        assert BILL not in ran
+    finally:
+        _clean()
