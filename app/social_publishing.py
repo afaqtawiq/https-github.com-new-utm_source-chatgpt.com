@@ -351,9 +351,10 @@ def follow_up(now=None):
     and tell the owner once when a platform failed, with the reason. Read-only towards Zernio (GET); never re-sends."""
     now = now or utcnow()
     with db() as c:
-        rows = c.execute('''SELECT * FROM social_publications WHERE status IN ('publishing','scheduled','submitting','partial')
+        rows = c.execute('''SELECT * FROM social_publications WHERE status IN ('publishing','scheduled','submitting','partial','needs_review')
             AND provider_post_id IS NOT NULL AND created_at > %s AND created_at < %s ORDER BY id''',
                          (now - dt.timedelta(days=3), now - dt.timedelta(minutes=30))).fetchall()
+    # needs_review too: any Zernio status outside the known list (processing, a mixed result) lands there and was never re-read.
     # created_at, not updated_at: the daily poster's 5-minute sync touches updated_at, so a stuck video was never picked.
     if not rows:
         return 0
