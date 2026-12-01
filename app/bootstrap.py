@@ -151,6 +151,8 @@ from app.market_watch import register_worker as register_market_watch
 register_market_watch(app)
 from app.social_publishing import register_follow_up as register_video_follow_up
 register_video_follow_up(app)
+from app.lead_enrichment import register_worker as register_lead_enrichment
+register_lead_enrichment(app)
 app.include_router(readiness_router)
 
 from app.spacemail import router as spacemail_router, register_worker as register_spacemail_worker
