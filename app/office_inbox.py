@@ -46,11 +46,12 @@ def init():
             account_id TEXT NOT NULL, conversation_id TEXT NOT NULL, message_id TEXT NOT NULL UNIQUE, sender TEXT NOT NULL DEFAULT '',
             sender_name TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', media INTEGER NOT NULL DEFAULT 0,
             received_at TIMESTAMPTZ NOT NULL, dispatched_at TIMESTAMPTZ, dept TEXT, result TEXT)''')
+        c.execute("ALTER TABLE office_inbox ADD COLUMN IF NOT EXISTS media_ids TEXT NOT NULL DEFAULT ''")
         c.execute('CREATE INDEX IF NOT EXISTS office_inbox_open ON office_inbox(conversation_id, received_at) WHERE dispatched_at IS NULL')
     _READY = True
 
 
-def keep(account_id, conversation_id, message_id, sender, sender_name, text, media, at=None):
+def keep(account_id, conversation_id, message_id, sender, sender_name, text, media, at=None, media_ids=None):
     """Called from the customer intake (never raises). Only work: a request / question, or files."""
     try:
         if not enabled() or not conversation_id or not message_id:
@@ -60,10 +61,11 @@ def keep(account_id, conversation_id, message_id, sender, sender_name, text, med
             return False
         init()
         with db() as c:
-            row = c.execute('''INSERT INTO office_inbox(account_id,conversation_id,message_id,sender,sender_name,text,media,received_at)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(message_id) DO NOTHING RETURNING id''',
+            row = c.execute('''INSERT INTO office_inbox(account_id,conversation_id,message_id,sender,sender_name,text,media,received_at,media_ids)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(message_id) DO NOTHING RETURNING id''',
                             (account_id, conversation_id, str(message_id)[:255], re.sub(r'\D', '', str(sender or ''))[:20],
-                             str(sender_name or '')[:120], str(text or '')[:4000], int(media or 0), at or utcnow())).fetchone()
+                             str(sender_name or '')[:120], str(text or '')[:4000], int(media or 0), at or utcnow(),
+                             ','.join(str(x or '') for x in (media_ids or []))[:2000])).fetchone()
         return bool(row)
     except Exception as exc:
         print('OFFICE_INBOX_KEEP', type(exc).__name__, str(exc)[:120], flush=True)

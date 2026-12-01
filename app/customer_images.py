@@ -77,7 +77,7 @@ def burst(account_id, sender, minutes=20):
         newest = max(newest or created, created)
         for s in snaps:
             out.append({'job_id': r['id'], 'message_id': r['message_id'], 'conversation_id': r['conversation_id'],
-                        'index': s.get('index', 0)})
+                        'index': s.get('index', 0), 'media_id': s.get('media_id')})
     return list(reversed(out))[:MAX_IMAGES], newest
 
 
@@ -112,8 +112,8 @@ async def read(images, account_id):
     from app import load_vision
     blocks = []
     for item in images:
-        pseudo = {'message': {'platformMessageId': item['message_id']}, 'account': {'accountId': account_id},
-                  'conversation': {'id': item['conversation_id']}}
+        from app.whatsapp_inbox import pseudo_payload
+        pseudo = pseudo_payload(item['message_id'], item['conversation_id'], account_id, item['index'], item.get('media_id'))
         try:
             data, mime = await load_vision.fetch_image(pseudo, item['index'])
         except Exception as exc:

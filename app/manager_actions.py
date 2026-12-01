@@ -32,6 +32,9 @@ AUDIO = {'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/wav
 IMAGES = {'image/jpeg', 'image/png', 'image/webp'}
 
 
+from app.whatsapp_inbox import pseudo_payload  # noqa: E402,F401  (kept here for callers)
+
+
 async def media_bytes(payload, index, allowed, max_bytes):
     attachments = (payload.get('message') or {}).get('attachments') or []
     item = attachments[index] if 0 <= index < len(attachments) and isinstance(attachments[index], dict) else {}
