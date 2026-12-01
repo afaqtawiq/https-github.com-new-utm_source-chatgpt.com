@@ -52,6 +52,7 @@ def init():
             received_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL)''')
         c.execute('CREATE INDEX IF NOT EXISTS whatsapp_group_messages_conv ON whatsapp_group_messages(conversation_id, received_at)')
         c.execute("ALTER TABLE whatsapp_group_messages ADD COLUMN IF NOT EXISTS dispatched_at TIMESTAMPTZ")
+        c.execute("ALTER TABLE whatsapp_group_messages ADD COLUMN IF NOT EXISTS media_ids TEXT NOT NULL DEFAULT ''")
         c.execute("ALTER TABLE whatsapp_group_messages ADD COLUMN IF NOT EXISTS dispatch_dept TEXT")
         c.execute('''CREATE TABLE IF NOT EXISTS whatsapp_group_poll(conversation_id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
             polled_at TIMESTAMPTZ)''')
@@ -83,17 +84,17 @@ def _when(value):
         return utcnow()
 
 
-def store(account, cid, name, mid, direction, sender, sender_name, text, media, at):
+def store(account, cid, name, mid, direction, sender, sender_name, text, media, at, media_ids=''):
     """Insert one group message (idempotent). Returns True when it was new."""
     init()
     team = direction != 'incoming' or (_digits(sender) in _team())
     imp = direction == 'incoming' and not team and important(text, media)
     with db() as c:
         row = c.execute('''INSERT INTO whatsapp_group_messages(account_id,conversation_id,group_name,message_id,direction,sender,
-            sender_name,text,media,team,important,received_at,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            sender_name,text,media,team,important,received_at,created_at,media_ids) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             ON CONFLICT(message_id) DO NOTHING RETURNING id''',
                         (account, cid, (name or '')[:200], str(mid)[:255], direction, _digits(sender)[:20], (sender_name or '')[:120],
-                         str(text or '')[:4000], int(media or 0), team, imp, at, utcnow())).fetchone()
+                         str(text or '')[:4000], int(media or 0), team, imp, at, utcnow(), str(media_ids or '')[:2000])).fetchone()
         if row and team:
             # Someone from Afaq spoke in the group: earlier open messages there count as answered.
             c.execute('''UPDATE whatsapp_group_messages SET answered_at=%s WHERE conversation_id=%s AND important
@@ -128,6 +129,20 @@ def flush():
     return n
 
 
+def media_ids(atts, account):
+    """Comma-separated Zernio media ids of the attachments (same order), for the /whatsapp/media/{id} endpoint."""
+    from app import whatsapp_inbox as inbox
+    out = []
+    for a in atts:
+        a = a if isinstance(a, dict) else {}
+        raw = (a.get('payload') or {}).get('id') if isinstance(a.get('payload'), dict) else None
+        mid = inbox.media_identifier(raw) or (inbox.canonical_media_identifier(a.get('url'), account) if a.get('url') else None)
+        if not mid and str(a.get('url') or '').startswith('/api/v1/whatsapp/media/'):
+            mid = inbox.canonical_media_identifier('https://zernio.com' + a['url'], account)
+        out.append(str(mid or ''))
+    return ','.join(out)
+
+
 def _store_event(payload):
     try:
         conv, msg = payload.get('conversation') or {}, payload.get('message') or {}
@@ -143,7 +158,8 @@ def _store_event(payload):
         return store(account, conv.get('id') or '', conv.get('name') or conv.get('participantName') or conv.get('title') or '',
                      msg.get('platformMessageId') or msg.get('id') or payload.get('id'), 'incoming',
                      sender.get('phoneNumber') or sender.get('id') or '', sender.get('name') or sender.get('displayName') or '',
-                     (str(text) + (' ' + captions if captions else '')).strip(), len(atts), _when(msg.get('createdAt')))
+                     (str(text) + (' ' + captions if captions else '')).strip(), len(atts), _when(msg.get('createdAt')),
+                     media_ids(atts, account))
     except Exception as exc:
         print('GROUP_WATCH_CAPTURE', type(exc).__name__, str(exc)[:120], flush=True)
         return False

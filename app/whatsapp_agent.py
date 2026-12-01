@@ -203,7 +203,7 @@ def accept_inbound(payload):
     from app import office_inbox
     office_inbox.keep(who['account_id'], who['conversation_id'], who['message_id'], who['sender'], data.get('sender_name') or '',
                       data.get('conversation_text') or (data.get('question') if data.get('question_allowed') else '') or '',
-                      len(attachments))
+                      len(attachments), media_ids=[a.get('media_id') or '' for a in data.get('attachments') or [] if isinstance(a, dict)])
     return {'ok':True,'queued':True,'job_id':job['id'],'automatic_retry_of_send':False}
 
 
@@ -242,8 +242,8 @@ async def voice_reply(job, data, jid, lease):
     Returns (reply, natural_ok) or None when the note cannot be transcribed (the normal acknowledgement follows)."""
     from app import whatsapp_admin, whatsapp_natural
     audio = next((a for a in data['attachments'] if isinstance(a, dict) and a.get('kind') == 'audio'), None)
-    pseudo = {'message': {'platformMessageId': job['message_id']}, 'account': {'accountId': job['account_id']},
-              'conversation': {'id': job['conversation_id']}}
+    from app.manager_actions import pseudo_payload
+    pseudo = pseudo_payload(job['message_id'], job['conversation_id'], job['account_id'], audio.get('index', 0), audio.get('media_id'))
     try:
         transcript = await whatsapp_admin.transcribe(pseudo, audio.get('index', 0))
     except Exception as exc:

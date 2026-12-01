@@ -83,14 +83,22 @@ def _read_pdfs(burst, limit=3):
                 if len(out) >= limit:
                     return out
                 try:
-                    path = (f"https://zernio.com/api/v1/inbox/conversations/{m['conversation_id']}/messages/"
-                            f"{m['message_id']}/attachments/{i}")
-                    r = client.get(path, params={'accountId': m['account_id'], 'format': 'json'}, headers={'Authorization': 'Bearer ' + key})
-                    r.raise_for_status()
-                    url = r.json().get('url')
-                    if not url or not str(url).startswith('https://'):
-                        continue
-                    data = client.get(url).content
+                    ids = str(m.get('media_ids') or '').split(',')
+                    media_id = ids[i] if i < len(ids) else ''
+                    if media_id:  # the working media endpoint (the /attachments/{n} path answers 404 on coexistence numbers)
+                        r = client.get(f'https://zernio.com/api/v1/whatsapp/media/{media_id}', params={'accountId': m['account_id']},
+                                       headers={'Authorization': 'Bearer ' + key}, follow_redirects=True)
+                        r.raise_for_status()
+                        data = r.content
+                    else:
+                        path = (f"https://zernio.com/api/v1/inbox/conversations/{m['conversation_id']}/messages/"
+                                f"{m['message_id']}/attachments/{i}")
+                        r = client.get(path, params={'accountId': m['account_id'], 'format': 'json'}, headers={'Authorization': 'Bearer ' + key})
+                        r.raise_for_status()
+                        url = r.json().get('url')
+                        if not url or not str(url).startswith('https://'):
+                            continue
+                        data = client.get(url).content
                     if not data.startswith(b'%PDF'):
                         continue
                     fields = asyncio.run(load_vision.extract_pdf(data))
