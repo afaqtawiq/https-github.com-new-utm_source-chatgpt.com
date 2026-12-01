@@ -204,7 +204,7 @@ async def _ask_model(row, prompt, max_tokens=900):
 
 
 async def answer(row, question):
-    text = await _ask_model(row, ANSWER_PROMPT + str(question)[:1000])
+    text = await _ask_model(row, ANSWER_PROMPT + str(question)[:1000], max_tokens=3000)  # long tables were cut at 900
     return ('📄 من الملف ' + (row['filename'] or '') + ':\n').replace(' :', ':') + text
 
 

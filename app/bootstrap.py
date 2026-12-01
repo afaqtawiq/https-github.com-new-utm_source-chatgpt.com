@@ -197,6 +197,8 @@ app.include_router(finance_workspace_router)
 from app import finance_files, finance_seed
 finance_files.init_storage()
 app.include_router(finance_files.router)
+from app import import_split
+app.include_router(import_split.router)
 finance_seed.register_worker(app)
 
 from app.whatsapp_agent import router as whatsapp_agent_router, register_worker as register_whatsapp_agent_worker
