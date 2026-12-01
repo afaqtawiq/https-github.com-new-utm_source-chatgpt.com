@@ -179,6 +179,33 @@ def apply_billing(bundle, actor):
     return {'billing': out}
 
 
+def apply_prospects(bundle):
+    """Owner (1 Dec 2026): keep importers seen in FASAH as potential customers. Internal list only: no phone or email,
+    nobody is contacted. Skips companies already in the customer list or already cleared by us in FASAH."""
+    import re as _re
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        ours = ' '.join(r['details'] for r in c.execute('SELECT details FROM fasah_status').fetchall()) \
+            if c.execute("SELECT to_regclass('fasah_status') t").fetchone()['t'] else ''
+        added, known, client = 0, 0, 0
+        for day, agent, name in bundle['prospects']:
+            core = _re.sub(r'\s*(شركة شخص واحد|مساهمة مقفلة|مساهمه مقفله|المحدود[ةه]|شركة مساهمة.*)$', '', name).strip()
+            if c.execute('SELECT 1 FROM accounts WHERE name ILIKE %s LIMIT 1', ('%' + core + '%',)).fetchone():
+                known += 1
+                continue
+            if core and core in ours:
+                client += 1
+                continue
+            c.execute('''INSERT INTO accounts(name,country,status,notes,created_at,updated_at) VALUES(%s,'السعودية','lead',%s,%s,%s)''',
+                      (name, f'عميل محتمل — مستورد ظهر في أذونات التسليم بفسح (جمرك ميناء جدة الإسلامي) بتاريخ {day}'
+                             + (f'، وكيل الشحن {agent}' if agent else '') + '. لم يُتواصل معه.', utcnow(), utcnow()))
+            added += 1
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+    return {'prospects_added': added, 'already_in_list': known, 'already_our_clients': client}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -191,7 +218,8 @@ def run_all():
             bundle = decrypt(path.read_bytes(), key)
             result = (apply_voids(bundle, actor) if 'voids' in bundle else apply_market(bundle) if 'market_prices' in bundle
                       else diagnose(bundle) if 'diagnose_declarations' in bundle
-                      else apply_billing(bundle, actor) if 'billing_records' in bundle else apply(bundle, actor))
+                      else apply_billing(bundle, actor) if 'billing_records' in bundle
+                      else apply_prospects(bundle) if 'prospects' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
             if bundle:
