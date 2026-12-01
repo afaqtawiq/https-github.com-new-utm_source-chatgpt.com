@@ -356,6 +356,13 @@ def follow_up(now=None):
                          (now - dt.timedelta(days=3), now - dt.timedelta(minutes=30))).fetchall()
     # needs_review too: any Zernio status outside the known list (processing, a mixed result) lands there and was never re-read.
     # created_at, not updated_at: the daily poster's 5-minute sync touches updated_at, so a stuck video was never picked.
+    with db() as c:  # one line per run: where every recent video stands (status, provider id present, platform results)
+        seen = c.execute('''SELECT p.content_id,p.status,p.provider_post_id IS NOT NULL has_id,p.results_json,p.last_error
+            FROM social_publications p JOIN social_content s ON s.id=p.content_id
+            WHERE s.content_type='video' AND p.created_at > %s ORDER BY p.content_id''', (now - dt.timedelta(days=3),)).fetchall()
+    print('VIDEO_STATUS', json.dumps([[r['content_id'], r['status'], r['has_id'],
+          [(x.get('platform'), x.get('status'), (x.get('error') or '')[:80]) for x in json.loads(r['results_json'] or '[]')],
+          (r['last_error'] or '')[:120]] for r in seen], ensure_ascii=False)[:1500], flush=True)
     if not rows:
         return 0
     key, _ = connection()
