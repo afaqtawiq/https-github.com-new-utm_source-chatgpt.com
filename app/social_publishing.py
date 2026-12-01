@@ -342,3 +342,55 @@ def publication_panel(content_id, session):
         body += '<form method="post" action="/content-center/' + str(content_id) + '/sync-publication">' + hidden_csrf(session) + '<button class="btn">تحديث نتيجة النشر</button></form>'
     body += '<p><a target="_blank" rel="noopener" href="https://zernio.com/dashboard/posts-all">فتح Zernio لمراجعة الطلب أو إلغاء الجدولة</a></p></div>'
     return body
+
+
+def follow_up(now=None):
+    """Owner (1 Dec 2026): «ما في فيديوهات بتنشر». A video handed to Zernio stayed «جارٍ النشر» forever because nobody
+    asked Zernio for the outcome. Every hour: fetch the real result of each video still pending (last 3 days), save it,
+    and tell the owner once when a platform failed, with the reason. Read-only towards Zernio (GET); never re-sends."""
+    now = now or utcnow()
+    with db() as c:
+        rows = c.execute('''SELECT * FROM social_publications WHERE status IN ('publishing','scheduled','submitting','partial')
+            AND provider_post_id IS NOT NULL AND created_at > %s AND updated_at < %s ORDER BY id''',
+                         (now - dt.timedelta(days=3), now - dt.timedelta(minutes=30))).fetchall()
+    if not rows:
+        return 0
+    key, _ = connection()
+    out = 0
+    for record in rows:
+        try:
+            response = provider_request(key, 'GET', '/posts/' + identifier(record['provider_post_id']))
+            post_id, state, results = publication_result(response, json.loads(record['payload_json'])['platforms'])
+            if post_id != record['provider_post_id']:
+                continue
+            save_result(record['content_id'], post_id, state, results)
+            print('VIDEO_RESULT', record['content_id'], state, json.dumps([(r.get('platform'), r.get('status'), (r.get('error') or '')[:120]) for r in results]), flush=True)
+            failed = [r for r in results if r.get('status') == 'failed']
+            if (failed or state == 'failed') and state != record['status']:  # tell once, when the outcome changes
+                from app.agent_runner import notify
+                notify('🎬 فيديو اليوم ما انتشر على ' + '، '.join(str(r.get('platform')) for r in failed or results) + ':\n' +
+                       '\n'.join(f"• {r.get('platform')}: {r.get('error') or 'فشل بدون سبب من المنصة'}" for r in failed or results) +
+                       f"\nالتفاصيل: /content-center/{record['content_id']}")
+            out += 1
+        except Exception as exc:
+            print('VIDEO_RESULT_ERROR', record['content_id'], type(exc).__name__, str(exc)[:200], flush=True)
+    return out
+
+
+def register_follow_up(app):
+    import asyncio
+
+    async def loop():
+        await asyncio.sleep(60)
+        while True:
+            try:
+                await run_in_threadpool(follow_up)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print('VIDEO_RESULT_LOOP', type(exc).__name__, str(exc)[:160], flush=True)
+            await asyncio.sleep(3600)
+
+    @app.on_event('startup')
+    async def start():
+        app.state.video_follow_up = asyncio.create_task(loop())

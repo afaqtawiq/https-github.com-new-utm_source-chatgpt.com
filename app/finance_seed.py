@@ -141,6 +141,23 @@ def apply_market(bundle):
     return {'market_prices': out}
 
 
+def diagnose(bundle):
+    """Read-only: what the agent holds for the owner's manual list of declarations (once per bundle key)."""
+    from app import billing_gap
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+    nums = bundle['diagnose_declarations']
+    for i in range(0, len(nums), 10):
+        print('FINANCE_DIAG', bundle['key'], i // 10, billing_gap.declaration_info(' '.join(nums[i:i + 10])).replace('\n', ' | '), flush=True)
+    if bundle.get('month'):
+        print('FINANCE_DIAG_REPORT', billing_gap.report(bundle['month']).replace('\n', ' | ')[:20000], flush=True)
+    with db() as c:
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+    return {'diagnosed': len(nums)}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -152,7 +169,7 @@ def run_all():
         try:
             bundle = decrypt(path.read_bytes(), key)
             result = (apply_voids(bundle, actor) if 'voids' in bundle else apply_market(bundle) if 'market_prices' in bundle
-                      else apply(bundle, actor))
+                      else diagnose(bundle) if 'diagnose_declarations' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
             if bundle:
