@@ -244,15 +244,62 @@ def sweep(now=None):
     return made
 
 
+def push(now=None):
+    """Owner (1 Dec 2026): «شحنة وصولها بكرة وما في أي حركة من المكتب». Every shipment arriving within 48 hours (or arrived and
+    not yet released) gets, once a day: Sultan's hand-over card + the existing clearance flow run (authorization, documents,
+    arrival report, declaration, D/O — each message prepared behind its «نفذ» code), sent to the owner and logged in both
+    offices. Nothing is sent to a customer or a line without «نفذ»."""
+    from app import shipment_files, shipment_workflow
+    from app.agent_runner import notify
+    shipment_workflow.init()
+    now = now or utcnow()
+    today = now.astimezone(RIYADH).date().isoformat()
+    with db() as c:
+        rows = c.execute('''SELECT * FROM shipment_files WHERE stage IN ('booked','arriving','arrived','declared','inspection','duties')
+            AND eta IS NOT NULL AND eta <= %s AND eta >= %s ORDER BY eta''', (now + dt.timedelta(hours=48), now - dt.timedelta(days=10))).fetchall()
+    done = 0
+    for row in rows:
+        try:
+            steps = json.loads(row.get('steps') or '{}')
+        except ValueError:
+            steps = {}
+        if (steps.get('office_push') or {}).get('day') == today:
+            continue
+        card, ready, gaps = build(row)
+        save(row, card, ready, gaps)
+        try:
+            flow = shipment_workflow.run(row['bill_no'], 'سلطان وفيصل')
+        except Exception as exc:
+            flow = 'تعذر تشغيل سير الشحنة: ' + type(exc).__name__
+        when = row['eta'].astimezone(RIYADH).strftime('%d/%m %H:%M')
+        head = (f"🚨 شحنة {'وصلت' if row['eta'] <= now else 'تصل ' + when} — {row['customer'] or row['bill_no']}\n"
+                'المكتب بدأ عليها الآن (سلطان ← فيصل). أي رسالة للعميل أو الوكيل تحتاج «نفذ» منك:\n\n')
+        notify(head + card + '\n\n' + flow)
+        try:
+            from app import virtual_office
+            virtual_office.log('clearance', 'متابعة وصول', 'فيصل', f"سير الشحنة {row['bill_no']} قبل الوصول", flow)
+        except Exception:
+            pass
+        with db() as c:
+            cur = c.execute('SELECT steps FROM shipment_files WHERE id=%s', (row['id'],)).fetchone()
+            st = json.loads((cur or {}).get('steps') or '{}')
+            st['office_push'] = {'day': today}
+            c.execute('UPDATE shipment_files SET steps=%s WHERE id=%s', (json.dumps(st, ensure_ascii=False), row['id']))
+        print('SHIPMENT_PUSH', row['bill_no'], 'ready' if ready else 'gaps', flush=True)
+        done += 1
+    return done
+
+
 def register_worker(app):
     import asyncio
     from starlette.concurrency import run_in_threadpool
 
     async def loop():
         await asyncio.sleep(120)
-        while True:
+        while True:  # every 3 hours: hand-over cards, then the daily push for shipments arriving within 48 hours
             try:
                 await run_in_threadpool(sweep)
+                await run_in_threadpool(push)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
