@@ -172,7 +172,8 @@ def register_worker(app):
                 now = dt.datetime.now(RIYADH)
                 if 9 <= now.hour < 21 and pending(1):
                     text = await run_in_threadpool(run, 30)
-                    print('LEAD_ENRICH', text.split('\n')[0], flush=True)
+                    print('LEAD_ENRICH', text.split('\n')[0], '| places_key' if os.getenv('GOOGLE_MAPS_API_KEY', '').strip() else '| web_fallback',
+                          '|', ' / '.join(x for x in text.split('\n') if x.startswith('⚠️'))[:200], flush=True)
                     from app import virtual_office
                     await run_in_threadpool(virtual_office.log, 'sales', 'خرائط Google', 'ريم', 'جمع أرقام وعناوين العملاء المحتملين', text)
             except asyncio.CancelledError:
