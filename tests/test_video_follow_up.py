@@ -49,7 +49,7 @@ def test_stuck_video_told_once(monkeypatch):
             VALUES('t','YouTube','video','b','u',%s,'publishing',%s,%s,%s) RETURNING id''', (now, uid, now, now)).fetchone()['id']
         # updated_at is fresh (the daily sync touches it) but the video is 4 h old
         c.execute('''INSERT INTO social_publications(content_id,request_id,status,scheduled_at,payload_json,approved_by,created_at,updated_at,provider_post_id)
-            VALUES(%s,'r-test-stuck','publishing',%s,%s,%s,%s,%s,'0123456789abcdef01234568')''',
+            VALUES(%s,'r-test-stuck','needs_review',%s,%s,%s,%s,%s,'0123456789abcdef01234568')''',
                   (cid, now, json.dumps({'platforms': [{'platform': 'tiktok', 'accountId': 'a'}]}), uid, now - dt.timedelta(hours=4), now))
     told = []
     monkeypatch.setattr(sp, 'connection', lambda row=None: ('k', None))

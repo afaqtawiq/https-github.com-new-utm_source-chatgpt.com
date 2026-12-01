@@ -405,7 +405,7 @@ def sync_pending():
         rows = c.execute('''SELECT d.day,d.results_json,p.content_id,p.provider_post_id,p.payload_json,p.status
             FROM afaq_daily_posters_en d JOIN social_publications p ON p.content_id=d.zernio_content_id
             WHERE d.day >= CURRENT_DATE - 7 AND p.provider_post_id IS NOT NULL
-            AND (p.status IN ('submitting','scheduled','publishing') OR
+            AND (p.status IN ('submitting','scheduled','publishing','needs_review') OR
                  (p.status IN ('published','partial','failed','cancelled') AND d.status IN ('pending','publishing')))''').fetchall()
     if not rows:
         return 0
