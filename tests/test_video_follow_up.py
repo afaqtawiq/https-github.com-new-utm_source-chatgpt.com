@@ -36,3 +36,33 @@ def test_follow_up(monkeypatch):
         with db() as c:
             c.execute('DELETE FROM social_publications WHERE content_id=%s', (cid,))
             c.execute('DELETE FROM social_content WHERE id=%s', (cid,))
+
+
+def test_stuck_video_told_once(monkeypatch):
+    now = utcnow()
+    with db() as c:
+        try:
+            uid = c.execute("SELECT id FROM users ORDER BY id LIMIT 1").fetchone()['id']
+        except Exception:
+            return
+        cid = c.execute('''INSERT INTO social_content(title,platform,content_type,body,media_url,scheduled_at,status,created_by,created_at,updated_at)
+            VALUES('t','YouTube','video','b','u',%s,'publishing',%s,%s,%s) RETURNING id''', (now, uid, now, now)).fetchone()['id']
+        # updated_at is fresh (the daily sync touches it) but the video is 4 h old
+        c.execute('''INSERT INTO social_publications(content_id,request_id,status,scheduled_at,payload_json,approved_by,created_at,updated_at,provider_post_id)
+            VALUES(%s,'r-test-stuck','publishing',%s,%s,%s,%s,%s,'0123456789abcdef01234568')''',
+                  (cid, now, json.dumps({'platforms': [{'platform': 'tiktok', 'accountId': 'a'}]}), uid, now - dt.timedelta(hours=4), now))
+    told = []
+    monkeypatch.setattr(sp, 'connection', lambda row=None: ('k', None))
+    monkeypatch.setattr(sp, 'provider_request', lambda *a, **k: {})
+    monkeypatch.setattr(sp, 'publication_result', lambda resp, platforms: ('0123456789abcdef01234568', 'publishing', [{'platform': 'tiktok', 'status': 'processing', 'error': ''}]))
+    monkeypatch.setattr(agent_runner, 'notify', lambda text: told.append(text))
+    try:
+        sp.follow_up()
+        assert len([t for t in told if 'معلّق' in t and 'tiktok' in t]) == 1
+        told.clear()
+        sp.follow_up()
+        assert not told
+    finally:
+        with db() as c:
+            c.execute('DELETE FROM social_publications WHERE content_id=%s', (cid,))
+            c.execute('DELETE FROM social_content WHERE id=%s', (cid,))

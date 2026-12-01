@@ -41,6 +41,7 @@ def init_publishing():
             status TEXT NOT NULL, scheduled_at TIMESTAMPTZ NOT NULL,
             payload_json TEXT NOT NULL, results_json TEXT NOT NULL DEFAULT '[]', last_error TEXT,
             approved_by BIGINT NOT NULL, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL)''')
+        c.execute('ALTER TABLE social_publications ADD COLUMN IF NOT EXISTS stuck_told_at TIMESTAMPTZ')
 
 
 init_publishing()
@@ -351,8 +352,9 @@ def follow_up(now=None):
     now = now or utcnow()
     with db() as c:
         rows = c.execute('''SELECT * FROM social_publications WHERE status IN ('publishing','scheduled','submitting','partial')
-            AND provider_post_id IS NOT NULL AND created_at > %s AND updated_at < %s ORDER BY id''',
+            AND provider_post_id IS NOT NULL AND created_at > %s AND created_at < %s ORDER BY id''',
                          (now - dt.timedelta(days=3), now - dt.timedelta(minutes=30))).fetchall()
+    # created_at, not updated_at: the daily poster's 5-minute sync touches updated_at, so a stuck video was never picked.
     if not rows:
         return 0
     key, _ = connection()
@@ -371,6 +373,15 @@ def follow_up(now=None):
                 notify('🎬 فيديو اليوم ما انتشر على ' + '، '.join(str(r.get('platform')) for r in failed or results) + ':\n' +
                        '\n'.join(f"• {r.get('platform')}: {r.get('error') or 'فشل بدون سبب من المنصة'}" for r in failed or results) +
                        f"\nالتفاصيل: /content-center/{record['content_id']}")
+            stuck = [r for r in results if r.get('status') not in ('published', 'failed')]
+            if (state not in ('published', 'failed') and stuck and not record.get('stuck_told_at')
+                    and now - record['created_at'] > dt.timedelta(hours=3)):  # still not out after 3 h: tell once
+                from app.agent_runner import notify
+                notify('🎬 فيديو اليوم معلّق منذ أكثر من 3 ساعات على ' + '، '.join(str(r.get('platform')) for r in stuck) + ':\n' +
+                       '\n'.join(f"• {r.get('platform')}: {r.get('status')}{(' — ' + r['error']) if r.get('error') else ''}" for r in stuck) +
+                       f"\nالتفاصيل: /content-center/{record['content_id']}")
+                with db() as c:
+                    c.execute('UPDATE social_publications SET stuck_told_at=%s WHERE content_id=%s', (now, record['content_id']))
             out += 1
         except Exception as exc:
             print('VIDEO_RESULT_ERROR', record['content_id'], type(exc).__name__, str(exc)[:200], flush=True)
