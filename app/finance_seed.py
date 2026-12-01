@@ -158,6 +158,27 @@ def diagnose(bundle):
     return {'diagnosed': len(nums)}
 
 
+def apply_billing(bundle, actor):
+    """Owner-asked recording of declarations through the approved billing rules (finance DRAFTS only; posting stays with
+    the owner). Each declaration is recorded once (billing_rules keeps it unique)."""
+    import datetime as dt
+    from app import billing_rules
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+    out = []
+    for d in bundle['billing_records']:
+        try:
+            _, ids, msg = billing_rules.record(dict(d, date=dt.date.fromisoformat(d['date'])), actor)
+            out.append({'number': d['number'], 'ids': ids, 'msg': msg.split('\n')[-1][:160]})
+        except Exception as exc:
+            out.append({'number': d['number'], 'error': str(exc)[:160]})
+    with db() as c:
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+    return {'billing': out}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -169,7 +190,8 @@ def run_all():
         try:
             bundle = decrypt(path.read_bytes(), key)
             result = (apply_voids(bundle, actor) if 'voids' in bundle else apply_market(bundle) if 'market_prices' in bundle
-                      else diagnose(bundle) if 'diagnose_declarations' in bundle else apply(bundle, actor))
+                      else diagnose(bundle) if 'diagnose_declarations' in bundle
+                      else apply_billing(bundle, actor) if 'billing_records' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
             if bundle:
