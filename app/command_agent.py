@@ -223,6 +223,9 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'ids': {'type': 'array', 'items': {'type': 'integer'}}, 'exclude': {'type': 'array', 'items': {'type': 'integer'}}}}},
     {'name': 'advance_settlement', 'description': 'Settle an amount of cash received (e.g. «الـ41 ألف») against the ORIGINAL receipts and invoices THIS person sent on WhatsApp: counts proven payments only (payment receipts), matches each invoice to its receipt by reference without double counting, and gives 3 numbers: paid, remaining cash, unpaid invoices. Missing/unclear documents are named and the result is marked «مبدئية». Sends the line-by-line PDF to this chat. Read-only. Use for «تسوية الـ41 ألف» «سوي تسوية المبلغ المستلم مع الإيصالات» «كم دفعنا من الـ41 وكم باقي وكم فواتير ما انسددت». received = amount in SAR; day = YYYY-MM-DD of the files (default today); hours / count to narrow.',
      'input_schema': {'type': 'object', 'properties': {'received': {'type': 'string'}, 'day': {'type': 'string'}, 'hours': {'type': 'number'}, 'count': {'type': 'integer'}}}},
+    {'name': 'split_import_statement', 'description': 'SPLIT an import statement table (image/PDF/Excel the requester just sent, e.g. سلة الرحائب monthly import declarations) BY PARTY: الياسمين = invoices starting with AB; عمران = every other invoice; a declaration already claimed on another customer card (e.g. Abid Fast Cargo) is left out and named; invoices of the same series held «للتأكيد». Reads EVERY row (no truncation), checks VAT 15% / zakat 2% per row and the sheet total, sends one PDF per party. Use for «افرز حساب عمران والياسمين» «فرز الكشف». Read-only.',
+     'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string', 'description': 'file name if not the latest'},
+                                                       'period': {'type': 'string', 'description': 'e.g. سلة الرحائب — نوفمبر 2026'}}}},
     {'name': 'customer_statement', 'description': 'Customer account statement for a period with payment allocation: closing balance at period end (posted), later movements after the period listed apart (they do not change the closing), remaining to collect today, unposted drafts apart (provisional), which invoice each payment settled (proven allocation only), and payments without a proven allocation listed alone. Sends the PDF to this chat. Read-only, no posting needed. Use for «كشف حساب العميل X لشهر أكتوبر» «كشف عميل مع تخصيص الدفعات». start/end = YYYY-MM-DD (default: last month); currency default SAR; owner = the company account if the customer has more than one.',
      'input_schema': {'type': 'object', 'properties': {'customer': {'type': 'string'}, 'start': {'type': 'string'}, 'end': {'type': 'string'}, 'currency': {'type': 'string'}, 'owner': {'type': 'string'}}, 'required': ['customer']}},
     {'name': 'saber_certificate', 'description': 'Read the SABER certificate (شهادة سابر / شهادة إرسالية SC) PDF this person sent (last 3 days) straight from its text: certificate number, issue/expiry and validity, conformity body, CR, and every product with HS code, model, trademark, product certificate (PC) number or «not subject to technical regulations», quantity, and the commercial invoice it covers. Use FIRST whenever a SABER certificate is attached or asked about («شهادة سابر» «شهادة الإرسالية» «سابر بروميت»), before any online check; then compare HS codes, quantities and the invoice number with the invoice / packing list / bill of lading.',
@@ -990,6 +993,19 @@ def tool_advance_settlement(c, a):
     count = int(a['count']) if str(a.get('count') or '').isdigit() else None
     hours = float(a['hours']) if isinstance(a.get('hours'), (int, float)) and a['hours'] > 0 else None
     return advance_reconcile.run(owner, received, day, hours, count, chat=chat, who=_member().get('name') or '')
+
+
+def tool_split_import_statement(c, a):
+    from app import import_split, staff_documents
+    chat = CHAT.get()
+    owner = staff_documents.SENDER.get() or (chat[0] if chat else None)
+    row = staff_documents.latest(owner, a.get('name')) if owner else None
+    if not row:
+        return 'ما لقيت الكشف؛ أرسل صورة الجدول أو ملف Excel ثم اطلب الفرز.'
+    try:
+        return import_split.run(row, chat=chat, period=_clean(a.get('period'), 120))
+    except (ValueError, httpx.HTTPError) as exc:
+        return 'تعذر فرز الكشف: ' + str(exc)[:200]
 
 
 def tool_customer_statement(c, a):
