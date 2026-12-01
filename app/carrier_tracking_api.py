@@ -34,6 +34,9 @@ PROVIDERS = {
     'HLCU': {'name': 'Hapag-Lloyd', 'portal': 'https://api-portal.hlag.com',
              'url': 'https://api.hlag.com/hlag/external/v2/events/', 'key_header': 'X-IBM-Client-Id',
              'secret_header': 'X-IBM-Client-Secret'},
+    'GOOGLE_MAPS': {'name': 'خرائط Google — أرقام وعناوين الشركات (للمبيعات، Places API New)',
+                    'portal': 'https://console.cloud.google.com/google/maps-apis/credentials',
+                    'url': 'https://places.googleapis.com/v1/places:searchText', 'key_header': 'X-Goog-Api-Key', 'secret_header': ''},
     'SHIP24': {'name': 'Ship24 (باقي الخطوط — 10 شحنات مجانية شهريًا)', 'portal': 'https://www.ship24.com/tracking-api',
                'url': 'https://api.ship24.com/public/v1/trackers/track', 'key_header': 'Authorization', 'secret_header': ''},
 }
@@ -172,7 +175,7 @@ def parse_ship24(data, ref):
 async def lookup(code, ref, kind, bl_pod=''):
     """Fields for `ref` from the line's own API (or Ship24), or None when no key is saved for it. Raises ValueError with
     an Arabic reason when the API refuses."""
-    if code == 'FIRECRAWL':
+    if code in ('FIRECRAWL', 'GOOGLE_MAPS'):
         return None
     conn = _conn(code) or (_conn('SHIP24') if code != 'SHIP24' else None)
     if not conn:
@@ -247,7 +250,8 @@ def _page(session, note=''):
         body += '<button class="btn">حفظ المفتاح</button></form>'
         if row:
             body += ('<form method="post" action="' + PATH + '/test">' + hidden_csrf(session) + '<input type="hidden" name="code" value="' + code + '">'
-                     '<label>رقم بوليصة أو حاوية للفحص<input name="ref" dir="ltr" required maxlength="20"></label>'
+                     + ('<label>اسم شركة للفحص<input name="ref" required maxlength="80"></label>' if code == 'GOOGLE_MAPS' else
+                        '<label>رقم بوليصة أو حاوية للفحص<input name="ref" dir="ltr" required maxlength="20"></label>') +
                      '<button class="btn">فحص الربط</button></form>')
         body += '</div>'
     from fastapi.responses import HTMLResponse as H
@@ -289,6 +293,18 @@ async def settings_test(request: Request):
     data = await _form(request, session)
     from app.shipment_tracking import ref_type
     code = data.get('code', '')
+    if code == 'GOOGLE_MAPS':  # the sales key: look up one company by name
+        from starlette.concurrency import run_in_threadpool
+        from app import lead_enrichment
+        name = ' '.join(str(data.get('ref') or '').split())[:80] or 'شركة النهدي الطبية'
+        try:
+            got = await run_in_threadpool(lead_enrichment.places, name + ' السعودية')
+            result = ('✅ يعمل — ' + '؛ '.join(f"{p['name']} {p['phone'] or 'بدون رقم'}" for p in (got or [])[:2])) if got else 'المفتاح مقبول لكن ما رجعت نتيجة.'
+        except Exception as exc:
+            result = '⚠️ ' + str(exc)[:200]
+        with db() as c:
+            c.execute('UPDATE carrier_api_keys SET last_test=%s WHERE code=%s', (f"{dt.datetime.now(dt.timezone(dt.timedelta(hours=3))):%d/%m %H:%M} — {result}"[:300], code))
+        return _page(session, result)
     ref, kind = ref_type(data.get('ref', ''))
     if code not in PROVIDERS or not ref:
         return _page(session, 'اكتب رقم بوليصة أو حاوية صحيح.')
