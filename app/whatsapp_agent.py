@@ -242,7 +242,7 @@ async def voice_reply(job, data, jid, lease):
     Returns (reply, natural_ok) or None when the note cannot be transcribed (the normal acknowledgement follows)."""
     from app import whatsapp_admin, whatsapp_natural
     audio = next((a for a in data['attachments'] if isinstance(a, dict) and a.get('kind') == 'audio'), None)
-    from app.manager_actions import pseudo_payload
+    from app.whatsapp_inbox import pseudo_payload
     pseudo = pseudo_payload(job['message_id'], job['conversation_id'], job['account_id'], audio.get('index', 0), audio.get('media_id'))
     try:
         transcript = await whatsapp_admin.transcribe(pseudo, audio.get('index', 0))

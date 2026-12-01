@@ -363,6 +363,17 @@ async def verified_attachment(c, cid, message_id, index):
     raise z.WhatsAppBlocked('Incomplete message lookup')
 
 
+def pseudo_payload(message_id, conversation_id, account_id, index=0, media_id=None):
+    """A minimal inbound payload for re-reading a stored attachment. With the media id it carries the working
+    /api/v1/whatsapp/media/{id} URL (the old /attachments/{n} path answers 404 on coexistence numbers)."""
+    attachments = []
+    if media_id:
+        attachments = [{} for _ in range(int(index or 0))] + [
+            {'url': '/api/v1/whatsapp/media/' + str(media_id) + '?accountId=' + str(account_id)}]
+    return {'message': {'platformMessageId': message_id, 'attachments': attachments}, 'account': {'accountId': account_id},
+            'conversation': {'id': conversation_id}}
+
+
 def media_identifier(value):
     if type(value) is int and value >= 0:
         value = str(value)

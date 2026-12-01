@@ -112,7 +112,7 @@ async def read(images, account_id):
     from app import load_vision
     blocks = []
     for item in images:
-        from app.manager_actions import pseudo_payload
+        from app.whatsapp_inbox import pseudo_payload
         pseudo = pseudo_payload(item['message_id'], item['conversation_id'], account_id, item['index'], item.get('media_id'))
         try:
             data, mime = await load_vision.fetch_image(pseudo, item['index'])
