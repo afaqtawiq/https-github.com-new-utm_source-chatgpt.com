@@ -26,7 +26,7 @@ STATUSES = {
     'pending': 'بانتظار المراجعة', 'approved': 'معتمد للتواصل', 'contacted': 'تم التواصل',
     'interested': 'مهتم', 'not_interested': 'غير مهتم', 'no_answer': 'لم يرد', 'rejected': 'مستبعد',
 }
-BLOCKED = {'unsubscribed', 'do_not_contact', 'opted_out', 'محظور', 'إيقاف', 'lost', 'customer_lost'}
+BLOCKED = {'fasah_hold', 'unsubscribed', 'do_not_contact', 'opted_out', 'محظور', 'إيقاف', 'lost', 'customer_lost'}
 
 SEGMENTS = [
     # key, label, score, patterns, pitch

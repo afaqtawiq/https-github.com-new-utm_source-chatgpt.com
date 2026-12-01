@@ -226,6 +226,8 @@ TOOLS = [
     {'name': 'split_import_statement', 'description': 'SPLIT an import statement table (image/PDF/Excel the requester just sent, e.g. سلة الرحائب monthly import declarations) BY PARTY: الياسمين = invoices starting with AB; عمران = every other invoice; a declaration already claimed on another customer card (e.g. Abid Fast Cargo) is left out and named; invoices of the same series held «للتأكيد». Reads EVERY row (no truncation), checks VAT 15% / zakat 2% per row and the sheet total, sends one PDF per party. Use for «افرز حساب عمران والياسمين» «فرز الكشف». Read-only.',
      'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string', 'description': 'file name if not the latest'},
                                                        'period': {'type': 'string', 'description': 'e.g. سلة الرحائب — نوفمبر 2026'}}}},
+    {'name': 'enrich_prospects', 'description': 'Sales: find the PHONE, ADDRESS, website and map link of potential customers with no contact yet (the importers kept from FASAH delivery orders) on Google Maps; marks each company searched; nobody is contacted. count = how many to search now (default 30). release=true (manager only) = the owner allows the found companies into the daily approved outreach. Use for «طلّع أرقام وعناوين الشركات من قوقل ماب».',
+     'input_schema': {'type': 'object', 'properties': {'count': {'type': 'integer'}, 'release': {'type': 'boolean'}}}},
     {'name': 'customer_statement', 'description': 'Customer account statement for a period with payment allocation: closing balance at period end (posted), later movements after the period listed apart (they do not change the closing), remaining to collect today, unposted drafts apart (provisional), which invoice each payment settled (proven allocation only), and payments without a proven allocation listed alone. Sends the PDF to this chat. Read-only, no posting needed. Use for «كشف حساب العميل X لشهر أكتوبر» «كشف عميل مع تخصيص الدفعات». start/end = YYYY-MM-DD (default: last month); currency default SAR; owner = the company account if the customer has more than one.',
      'input_schema': {'type': 'object', 'properties': {'customer': {'type': 'string'}, 'start': {'type': 'string'}, 'end': {'type': 'string'}, 'currency': {'type': 'string'}, 'owner': {'type': 'string'}}, 'required': ['customer']}},
     {'name': 'saber_certificate', 'description': 'Read the SABER certificate (شهادة سابر / شهادة إرسالية SC) PDF this person sent (last 3 days) straight from its text: certificate number, issue/expiry and validity, conformity body, CR, and every product with HS code, model, trademark, product certificate (PC) number or «not subject to technical regulations», quantity, and the commercial invoice it covers. Use FIRST whenever a SABER certificate is attached or asked about («شهادة سابر» «شهادة الإرسالية» «سابر بروميت»), before any online check; then compare HS codes, quantities and the invoice number with the invoice / packing list / bill of lading.',
@@ -1006,6 +1008,19 @@ def tool_split_import_statement(c, a):
         return import_split.run(row, chat=chat, period=_clean(a.get('period'), 120))
     except (ValueError, httpx.HTTPError) as exc:
         return 'تعذر فرز الكشف: ' + str(exc)[:200]
+
+
+def tool_enrich_prospects(c, a):
+    from app import lead_enrichment
+    if a.get('release'):
+        if not _member().get('manager'):
+            return 'إدخال الشركات في التواصل اليومي بقرار المدير فقط.'
+        return lead_enrichment.release(_member().get('name') or '')
+    count = max(1, min(int(a.get('count') or 30), 60))
+    try:
+        return lead_enrichment.run(count, _member().get('name') or 'ريم')
+    except Exception as exc:
+        return 'تعذر البحث في خرائط Google: ' + str(exc)[:160]
 
 
 def tool_customer_statement(c, a):
