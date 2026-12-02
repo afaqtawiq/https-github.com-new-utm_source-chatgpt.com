@@ -1127,7 +1127,9 @@ def _pdf_chat():
     """Where statement PDFs go: the WhatsApp chat of the request, or — when asked from the virtual office web page —
     the owner's own WhatsApp chat with the agent (owner, 2 Dec 2026: «ليش المحاسبة ما ترسل الملف PDF مباشرة»)."""
     chat = CHAT.get()
-    if not chat or chat == OFFICE_CHAT or not chat[1]:
+    if not chat:
+        return None
+    if chat == OFFICE_CHAT or not chat[1]:
         from app.virtual_office import owner_chat
         chat = owner_chat()
     return chat if chat and chat[1] else None
@@ -1162,7 +1164,7 @@ def tool_party_statement(c, a):
         except Exception as exc:
             print('STATEMENT_PDF_TOOL', type(exc).__name__, str(exc)[:160], flush=True)
             text += '\n⚠️ تعذر إرسال ملف PDF الآن.'
-    elif a.get('pdf') is not False:
+    elif a.get('pdf') is not False and CHAT.get():
         text += '\n⚠️ لم أرسل ملف PDF: محادثتك مع الوكيل على واتساب غير معروفة؛ أرسل أي رسالة للوكيل ثم أعد الطلب.'
     return text
 
