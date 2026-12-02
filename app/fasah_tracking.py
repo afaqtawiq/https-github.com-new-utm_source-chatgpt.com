@@ -292,8 +292,12 @@ def print_new_declarations(changes):
         number = str(ch.get('number') or '')
         if not re.fullmatch(r'\d{3,8}', number):
             continue
+        try:
+            with db() as c:
+                importer = party_hint(c, number, 'import', ch.get('details') or '')
+        except Exception:
+            importer = name_in_details(ch.get('details') or '')
         with db() as c:
-            importer = party_hint(c, number, 'import', ch.get('details') or '')
             rows = c.execute("""SELECT * FROM shipment_files WHERE stage NOT IN ('closed','returned')
                 AND (declaration_no='' OR declaration_no=%s) ORDER BY updated_at DESC LIMIT 60""",
                              (str(ch.get('ref') or '-'),)).fetchall() if _has(c, 'shipment_files') else []
