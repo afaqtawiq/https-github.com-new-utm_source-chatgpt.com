@@ -206,6 +206,52 @@ def apply_prospects(bundle):
     return {'prospects_added': added, 'already_in_list': known, 'already_our_clients': client}
 
 
+def apply_send_files(bundle):
+    """Owner (2 Dec 2026): «ارسلهم لي واتساب على الرقم ٤٣٥». One-time send of the given PDFs to one number the owner
+    named, through the agent's WhatsApp (needs an open 24-hour window with that number). Never retried: a failure is
+    reported to the owner and the bundle is marked done."""
+    import base64
+    import hashlib as _h
+    import secrets as _s
+    from app import zernio_whatsapp as z
+    from app.transport_desk import run_async
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        # Mark first: a crash mid-send must never send the same files again.
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+    target = z.phone(bundle['send_files']['to'])
+
+    async def go():
+        async with z.client() as cl:
+            cid = await z.open_conversation(cl, target)
+        if not cid:
+            return {'sent': [], 'error': 'no_open_window'}
+        sent = []
+        for f in bundle['send_files']['files']:
+            content = base64.b64decode(f['b64'])
+            key = 'wa-document-' + _h.sha256(content + str(cid).encode() + _s.token_bytes(8)).hexdigest()
+            with z.dispatch_guard(lambda: None):
+                r = await z.send_document(target, content, f['name'], f.get('caption', ''), expected_account=z.account_id(),
+                                          expected_conversation=str(cid), idempotency_key=key)
+            if isinstance(r, dict) and r.get('status') in ('sent', 'accepted', 'public_link_warning'):
+                sent.append(f['name'])
+        return {'sent': sent}
+    try:
+        result = run_async(go, timeout=180) or {'sent': [], 'error': 'timeout'}
+    except Exception as exc:
+        result = {'sent': [], 'error': type(exc).__name__ + ': ' + str(exc)[:160]}
+    total = len(bundle['send_files']['files'])
+    if len(result.get('sent', [])) < total:
+        from app.agent_runner import notify
+        notify(f"⚠️ لم تُرسل ملفات {bundle['send_files'].get('label', '')} إلى الرقم المنتهي بـ{target[-3:]}: "
+               f"أُرسل {len(result.get('sent', []))} من {total}. "
+               + ('لا توجد محادثة مفتوحة خلال 24 ساعة مع هذا الرقم؛ أرسل منه أي رسالة لرقم الوكيل ثم اطلب الإرسال مرة أخرى.'
+                  if result.get('error') == 'no_open_window' else 'السبب: ' + str(result.get('error', ''))[:120]))
+    return {**result, 'total': total, 'to_last3': target[-3:] if target else ''}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -219,7 +265,8 @@ def run_all():
             result = (apply_voids(bundle, actor) if 'voids' in bundle else apply_market(bundle) if 'market_prices' in bundle
                       else diagnose(bundle) if 'diagnose_declarations' in bundle
                       else apply_billing(bundle, actor) if 'billing_records' in bundle
-                      else apply_prospects(bundle) if 'prospects' in bundle else apply(bundle, actor))
+                      else apply_prospects(bundle) if 'prospects' in bundle
+                      else apply_send_files(bundle) if 'send_files' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
             if bundle:
