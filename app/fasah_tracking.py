@@ -262,12 +262,48 @@ def after_read(task, rows):
             print('FASAH_PARTY_TAG', type(exc).__name__, str(exc)[:120], flush=True)
     message = change_message(changes)
     try:
+        printed = print_new_declarations(changes)
+        if printed and message:
+            message += '\n\n' + '\n'.join(printed)
+    except Exception as exc:
+        print('FASAH_AUTO_PRINT', type(exc).__name__, str(exc)[:160], flush=True)
+    try:
         from app import fasah_docs
         if fasah_docs.request_for(changes) and message:
             message += '\n\n📥 أرسلت جهاز العمل يجلب إشعار الفسح ورقم سداد الرسوم للبيانات المتغيرة (قراءة فقط).'
     except Exception as exc:
         print('FASAH_DOCS_REQUEST', type(exc).__name__, str(exc)[:160], flush=True)
     return message
+
+
+def print_new_declarations(changes):
+    """Owner (2 Dec 2026): «خلي فيصل يطبع البيان ويرسلو في قروب العميل وقروب الميناء». A newly submitted import
+    declaration (first seen, or moved out of draft) whose importer has an open shipment file without a printed
+    declaration: record the declaration number on the file and ask the work computer to print it. The PDF then goes to
+    the customer's group and the port group (shipment_workflow.after_declaration_pdf)."""
+    from app import shipment_workflow as sw
+    out = []
+    for ch in changes or []:
+        if ch.get('kind') != 'import' or ch.get('new') in ('draft', 'cancelled') or ch.get('old') not in (None, '', 'draft'):
+            continue
+        number = str(ch.get('number') or '')
+        if not re.fullmatch(r'\d{3,8}', number):
+            continue
+        with db() as c:
+            importer = party_hint(c, number, 'import', ch.get('details') or '')
+            rows = c.execute("""SELECT * FROM shipment_files WHERE stage NOT IN ('closed','returned')
+                AND (declaration_no='' OR declaration_no=%s OR length(declaration_no)>8) ORDER BY updated_at DESC LIMIT 60""",
+                             (number,)).fetchall() if importer and _has(c, 'shipment_files') else []
+        row = next((r for r in rows if sw.same_party(r['customer'], importer)), None)
+        if not row or (sw._steps(row).get('declaration') or {}).get('status') in ('printing', 'ready'):
+            continue
+        with db() as c:
+            c.execute('UPDATE shipment_files SET declaration_no=%s WHERE id=%s', (number, row['id']))
+        row = dict(row, declaration_no=number)
+        msg = sw.request_declaration_print(row, 'فيصل')
+        out.append(f"🖨 فيصل: البيان {number} ({row['customer']}) — طلبت طباعته من فسح لإرساله في قروب العميل وقروب الميناء. "
+                   + str(msg).split('\n')[0])
+    return out
 
 
 # ---------- manager commands ----------

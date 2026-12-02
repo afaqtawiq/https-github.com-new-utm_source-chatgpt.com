@@ -17,3 +17,27 @@ def test_find_customer_and_port():
 
 def test_ambiguous_is_none():
     assert cg.find('مواقيد', FOUND + [('g5', 'مواقيد 2')]) is None
+
+
+def test_new_declaration_is_printed(monkeypatch):
+    import datetime as dt
+    from app import fasah_tracking as ft, shipment_files, shipment_workflow as sw
+    from app.storage import db, utcnow
+    shipment_files.init(); sw.init()
+    with db() as c:
+        c.execute("DELETE FROM shipment_files WHERE bill_no='TESTPRINT1'")
+        c.execute("""INSERT INTO shipment_files(bill_no,customer,created_at,updated_at,eta) VALUES('TESTPRINT1',
+            'شركة مواقيد دافئة للتجارة',%s,%s,%s)""", (utcnow(), utcnow(), utcnow() + dt.timedelta(days=1)))
+    asked = []
+    monkeypatch.setattr(sw, 'request_declaration_print', lambda row, actor='': asked.append(row['declaration_no']) or 'ok')
+    try:
+        out = ft.print_new_declarations([{'kind': 'import', 'number': '462999', 'old': None, 'new': 'under_review',
+                                          'details': 'شركة مواقيد دافئة للتجارة جمرك ميناء جده الاسلامي تحت المعالجة'}])
+        assert asked == ['462999'] and out
+        with db() as c:
+            assert c.execute("SELECT declaration_no FROM shipment_files WHERE bill_no='TESTPRINT1'").fetchone()['declaration_no'] == '462999'
+        assert ft.print_new_declarations([{'kind': 'import', 'number': '463000', 'old': 'under_review', 'new': 'duties_due',
+                                           'details': 'شركة مواقيد'}]) == []
+    finally:
+        with db() as c:
+            c.execute("DELETE FROM shipment_files WHERE bill_no='TESTPRINT1'")
