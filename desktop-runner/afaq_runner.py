@@ -1275,6 +1275,51 @@ def restore_fasah_session(context, max_age=1800):
             pass
 
 
+CDP_PORT = int(os.getenv('AFAQ_RUNNER_CDP_PORT') or 9333)
+CHROME_PROFILE = PROFILE.parent / 'chrome-profile'
+
+
+def find_chrome():
+    """The normal Google Chrome installed on this computer (not Playwright's test browser)."""
+    roots = [os.getenv('PROGRAMFILES'), os.getenv('PROGRAMFILES(X86)'), os.getenv('LOCALAPPDATA')]
+    for root in roots:
+        if root:
+            path = pathlib.Path(root) / 'Google' / 'Chrome' / 'Application' / 'chrome.exe'
+            if path.exists():
+                return str(path)
+    return None
+
+
+def cdp_ready():
+    try:
+        return requests.get(f'http://127.0.0.1:{CDP_PORT}/json/version', timeout=2).ok
+    except Exception:
+        return False
+
+
+def start_chrome():
+    """FASAH's reCAPTCHA rejects a browser driven by automation (sign-in failed from 28 Nov 2026). So the runner opens
+    the owner's normal Chrome with its own separate profile, the owner signs in there himself, and the runner only
+    attaches to it (local port 127.0.0.1 only). The window stays open across runner restarts and self-updates, so the
+    FASAH session is kept without saving cookies anywhere."""
+    if cdp_ready():
+        return True
+    chrome = find_chrome()
+    if not chrome:
+        return False
+    import subprocess
+    CHROME_PROFILE.mkdir(parents=True, exist_ok=True)
+    subprocess.Popen([chrome, f'--remote-debugging-port={CDP_PORT}', '--remote-debugging-address=127.0.0.1',
+                      f'--user-data-dir={CHROME_PROFILE}', '--no-first-run', '--no-default-browser-check', FASAH],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(40):
+        if cdp_ready():
+            print('فُتح متصفح كروم العادي لفسح. سجّل الدخول فيه بنفسك مرة واحدة؛ يبقى مفتوحًا ولا يُغلق مع البرنامج.', flush=True)
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def self_update(api):
     """While idle: fetch the latest runner from the system; if it changed and compiles, replace this file and restart."""
     try:
@@ -1332,15 +1377,42 @@ def main():
     with sync_playwright() as pw:
         kwargs = dict(user_data_dir=str(PROFILE), headless=args.headless, accept_downloads=True, locale='ar-SA', chromium_sandbox=True)
 
+        cdp = {'browser': None}
+
         def launch():
+            if not args.headless and os.getenv('AFAQ_RUNNER_AUTOMATED') != '1' and start_chrome():
+                try:
+                    browser = pw.chromium.connect_over_cdp(f'http://127.0.0.1:{CDP_PORT}')
+                    cdp['browser'] = browser
+                    ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+                    if not any('fasah.zatca.gov.sa' in p.url for p in ctx.pages):
+                        (ctx.pages[0] if ctx.pages else ctx.new_page()).goto(FASAH, wait_until='domcontentloaded', timeout=60000)
+                    return ctx
+                except Exception as exc:
+                    print('تعذر الاتصال بكروم العادي؛ أستخدم المتصفح الآلي:', str(exc)[:100], flush=True)
+            cdp['browser'] = None
             try:
                 return pw.chromium.launch_persistent_context(channel='chrome', **kwargs)
             except Exception:
                 return pw.chromium.launch_persistent_context(**kwargs)
 
+        def shut(ctx):
+            # Attached to the normal Chrome: only disconnect, the window and the FASAH session stay.
+            if cdp['browser'] is not None:
+                cdp['browser'].close()
+                cdp['browser'] = None
+            else:
+                save_fasah_session(ctx)
+                ctx.close()
+
         def alive(ctx):
             # The browser window can be closed by hand (or by a second copy of this program): then EVERY task failed
             # with «Target page, context or browser has been closed» (owner, 23 Nov 2026). Check before each task.
+            if cdp['browser'] is not None:  # attached Chrome: no probe tab flashing in the owner's window
+                try:
+                    return cdp['browser'].is_connected() and bool(ctx.pages) and cdp_ready()
+                except Exception:
+                    return False
             try:
                 probe = ctx.new_page()
                 probe.close()
@@ -1348,7 +1420,8 @@ def main():
             except Exception:
                 return False
         context = launch()
-        restore_fasah_session(context)
+        if cdp['browser'] is None:
+            restore_fasah_session(context)
         last_check = last_ping = time.time()
         while True:
             try:
@@ -1361,12 +1434,12 @@ def main():
                 if not alive(context):
                     print('نافذة المتصفح مغلقة — أعيد فتحها (قد يطلب فسح تسجيل الدخول).', flush=True)
                     try:
-                        save_fasah_session(context)
-                        context.close()
+                        shut(context)
                     except Exception:
                         pass
                     context = launch()
-                    restore_fasah_session(context)
+                    if cdp['browser'] is None:
+                        restore_fasah_session(context)
                 print('انتهت المهمة:', run_one(api, got, context), flush=True)
                 if time.time() - last_ping > 50:  # long task runs: keep FASAH alive between tasks too
                     last_ping = time.time()
@@ -1382,11 +1455,10 @@ def main():
                 if time.time() - last_check > 15 * 60:
                     last_check = time.time()
                     if self_update(api):
-                        save_fasah_session(context)
-                        context.close()
+                        shut(context)
                         os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:])
                 time.sleep(10)
-        context.close()
+        shut(context)
 
 
 if __name__ == '__main__':
