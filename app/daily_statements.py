@@ -14,12 +14,17 @@ HOUR = int(os.getenv('DAILY_STATEMENTS_HOUR', '21'))
 def run():
     from app import billing_rules, statement_import, statement_pdf
     from app.virtual_office import owner_chat
-    month = dt.datetime.now(RIYADH).strftime('%Y-%m')
-    text = statement_import.all_statements([month])
+    now = dt.datetime.now(RIYADH)
+    month = now.strftime('%Y-%m')
+    # Owner (2 Dec 2026): «كل يوم تحدث لي كشوف الحسابات». On 1 Dec the current month was still empty and nothing
+    # was sent; the previous month keeps being sent during the first 10 days while its claims are still being settled.
+    months = ([(now.replace(day=1) - dt.timedelta(days=1)).strftime('%Y-%m')] if now.day <= 10 else []) + [month]
+    text = statement_import.all_statements(months)
     if not text:
         return ''
-    statements = [statement_import.statement(p, month) for p in billing_rules.all_parties()]
+    statements = [statement_import.statement(p, m) for m in months for p in billing_rules.all_parties()]
     statements = [s for s in statements if s.get('lines')]
+    month = ' و'.join(months)
     chat = owner_chat()
     sent, failed = (statement_pdf.send_to_requester(chat, statements) if chat and chat[1] else ([], [s['party'] for s in statements]))
     head = '📊 نورة — كشوفات الحسابات اليومية لشهر ' + month
