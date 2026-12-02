@@ -9,6 +9,8 @@ Rules (approved by the owner, Nov 2026):
 - Importer سلة الرحائب, import: (registry 600 + VAT 15% of the invoice value) per declaration; the total is
   split 50/50 between وكيل آفاق طويق and سلة الرحائب -> payable to سلة الرحائب = half.
 - Exporter سلة الرحائب, export/re-export: payable to سلة الرحائب = net 100 per declaration.
+- New عمران contract (owner, 2 Dec 2026), only for the declarations he marks: claim on عمران = registry 500 + VAT 15%;
+  Afaq pays سلة الرحائب the full registry 600 + half the VAT (so Afaq loses 100 on the registry and keeps half the VAT).
 
 Every document is created as a finance DRAFT; the owner reviews and posts it in /finance. Each declaration is
 recorded once (unique by number and type).
@@ -26,6 +28,7 @@ from app.storage import db, log, utcnow
 
 router = APIRouter()
 YASMEN, OMRAN, SALLA = 'الياسمين', 'عمران', 'سلة الرحائب'
+OMRAN_500 = 'omran_500'
 CENT = Decimal('0.01')
 INCOMPLETE_PREFIX = 'لم يكتمل تسجيل مسودات البيان'
 REVIEW_STATUSES = ('drafting', 'incomplete', 'recording', 'failed')
@@ -121,10 +124,16 @@ def compute(d):
         out.append({'party': YASMEN, 'kind': 'claim', 'amount': sum(comp.values()), 'components': comp,
                     'label': 'مطالبة الياسمين'})
     else:
+        new_contract = d.get('contract') == OMRAN_500
         comp = {'customs_duty': Decimal('0'), 'customs_other': Decimal('0'), 'clearance': Decimal('0'), 'saber': Decimal('0'),
-                'registry': Decimal('800.00'), 'tax': tax, 'zakat': Decimal('0')}
+                'registry': Decimal('500.00') if new_contract else Decimal('800.00'), 'tax': tax, 'zakat': Decimal('0')}
         out.append({'party': OMRAN, 'kind': 'claim', 'amount': sum(comp.values()), 'components': comp,
-                    'label': 'مطالبة عمران'})
+                    'label': 'مطالبة عمران' + (' (العقد الجديد: سجل 500)' if new_contract else '')})
+        if new_contract and is_salla(d.get('party')):
+            pay = (Decimal('600.00') + (tax / 2)).quantize(CENT, ROUND_HALF_UP)
+            out.append({'party': SALLA, 'kind': 'payable', 'amount': pay, 'components': {},
+                        'label': 'نصيب سلة الرحائب: سجل 600 كامل + نصف الضريبة (عقد عمران الجديد)'})
+            return out
     if is_salla(d.get('party')):
         half = ((Decimal('600.00') + tax) / 2).quantize(CENT, ROUND_HALF_UP)
         out.append({'party': SALLA, 'kind': 'payable', 'amount': half, 'components': {},
@@ -149,6 +158,8 @@ def init():
             duty TEXT NOT NULL DEFAULT '0', other TEXT NOT NULL DEFAULT '0', decl_date DATE,
             items_json TEXT NOT NULL, finance_ids TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL,
             error TEXT, created_by BIGINT, created_at TIMESTAMPTZ NOT NULL, UNIQUE(number, kind))''')
+        c.execute('''CREATE TABLE IF NOT EXISTS billing_contract_marks(number TEXT PRIMARY KEY, contract TEXT NOT NULL,
+            set_by TEXT NOT NULL DEFAULT '', set_at TIMESTAMPTZ NOT NULL)''')
 
 
 def party_id(c, name, actor):
@@ -217,6 +228,10 @@ def record(d, actor):
     if not str(d.get('party') or '').strip():
         d['party'] = SALLA  # the approved rules are for سلة الرحائب shipments unless another importer is named
     d['kind'] = 'export' if str(d.get('kind') or '').strip().lower() in ('export', 'تصدير', 'صادر', 'إعادة تصدير', 'اعادة تصدير') else 'import'
+    if not d.get('contract'):
+        with db() as c:
+            mark = c.execute('SELECT contract FROM billing_contract_marks WHERE number=%s', (d['number'],)).fetchone()
+        d['contract'] = mark['contract'] if mark else ''
     items = compute(d)
     if not items:
         return [], [], 'لا توجد قاعدة فوترة تنطبق على هذا البيان.'
@@ -260,6 +275,45 @@ def record(d, actor):
     if error:
         return items, [], error
     return items, ids, summary(d, items) + '\nسُجّلت مسودات في المالية بانتظار مراجعتك وترحيلها.'
+
+
+def set_contract(numbers, contract, actor_name, actor_id):
+    """Mark declarations as on the new عمران contract (or back to standard) and re-draft those already recorded while
+    every finance document is still a draft. Posted ones are reported (they need a reversal in /finance)."""
+    from app import finance_service as service
+    init()
+    contract = OMRAN_500 if contract == OMRAN_500 else ''
+    out = []
+    for raw in numbers:
+        number = re.sub(r'\D', '', str(raw))
+        if not number:
+            continue
+        with db() as c:
+            if contract:
+                c.execute('''INSERT INTO billing_contract_marks(number,contract,set_by,set_at) VALUES(%s,%s,%s,%s)
+                    ON CONFLICT(number) DO UPDATE SET contract=EXCLUDED.contract,set_by=EXCLUDED.set_by,set_at=EXCLUDED.set_at''',
+                          (number, contract, actor_name, utcnow()))
+            else:
+                c.execute('DELETE FROM billing_contract_marks WHERE number=%s', (number,))
+            row = c.execute("SELECT * FROM billing_declarations WHERE number=%s AND kind='import'", (number,)).fetchone()
+            docs = c.execute('SELECT id,status FROM finance_documents WHERE id = ANY(%s)',
+                             (json.loads(row['finance_ids'] or '[]') if row else [],)).fetchall() if row else []
+        if not row:
+            out.append(f'{number}: سُجّل على {"العقد الجديد" if contract else "القاعدة العادية"} — يُطبق عند تسجيله.')
+            continue
+        if any(dd['status'] not in ('draft', 'reviewed', 'void') for dd in docs):
+            out.append(f'{number}: قيوده مرحّلة — يلزم عكسها من صفحة المالية؛ لم أغيّر شيئًا.')
+            continue
+        if row['status'] != 'drafted':
+            out.append(f'{number}: حالة تسجيله {row["status"]} — راجعه في صفحة الفوترة.')
+            continue
+        d = {'number': number, 'kind': 'import', 'party': row['party'], 'invoice_no': row['invoice_no'],
+             'invoice_value': row['invoice_value'], 'supplier': row['supplier'], 'duty': row['duty'], 'other': row['other'],
+             'date': row['decl_date'], 'contract': contract}
+        void(row['id'], actor_id)
+        items, ids, msg = record(d, actor_id)
+        out.append(f'{number}: أعيد قيده — ' + ' | '.join(f"{i['label']} {format(i['amount'], ',.2f')}" for i in items))
+    return '\n'.join(out) or 'اذكر رقم البيان.'
 
 
 def incomplete_message(ids):

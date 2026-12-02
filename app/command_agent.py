@@ -213,6 +213,10 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {}}},
     {'name': 'documents_total', 'description': 'Total the payment receipts and invoices (photos or PDFs) THIS person sent on WhatsApp and, when an amount received is given, subtract it and give the remainder — one statement with every file, its reference and amount, the total, the amount received and what is left; unreadable amounts, other currencies, supplier goods invoices and duplicate files are listed apart and not counted. Read-only (nothing recorded in finance). Use only for a plain total: «اجمع الإيصالات والفواتير» «ارسل لي كشف المصاريف من الإيصالات». Any request to deduct from / settle an amount received («اخصمها من 41 ألف» «كم الباقي من 41 ألف» «تسوية الـ41») goes to advance_settlement. received = the amount received in SAR (e.g. 41000 for «41 ألف»); hours = only files of the last N hours; count = only the last N files. Default: today\'s files. For a settlement that matches invoices to receipts (paid / remaining cash / unpaid invoices) use advance_settlement instead.',
      'input_schema': {'type': 'object', 'properties': {'received': {'type': 'string'}, 'hours': {'type': 'number'}, 'count': {'type': 'integer'}}}},
+    {'name': 'monthly_profit', 'description': 'ESTIMATED monthly profit (الأرباح الشهرية) from recorded declarations: income beyond customs fees (registry, clearance, Saber, VAT 15%, zakat, flat rates) minus the shares payable to سلة الرحائب minus recorded expenses; customs fees are pass-through. month = YYYY-MM (default this month). Use for «كم الربح هذا الشهر» «أرباح نوفمبر». Always say it is an estimate.',
+     'input_schema': {'type': 'object', 'properties': {'month': {'type': 'string'}}}},
+    {'name': 'billing_contract', 'description': 'Put specific declarations on the NEW عمران contract (registry 500 + VAT 15% from عمران; Afaq pays سلة الرحائب the full registry 600 + half the VAT) or back to the standard rule. Only for the declarations the manager names — not all عمران shipments. Already-recorded drafts are re-drafted; posted ones need a reversal. contract = omran_500 | standard. e.g. «البيان 462130 على عقد عمران الجديد».',
+     'input_schema': {'type': 'object', 'properties': {'numbers': {'type': 'array', 'items': {'type': 'string'}}, 'contract': {'type': 'string', 'enum': ['omran_500', 'standard']}}, 'required': ['numbers', 'contract']}},
     {'name': 'finance_overview', 'description': 'Finance management summary for a month (default this month): billed (posted claims), collected (posted receipts), expenses, collection rate, receivables now and over 90 days, drafts waiting for the owner to post, unbilled FASAH declarations. Use for «ملخص المالية» «وضع الحسابات» «تقرير الشهر المالي». month = YYYY-MM.',
      'input_schema': {'type': 'object', 'properties': {'month': {'type': 'string'}}}},
     {'name': 'receivables_aging', 'description': 'Receivables aging per customer (posted only; payments settle the oldest claims first): total, 0–30 / 31–60 / 61–90 / over 90 days, oldest open claim, advances. Use for «أعمار الذمم» «مين متأخر في السداد» «الديون القديمة».',
@@ -925,6 +929,20 @@ def tool_documents_total(c, a):
     count = int(a['count']) if str(a.get('count') or '').isdigit() else None
     hours = float(a['hours']) if isinstance(a.get('hours'), (int, float)) and a['hours'] > 0 else None
     return document_totals.run(owner, received, hours, count)
+
+
+def tool_monthly_profit(c, a):
+    from app import monthly_profit
+    return monthly_profit.report(_clean(a.get('month'), 7))
+
+
+def tool_billing_contract(c, a):
+    m = _member()
+    if not m.get('manager'):
+        return 'تغيير عقد الفوترة للمدير فقط.'
+    from app import billing_rules
+    from app.prospect_autopilot import system_user
+    return billing_rules.set_contract(a.get('numbers') or [], a.get('contract') or '', m.get('name') or 'المدير', system_user())
 
 
 def tool_finance_overview(c, a):
