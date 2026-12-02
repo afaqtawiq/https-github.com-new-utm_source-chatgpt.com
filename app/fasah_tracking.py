@@ -262,7 +262,10 @@ def after_read(task, rows):
             print('FASAH_PARTY_TAG', type(exc).__name__, str(exc)[:120], flush=True)
     message = change_message(changes)
     try:
-        printed = print_new_declarations(changes)
+        seen = [{'kind': params.get('which', 'import'), 'number': str(r.get('رقم البيان') or '').strip(), 'old': None,
+                 'new': classify(str(r.get('التفاصيل') or '')), 'details': str(r.get('التفاصيل') or '')[:300],
+                 'ref': str(r.get('رقم المرجع') or '').strip()} for r in rows]
+        printed = print_new_declarations([x for x in seen if x['new'] not in ('released', 'unknown')])
         if printed and message:
             message += '\n\n' + '\n'.join(printed)
     except Exception as exc:
@@ -292,9 +295,13 @@ def print_new_declarations(changes):
         with db() as c:
             importer = party_hint(c, number, 'import', ch.get('details') or '')
             rows = c.execute("""SELECT * FROM shipment_files WHERE stage NOT IN ('closed','returned')
-                AND (declaration_no='' OR declaration_no=%s OR length(declaration_no)>8) ORDER BY updated_at DESC LIMIT 60""",
-                             (number,)).fetchall() if importer and _has(c, 'shipment_files') else []
-        row = next((r for r in rows if sw.same_party(r['customer'], importer)), None)
+                AND (declaration_no='' OR declaration_no=%s) ORDER BY updated_at DESC LIMIT 60""",
+                             (str(ch.get('ref') or '-'),)).fetchall() if _has(c, 'shipment_files') else []
+        ref = str(ch.get('ref') or '')
+        now = utcnow()
+        row = next((r for r in rows if ref and r.get('declaration_no') == ref), None) or next(
+            (r for r in rows if not r.get('declaration_no') and r.get('eta') and abs((r['eta'] - now).days) <= 10
+             and sw.same_party(r['customer'], importer)), None)
         if not row or (sw._steps(row).get('declaration') or {}).get('status') in ('printing', 'ready'):
             continue
         with db() as c:

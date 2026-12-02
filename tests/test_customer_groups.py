@@ -38,6 +38,11 @@ def test_new_declaration_is_printed(monkeypatch):
             assert c.execute("SELECT declaration_no FROM shipment_files WHERE bill_no='TESTPRINT1'").fetchone()['declaration_no'] == '462999'
         assert ft.print_new_declarations([{'kind': 'import', 'number': '463000', 'old': 'under_review', 'new': 'duties_due',
                                            'details': 'شركة مواقيد'}]) == []
+        with db() as c:  # the draft serial recorded on the file matches the FASAH reference exactly
+            c.execute("UPDATE shipment_files SET declaration_no='20261201931429' WHERE bill_no='TESTPRINT1'")
+        ft.print_new_declarations([{'kind': 'import', 'number': '463001', 'old': None, 'new': 'under_review',
+                                    'details': 'غير معروف', 'ref': '20261201931429'}])
+        assert asked == ['462999', '463001']
     finally:
         with db() as c:
             c.execute("DELETE FROM shipment_files WHERE bill_no='TESTPRINT1'")
