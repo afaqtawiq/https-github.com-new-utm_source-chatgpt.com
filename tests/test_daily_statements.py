@@ -6,7 +6,7 @@ def test_run_sends_pdfs_and_reports_failures(monkeypatch):
     from app import daily_statements as d
     si = types.SimpleNamespace(all_statements=lambda months: 'نص الكشوفات',
                                statement=lambda p, m: {'party': p, 'lines': [1] if p != 'C' else []})
-    br = types.SimpleNamespace(YASMEN='A', OMRAN='B', SALLA='C')
+    br = types.SimpleNamespace(YASMEN='A', OMRAN='B', SALLA='C', all_parties=lambda: ['A', 'B', 'C'])
     sp = types.SimpleNamespace(send_to_requester=lambda chat, ss: (['A'], ['B']))
     vo = types.SimpleNamespace(owner_chat=lambda: ('966500000000', 'conv1'))
     for name, mod in (('statement_import', si), ('billing_rules', br), ('statement_pdf', sp), ('virtual_office', vo)):
