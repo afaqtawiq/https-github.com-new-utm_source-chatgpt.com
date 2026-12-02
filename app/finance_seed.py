@@ -276,6 +276,38 @@ def apply_print_declaration(bundle):
     return {'requested': True, 'msg': str(msg)[:200]}
 
 
+def apply_send_email(bundle):
+    """Owner (2 Dec 2026): «خلي موظف الوكلاء الآن يطلب فاتورة إذن التسليم … ارسل من الإيميل الرسمي». One-time email from
+    the official mailbox (info@afaqtawiqs.net) with the given attachments. Marked applied before sending: never repeats."""
+    import base64
+    from app import spacemail
+    from app.agent_runner import notify
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+        user = c.execute('''SELECT s.user_id FROM spacemail_connections s JOIN users u ON u.id=s.user_id
+            WHERE s.enabled AND s.address=%s AND u.role='admin' ORDER BY s.user_id LIMIT 1''', (spacemail.ADDRESS,)).fetchone()
+    e = bundle['send_email']
+    if not user:
+        notify(f"⚠️ لم يُرسل إيميل «{e['subject']}»: البريد الرسمي غير متصل بالمنصة.")
+        return {'sent': False, 'error': 'mailbox_not_connected'}
+    files = [(f['name'], f['type'], base64.b64decode(f['b64'])) for f in e['files']]
+    try:
+        mid = spacemail.send(user['user_id'], e['to'], e['subject'], e['body'], files)
+    except Exception as exc:
+        notify(f"⚠️ لم يُرسل إيميل «{e['subject']}» إلى {e['to']}: {str(exc)[:160]}")
+        return {'sent': False, 'error': type(exc).__name__ + ': ' + str(exc)[:160]}
+    try:
+        from app import virtual_office
+        virtual_office.log('containers', 'email', 'سلطان', f"إلى {e['to']}: {e['subject']}", e['body'])
+    except Exception:
+        pass
+    notify(f"📧 سلطان أرسل من {spacemail.ADDRESS} إلى {e['to']}: «{e['subject']}» مع {len(files)} مرفقات.")
+    return {'sent': True, 'message_id': str(mid)[:80], 'files': len(files)}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -291,6 +323,7 @@ def run_all():
                       else apply_billing(bundle, actor) if 'billing_records' in bundle
                       else apply_prospects(bundle) if 'prospects' in bundle
                       else apply_send_files(bundle) if 'send_files' in bundle
+                      else apply_send_email(bundle) if 'send_email' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:

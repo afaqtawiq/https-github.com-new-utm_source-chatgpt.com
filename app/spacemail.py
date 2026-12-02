@@ -131,8 +131,8 @@ def send(uid, recipient, subject, body, attachment=None, *, in_reply_to=None, re
     msg.set_content(body)
     if html_body:
         msg.add_alternative(html_body, subtype='html')
-    if attachment:
-        filename, media_type, content = attachment
+    # One (filename, media_type, content) tuple, or a list of them (a request with all the consignee's documents).
+    for filename, media_type, content in ([attachment] if isinstance(attachment, tuple) else (attachment or [])):
         main, sub = media_type.split('/', 1) if '/' in media_type else ('application', 'octet-stream')
         msg.add_attachment(bytes(content), maintype=main, subtype=sub, filename=filename)
     try:
