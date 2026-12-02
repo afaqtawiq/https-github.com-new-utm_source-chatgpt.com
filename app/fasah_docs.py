@@ -129,7 +129,7 @@ def release_text(number, kind, link):
 
 def after_task(task, params, f):
     """Turn a finished read into the manager message (with a «نفذ» code for the customer message when possible)."""
-    from app import fasah_tracking, transport_desk
+    from app import customer_groups, fasah_tracking, transport_desk
     from app.daily_poster import base_url
     init()
     number, kind = str(params.get('number') or ''), params.get('which', 'import')
@@ -147,7 +147,13 @@ def after_task(task, params, f):
                       (number, kind, task['id'], f['id'], token, utcnow(), utcnow() + dt.timedelta(days=LINK_DAYS)))
             link = base_url() + '/fasah/notice/' + token + '.pdf'
             lines = [f'📄 إشعار فسح البيان {number} جاهز (رابط خاص صالح {LINK_DAYS} يومًا):', link]
-            if phone and chat:
+            importer = name or fasah_tracking.party_hint(c, number, kind, (status or {}).get('details') or '')
+            sent = customer_groups.deliver(importer, release_text(number, kind, link), number, 'إشعار الفسح') if importer else ''
+            if sent:
+                lines.append(sent)
+            if sent.startswith('✅'):
+                pass
+            elif phone and chat:
                 code = transport_desk.pending(c, chat[0], chat[1], {'tool': 'send_whatsapp', 'to': '+' + phone,
                                                                    'text': release_text(number, kind, link)}, 24 * 60)
                 lines.append(f'لإرساله للعميل {name} (+{phone}) اكتب: نفذ {code}')
@@ -168,12 +174,21 @@ def after_task(task, params, f):
         message = duties_text(number, kind, found['sadad_number'], found['amount'])
         lines = [f"💳 رسوم البيان {number}: " + (f"سداد {found['sadad_number']}" if found['sadad_number'] else 'رقم السداد غير ظاهر')
                  + (f" — {float(found['amount']):,.2f} ريال" if found['amount'] else '')]
-        if phone and chat:
+        importer = name or fasah_tracking.party_hint(c, number, kind, (status or {}).get('details') or '')
+        sent = customer_groups.deliver(importer, message, number, 'طلب سداد الرسوم') if importer and found['sadad_number'] else ''
+        if sent:
+            lines.append(sent)
+        if sent.startswith('✅'):
+            pass
+        elif phone and chat:
             code = transport_desk.pending(c, chat[0], chat[1], {'tool': 'send_whatsapp', 'to': '+' + phone, 'text': message}, 24 * 60)
             lines.append(f'رسالة السداد جاهزة للعميل {name} (+{phone}). للإرسال اكتب: نفذ {code}')
         else:
             lines.append('رقم العميل غير معروف (رقم المستورد <الاسم> 05xxxxxxxx). نص الرسالة:\n' + message)
-        lines.append('تحقق من المبلغ ورقم السداد في فسح قبل الإرسال.')
+        if not sent.startswith('✅'):
+            lines.append('تحقق من المبلغ ورقم السداد في فسح قبل الإرسال.')
+        if importer:
+            lines.append(customer_groups.delivery_order_line(importer, number))
         return '\n'.join(lines)
 
 

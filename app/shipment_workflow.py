@@ -271,8 +271,23 @@ def after_declaration_pdf(task, params, f):
         return f'📄 نسخة البيان {number} جاهزة: {link}'
     _mark(row['id'], 'declaration', 'ready', link=link)
     lines = [f"📄 طبعت البيان {number} من فسح لشحنة {row['customer'] or row['bill_no']}:", link]
-    code = _prepare(row, 'declaration', declaration_message(row, link), 'البيان الجمركي ' + number)
-    lines.append(code or 'رقم/إيميل العميل غير مسجل في ملف الشحنة؛ أضفه ثم اكتب «سيّر الشحنة ' + row['bill_no'] + '».')
+    # Faisal sends the printed declaration to the customer's group and the port group (owner, 2 Dec 2026).
+    from app import customer_groups
+    data = bytes(f.get('data') or b'') if isinstance(f, dict) else b''
+    sent = []
+    if data.startswith(b'%PDF'):
+        port = row.get('pod') or ''
+        caption = (f"📄 البيان الجمركي رقم {number} — {row['customer'] or ''}\nبوليصة {row['bill_no']}"
+                   + (f" — حاوية {', '.join(json.loads(row['containers'] or '[]'))}" if row.get('containers') else '')
+                   + '\nآفاق طويق للتخليص الجمركي')
+        sent = customer_groups.deliver_pdf([row['customer'], customer_groups.port_group_name(port)], data,
+                                           f'Declaration-{number}.pdf', caption, number, 'البيان الجمركي')
+        lines += sent
+    if any(x.startswith('✅') and 'ميناء' not in x for x in sent):
+        _mark(row['id'], 'declaration_send', 'sent', via='قروب واتساب')
+    else:
+        code = _prepare(row, 'declaration', declaration_message(row, link), 'البيان الجمركي ' + number)
+        lines.append(code or 'رقم/إيميل العميل غير مسجل في ملف الشحنة؛ أضفه ثم اكتب «سيّر الشحنة ' + row['bill_no'] + '».')
     return '\n'.join(lines)
 
 

@@ -252,6 +252,30 @@ def apply_send_files(bundle):
     return {**result, 'total': total, 'to_last3': target[-3:] if target else ''}
 
 
+def apply_print_declaration(bundle):
+    """Owner (2 Dec 2026): «خلي فيصل يطبع البيان ويرسلو في قروب مواقيد وقروب ميناء جدة». Links the submitted declaration
+    to its shipment file and asks the work computer to print it (read-only); the PDF then goes to the groups."""
+    from app import shipment_workflow as sw
+    from app.shipment_files import find as find_file
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+    p = bundle['print_declaration']
+    sw.init()
+    rows = find_file(p['bill'])
+    if not rows:
+        return {'error': 'no_shipment_file'}
+    with db() as c:
+        c.execute('UPDATE shipment_files SET declaration_no=%s WHERE id=%s', (p['number'], rows[0]['id']))
+    row = find_file(p['bill'])[0]
+    msg = sw.request_declaration_print(row, 'فيصل')
+    from app.agent_runner import notify
+    notify(f"🛃 فيصل: البيان {p['number']} (مواقيد) مقدّم. طلبت من جهاز العمل طباعته من فسح، ويُرسل في قروب العميل وقروب الميناء.\n" + str(msg)[:300])
+    return {'requested': True, 'msg': str(msg)[:200]}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -266,7 +290,8 @@ def run_all():
                       else diagnose(bundle) if 'diagnose_declarations' in bundle
                       else apply_billing(bundle, actor) if 'billing_records' in bundle
                       else apply_prospects(bundle) if 'prospects' in bundle
-                      else apply_send_files(bundle) if 'send_files' in bundle else apply(bundle, actor))
+                      else apply_send_files(bundle) if 'send_files' in bundle
+                      else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
             if bundle:
