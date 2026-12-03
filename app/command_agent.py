@@ -215,6 +215,13 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'received': {'type': 'string'}, 'hours': {'type': 'number'}, 'count': {'type': 'integer'}}}},
     {'name': 'monthly_profit', 'description': 'ESTIMATED monthly profit (الأرباح الشهرية) from recorded declarations: income beyond customs fees (registry, clearance, Saber, VAT 15%, zakat, flat rates) minus the shares payable to سلة الرحائب minus recorded expenses; customs fees are pass-through. month = YYYY-MM (default this month). Use for «كم الربح هذا الشهر» «أرباح نوفمبر». Always say it is an estimate.',
      'input_schema': {'type': 'object', 'properties': {'month': {'type': 'string'}}}},
+    {'name': 'shipment_invoice', 'description': 'Open running invoice for ONE shipment (owner: «افتحي فاتورة للعميل وسجلي فيها أي مبلغ إلى أن تخلص الشحنة، ثم نقفلها بمطالبة واحدة ونرسلها للعميل»). action: open (customer + ref e.g. BL/declaration), add (items: label, amount, kind = disbursement for anything paid on the customer behalf — customs duties, delivery order, port/terminal, shipping line, storage, SABER, demurrage — or service for Afaq own fees — clearance, transport, registry; ref optional), show, remove (item_no), close (one finance claim draft + PDF; VAT 15% on services only; returns a «نفذ» code to send the PDF to the customer WhatsApp group). job = invoice number, customer or ref; empty = the only open one. Use for «افتحي فاتورة لشحنة مواقيد» «سجلي على فاتورة مواقيد رسوم 169.83» «سجلي المدفوعات» «اقفلي الفاتورة». Never ask the manager what he means when he says open an invoice for a shipment: open it.',
+     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['open', 'add', 'show', 'remove', 'close']},
+         'customer': {'type': 'string'}, 'ref': {'type': 'string'}, 'job': {'type': 'string'}, 'note': {'type': 'string'},
+         'item_no': {'type': 'integer'},
+         'items': {'type': 'array', 'items': {'type': 'object', 'properties': {'label': {'type': 'string'}, 'amount': {'type': 'string'},
+             'kind': {'type': 'string', 'enum': ['disbursement', 'service']}, 'ref': {'type': 'string'}}, 'required': ['label', 'amount']}}},
+         'required': ['action']}},
     {'name': 'billing_contract', 'description': 'Put specific declarations on the NEW عمران contract, or on Abid Fast Cargo (contract = abid) when the manager says a سلة الرحائب declaration is for Abid (registry 500 + VAT 15% from عمران; Afaq pays سلة الرحائب the full registry 600 + half the VAT) or back to the standard rule. Only for the declarations the manager names — not all عمران shipments. Already-recorded drafts are re-drafted; posted ones need a reversal. contract = omran_500 | abid | standard. e.g. «البيان 462130 على عقد عمران الجديد».',
      'input_schema': {'type': 'object', 'properties': {'numbers': {'type': 'array', 'items': {'type': 'string'}}, 'contract': {'type': 'string', 'enum': ['omran_500', 'abid', 'standard']}}, 'required': ['numbers', 'contract']}},
     {'name': 'finance_overview', 'description': 'Finance management summary for a month (default this month): billed (posted claims), collected (posted receipts), expenses, collection rate, receivables now and over 90 days, drafts waiting for the owner to post, unbilled FASAH declarations. Use for «ملخص المالية» «وضع الحسابات» «تقرير الشهر المالي». month = YYYY-MM.',
@@ -949,6 +956,25 @@ def tool_monthly_profit(c, a):
     return monthly_profit.report(_clean(a.get('month'), 7))
 
 
+def tool_shipment_invoice(c, a):
+    from app import job_files
+    from app.prospect_autopilot import system_user
+    who = _member().get('name') or 'المالية'
+    act = a.get('action')
+    try:
+        if act == 'open':
+            return job_files.open_job(a.get('customer') or a.get('job'), _clean(a.get('ref'), 80), _clean(a.get('note'), 300), who)
+        if act == 'add':
+            return job_files.add(a.get('job') or a.get('customer') or a.get('ref') or '', a.get('items') or [], who)
+        if act == 'remove':
+            return job_files.remove(a.get('job') or a.get('customer') or '', a.get('item_no'))
+        if act == 'close':
+            return job_files.close(a.get('job') or a.get('customer') or a.get('ref') or '', system_user(), lambda action: _pending(c, action))
+        return job_files.show(a.get('job') or a.get('customer') or a.get('ref') or '')
+    except ValueError as exc:
+        return 'تعذر: ' + str(exc)
+
+
 def tool_billing_contract(c, a):
     m = _member()
     if not m.get('manager'):
@@ -1659,6 +1685,9 @@ def execute_confirmed(c, payload):
 
 
 def _execute_action(c, action, member):
+    if action.get('tool') == 'job_claim_send':
+        from app import job_files
+        return job_files.execute_send(action)
     if action.get('tool') == 'statement_group_send':
         from app import statement_groups
         return statement_groups.execute(action)
