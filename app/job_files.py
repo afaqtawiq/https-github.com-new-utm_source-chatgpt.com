@@ -120,6 +120,9 @@ def add(hint, items, actor=''):
             c.execute('INSERT INTO job_items(job_id,label,amount,kind,ref,added_by,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s)',
                       (job['id'], label, str(amount), kind, ref, actor, utcnow()))
         items = _items(c, job['id'])
+    from app import shipment_activity
+    for label, amount, kind, ref in clean:
+        shipment_activity.record(f"{job['ref']} {ref}", f"💰 نورة سجلت على فاتورة شحنة {job['customer']}: {label} {amount} ريال")
     return '✅ سُجّل.\n' + _lines(job, items)
 
 

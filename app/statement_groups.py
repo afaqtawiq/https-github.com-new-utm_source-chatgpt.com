@@ -80,6 +80,8 @@ async def send_pdf(conversation_id, content, filename, caption):
             detail = (err.get('message') if isinstance(err, dict) else str(err))[:160]
         raise z.WhatsAppBlocked(f'رفض واتساب إرسال الملف للقروب (HTTP {response.status_code})' + (f': {detail}' if detail else ''))
     receipt = data.get('data') if isinstance(data.get('data'), dict) else {}
+    from app import shipment_activity
+    shipment_activity.record(f'{filename}\n{caption}', f'💬 أُرسل ملف «{filename}» في قروب واتساب: {str(caption)[:120]}')
     return receipt.get('messageId') or ''
 
 
