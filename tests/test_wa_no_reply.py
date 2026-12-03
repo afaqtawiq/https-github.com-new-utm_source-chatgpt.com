@@ -14,3 +14,9 @@ def test_real_customers_still_answered():
     assert no_reply_reason('السلام عليكم كم سعر التخليص لحاوية 40 في جدة؟', []) == ''
     assert no_reply_reason('Thank you for your message, we need a quote for 2 containers', []) == ''
     assert no_reply_reason('', [{'type': 'audio'}]) == ''
+
+
+def test_negotiation_rules_in_prompt():
+    from app.whatsapp_natural import SYSTEM
+    assert 'البيع والتفاوض' in SYSTEM and '300 للحاوية' in SYSTEM and '150 (من 2 إلى 5)' in SYSTEM
+    assert 'أجور النقل داخل السعودية ثابتة بلا خصم' in SYSTEM
