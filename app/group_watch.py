@@ -21,6 +21,7 @@ RIYADH = dt.timezone(dt.timedelta(hours=3))
 FIRST, ESCALATE = 30, 120            # minutes without an answer
 POLL_GROUPS = 3                      # group conversations read per polling round
 _READY = False
+_ABID_BACKFILLED = False
 
 ASK = re.compile(r'[?؟]|\b(pls|please|plz|kindly|can you|could you|check|confirm|quote|quotation|rate|price|cost|hs ?code|'
                  r'approval|license|licence|urgent|asap|required|need|when|eta|status|update|advise|send)\b|'
@@ -99,6 +100,12 @@ def store(account, cid, name, mid, direction, sender, sender_name, text, media, 
             # Someone from Afaq spoke in the group: earlier open messages there count as answered.
             c.execute('''UPDATE whatsapp_group_messages SET answered_at=%s WHERE conversation_id=%s AND important
                 AND answered_at IS NULL AND received_at <= %s''', (at, cid, at))
+    if row:
+        try:  # declarations posted in the Abid Fast Cargo group are Abid shipments (owner, 3 Dec 2026)
+            from app import billing_rules
+            billing_rules.mark_from_group(name, text)
+        except Exception as exc:
+            print('ABID_GROUP_MARK_FAILED', type(exc).__name__, str(exc)[:120], flush=True)
     return bool(row)
 
 
@@ -184,6 +191,11 @@ async def poll(now=None):
     from app import statement_groups
     from app import zernio_whatsapp as z
     init()
+    global _ABID_BACKFILLED
+    if not _ABID_BACKFILLED:
+        _ABID_BACKFILLED = True
+        from app import billing_rules
+        await run_in_threadpool(billing_rules.backfill_abid_group)
     now = now or utcnow()
     try:
         found = await statement_groups.groups()

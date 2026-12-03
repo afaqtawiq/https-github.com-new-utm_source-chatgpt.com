@@ -293,6 +293,49 @@ def record(d, actor):
     return items, ids, summary(d, items) + '\nسُجّلت مسودات في المالية بانتظار مراجعتك وترحيلها.'
 
 
+ABID_GROUP = re.compile(r'abid|عابد|fast\s*cargo', re.I)
+DECLARATION = re.compile(r'(?<!\d)4\d{5}(?!\d)')
+
+
+def contract_mark(number):
+    """The billing mark of one declaration ('' when none)."""
+    try:
+        init()
+        with db() as c:
+            row = c.execute('SELECT contract FROM billing_contract_marks WHERE number=%s', (re.sub(r'\D', '', str(number or '')),)).fetchone()
+        return row['contract'] if row else ''
+    except Exception:
+        return ''
+
+
+def mark_from_group(group_name, text):
+    """Owner (3 Dec 2026): «اسهل طريقة لمعرفة شحنات abid fast متابعة قروب abid، هو بيرسل كل الشحنات في القروب».
+    Every declaration number written in the Abid WhatsApp group is marked as an Abid Fast Cargo shipment. Returns the new marks."""
+    if not ABID_GROUP.search(group_name or ''):
+        return []
+    new = [n for n in dict.fromkeys(DECLARATION.findall(str(text or ''))) if contract_mark(n) != ABID_MARK]
+    if not new:
+        return []
+    from app.prospect_autopilot import system_user
+    result = set_contract(new, ABID_MARK, 'قروب ' + str(group_name)[:60], system_user())
+    print('ABID_GROUP_MARK', ','.join(new), '|', result.replace('\n', ' | ')[:300], flush=True)
+    return new
+
+
+def backfill_abid_group():
+    """Mark the declarations already written in the stored Abid group messages (once per process start)."""
+    try:
+        with db() as c:
+            rows = c.execute('''SELECT group_name, text FROM whatsapp_group_messages WHERE group_name ~* 'abid|عابد|fast ?cargo'
+                ORDER BY received_at''').fetchall()
+    except Exception:
+        return []
+    out = []
+    for r in rows:
+        out += mark_from_group(r['group_name'], r['text'])
+    return out
+
+
 LABELS = {OMRAN_500: 'عقد عمران الجديد', ABID_MARK: 'Abid Fast Cargo'}
 
 
