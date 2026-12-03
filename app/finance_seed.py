@@ -308,6 +308,39 @@ def apply_send_email(bundle):
     return {'sent': True, 'message_id': str(mid)[:80], 'files': len(files)}
 
 
+def apply_active_shipments(bundle):
+    """Owner (3 Dec 2026): «عندنا 4 معاملات فقط» — Sultan counted 11 open files. `list` logs every open shipment file;
+    `keep` (file ids) archives every other open file (stage closed + a history note; reversible by updating the stage)."""
+    import json as _json
+    from app import shipment_files
+    shipment_files.init()
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+        rows = c.execute("SELECT * FROM shipment_files WHERE stage<>'closed' ORDER BY id").fetchall()
+        out = []
+        for r in rows:
+            line = {'id': r['id'], 'bill': r['bill_no'], 'customer': (r['customer'] or '')[:40], 'line': (r['shipping_line'] or '')[:15],
+                    'pod': (r['pod'] or '')[:20], 'eta': str(r['eta'])[:10], 'movement': r.get('movement') or '', 'stage': r['stage'],
+                    'boxes': len(_json.loads(r['containers'] or '[]')), 'created': str(r['created_at'])[:10],
+                    'decl': r.get('declaration_no') or ''}
+            out.append(line)
+            print('ACTIVE_SHIPMENTS_FILE', _json.dumps(line, ensure_ascii=False), flush=True)
+        keep = {int(x) for x in bundle['active_shipments'].get('keep') or []}
+        archived = []
+        if keep:
+            for r in rows:
+                if r['id'] in keep:
+                    continue
+                c.execute("UPDATE shipment_files SET stage='closed', history=%s, updated_at=%s WHERE id=%s",
+                          (shipment_files._log(r, 'أُرشف بأمر المالك (3/12): ليس ضمن الشحنات النشطة — يعاد فتحه بتحديث المرحلة'),
+                           utcnow(), r['id']))
+                archived.append(r['bill_no'])
+    return {'open': len(out), 'kept': sorted(keep), 'archived': archived}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -324,6 +357,7 @@ def run_all():
                       else apply_prospects(bundle) if 'prospects' in bundle
                       else apply_send_files(bundle) if 'send_files' in bundle
                       else apply_send_email(bundle) if 'send_email' in bundle
+                      else apply_active_shipments(bundle) if 'active_shipments' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
