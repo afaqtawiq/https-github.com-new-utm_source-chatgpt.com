@@ -330,6 +330,11 @@ def _shipment_backfill():
         print('SHIPMENT_BACKFILL', shipment_files.backfill(), flush=True)
     except Exception as exc:
         print('SHIPMENT_BACKFILL_FAILED', type(exc).__name__, str(exc)[:160], flush=True)
+    try:  # official mail of the last 14 days into the shipment files it names (every desk reads it)
+        from app import shipment_activity
+        shipment_activity.backfill()
+    except Exception as exc:
+        print('SHIPMENT_ACTIVITY_BACKFILL_FAILED', type(exc).__name__, str(exc)[:160], flush=True)
 
 
 import threading as _threading
