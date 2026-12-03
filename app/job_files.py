@@ -185,11 +185,21 @@ def close(hint, actor_id, make_code):
     return ('🔒 أُقفلت الفاتورة وسُجّلت مطالبة واحدة مسودة في المالية.\n' + _lines(job, items).replace('فاتورة مفتوحة', 'فاتورة', 1) + send)
 
 
+LOGO = __import__('pathlib').Path(__file__).resolve().parent / 'assets' / 'afaq-logo-official.png'
+COMPANY = {'ar': 'مؤسسة آفاق طويق للتخليص الجمركي', 'en': 'AFAQ TWIQ — Customs Clearance & Logistics',
+           'lines': ('ترخيص التخليص الجمركي 2513  •  ترخيص النقل 11/00098402',
+                     'الرياض  •  جدة  •  منفذ البطحاء  —  نعمل 24 ساعة طوال الأسبوع',
+                     'واتساب / اتصال: 0507665873  •  info@afaqtawiqs.net')}
+
+
 def pdf(job, items):
+    """Branded payment request (owner, 3 Dec 2026: «فاتورة احترافية بشعارنا ومعلوماتنا»)."""
     import arabic_reshaper
     from bidi.algorithm import get_display
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfgen import canvas
     from app import finance_claim_pdf as base
     base._fonts()
@@ -198,52 +208,153 @@ def pdf(job, items):
     def ar(text):
         return get_display(arabic_reshaper.reshape(str(text if text is not None else '')))
 
+    petrol, gold = colors.HexColor('#0f4c64'), colors.HexColor('#d4a53c')
+    ink, pale, line = colors.HexColor('#1d2b33'), colors.HexColor('#f3f7f8'), colors.HexColor('#dbe4e8')
     t = totals(items)
-    width, height = A4
-    m = 40
+    W, H = A4
+    m = 36
     out = BytesIO()
     p = canvas.Canvas(out, pagesize=A4)
-    p.setTitle('Shipment claim')
-    ink, pale = colors.HexColor('#17354b'), colors.HexColor('#f0f6f7')
-    p.setFillColor(ink)
-    p.setFont(bold, 18)
-    p.drawRightString(width - m, height - 50, ar('مطالبة مالية — ' + job['customer']))
-    p.setFont(font, 10)
-    p.drawRightString(width - m, height - 68, ar('مؤسسة آفاق طويق للتخليص الجمركي — ترخيص 2513 — info@afaqtawiqs.net'))
-    p.drawRightString(width - m, height - 84, ar(f"رقم المطالبة: {job['id']}" + (f"   الشحنة: {job['ref']}" if job['ref'] else '') +
-                                                f"   التاريخ: {dt.datetime.now(dt.timezone(dt.timedelta(hours=3))).strftime('%Y-%m-%d')}"))
-    y = height - 120
-    cols = [(30, '#'), (260, 'البيان'), (130, 'النوع'), (95, 'المبلغ (ريال)')]
+    p.setTitle(f"Afaq Twiq — Payment Request {job['id']}")
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=3))).strftime('%Y-%m-%d')
 
-    def row(cells, face=font, fill=None):
+    def header():
+        p.setFillColor(petrol)
+        p.rect(0, H - 130, W, 130, stroke=0, fill=1)
+        p.setFillColor(gold)
+        p.rect(0, H - 134, W, 4, stroke=0, fill=1)
+        if LOGO.is_file():
+            p.setFillColor(colors.white)
+            p.roundRect(m - 6, H - 122, 100, 114, 8, stroke=0, fill=1)
+            p.drawImage(ImageReader(str(LOGO)), m, H - 118, width=88, height=106, preserveAspectRatio=True, mask='auto')
+        p.setFillColor(colors.white)
+        p.setFont(bold, 17)
+        p.drawRightString(W - m, H - 38, ar(COMPANY['ar']))
+        p.setFont(bold, 10)
+        p.setFillColor(gold)
+        p.drawRightString(W - m, H - 54, COMPANY['en'])
+        p.setFillColor(colors.white)
+        p.setFont(font, 8.5)
+        for i, text in enumerate(COMPANY['lines']):
+            p.drawRightString(W - m, H - 72 - i * 14, ar(text))
+
+    def footer(page):
+        p.setStrokeColor(gold)
+        p.setLineWidth(1.2)
+        p.line(m, 46, W - m, 46)
+        p.setFillColor(petrol)
+        p.setFont(font, 7.5)
+        p.drawRightString(W - m, 33, ar('طلب سداد وليس فاتورة ضريبية — المبالغ المدفوعة نيابة عن العميل بالتكلفة حسب إيصالاتها الرسمية.'))
+        p.drawString(m, 33, f'Page {page}  •  afaqtawiqs.net')
+
+    header()
+    y = H - 172
+    p.setFillColor(petrol)
+    p.setFont(bold, 20)
+    p.drawRightString(W - m, y, ar('مطالبة مالية'))
+    p.setFont(bold, 11)
+    p.setFillColor(gold)
+    p.drawRightString(W - m - pdfmetrics.stringWidth(ar('مطالبة مالية'), bold, 20) - 12, y + 2, 'PAYMENT REQUEST')
+    # info cards: customer (right) / document (left)
+    y -= 20
+    card_h = 70
+    half = (W - 2 * m - 12) / 2
+    for x, rows in ((W - m - half, (('العميل', job['customer']), ('الشحنة', job['ref'] or '—'))),
+                    (m, (('رقم المطالبة', f"AFT-{int(job['id']):05d}"), ('التاريخ', today)))):
+        p.setFillColor(pale)
+        p.setStrokeColor(line)
+        p.roundRect(x, y - card_h, half, card_h, 6, stroke=1, fill=1)
+        p.setFillColor(gold)
+        p.rect(x + half - 4, y - card_h, 4, card_h, stroke=0, fill=1)
+        for i, (k, v) in enumerate(rows):
+            yy = y - 24 - i * 26
+            p.setFillColor(colors.HexColor('#6b7d86'))
+            p.setFont(font, 8.5)
+            p.drawRightString(x + half - 14, yy + 9, ar(k))
+            p.setFillColor(ink)
+            p.setFont(bold, 11)
+            p.drawRightString(x + half - 14, yy - 5, ar(v))
+    y -= card_h + 26
+    cols = [(28, '#'), (250, 'البيان  Description'), (130, 'النوع  Type'), (115, 'المبلغ (ريال)  SAR')]
+    scale = (W - 2 * m) / sum(w for w, _ in cols)
+    cols = [(w * scale, h) for w, h in cols]
+
+    def table_head():
         nonlocal y
-        x = width - m
+        p.setFillColor(petrol)
+        p.rect(m, y - 8, W - 2 * m, 24, stroke=0, fill=1)
+        x = W - m
+        p.setFillColor(colors.white)
+        p.setFont(bold, 9)
+        for w, h in cols:
+            x -= w
+            p.drawCentredString(x + w / 2, y, ar(h))
+        y -= 24
+
+    table_head()
+    page = 1
+    for i, it in enumerate(items, 1):
+        if y < 190:
+            footer(page)
+            p.showPage()
+            page += 1
+            header()
+            y = H - 170
+            table_head()
+        if i % 2 == 0:
+            p.setFillColor(pale)
+            p.rect(m, y - 8, W - 2 * m, 22, stroke=0, fill=1)
+        p.setStrokeColor(line)
+        p.line(m, y - 8, W - m, y - 8)
+        cells = [str(i), it['label'] + (f" ({it['ref']})" if it['ref'] else ''), KINDS.get(it['kind'], ''), f"{Decimal(it['amount']):,.2f}"]
+        x = W - m
         for (w, _), cell in zip(cols, cells):
             x -= w
-            if fill is not None:
-                p.setFillColor(fill)
-                p.rect(x, y - 6, w, 20, stroke=0, fill=1)
-            p.setStrokeColor(colors.HexColor('#d9e3e7'))
-            p.rect(x, y - 6, w, 20, stroke=1, fill=0)
+            face = bold if cell == cells[-1] else font
+            size = 9.5
+            text = ar(cell)
+            while size > 6 and pdfmetrics.stringWidth(text, face, size) > w - 10:
+                size -= 0.5
             p.setFillColor(ink)
-            p.setFont(face, 10)
-            p.drawCentredString(x + w / 2, y, ar(cell))
-        y -= 20
-
-    row([h for _, h in cols], bold, pale)
-    for i, it in enumerate(items, 1):
-        if y < 140:
-            p.showPage()
-            y = height - 60
-        row([i, it['label'] + (f" ({it['ref']})" if it['ref'] else ''), KINDS.get(it['kind'], ''), f"{Decimal(it['amount']):,.2f}"])
+            p.setFont(face, size)
+            p.drawCentredString(x + w / 2, y, text)
+        y -= 22
+    # totals box (left), bank/notes (right)
     y -= 14
+    box_w, rows = 250, (('مدفوعات نيابة عنكم (بالتكلفة)', t['disbursements']), ('خدمات آفاق طويق', t['services']),
+                        ('ضريبة القيمة المضافة 15% على الخدمات', t['vat']))
+    box_h = 22 * len(rows) + 34
+    if y - box_h < 70:
+        footer(page)
+        p.showPage()
+        page += 1
+        header()
+        y = H - 170
+    p.setStrokeColor(line)
+    p.setFillColor(colors.white)
+    p.roundRect(m, y - box_h, box_w, box_h, 6, stroke=1, fill=1)
+    yy = y - 18
+    for k, v in rows:
+        p.setFillColor(ink)
+        p.setFont(font, 9)
+        p.drawRightString(m + box_w - 10, yy, ar(k))
+        p.setFont(bold, 9.5)
+        p.drawString(m + 10, yy, f'{v:,.2f}')
+        yy -= 22
+    p.setFillColor(petrol)
+    p.roundRect(m, y - box_h, box_w, 30, 6, stroke=0, fill=1)
+    p.setFillColor(colors.white)
     p.setFont(bold, 11)
-    for text in (f"مدفوعات نيابة عنكم (بالتكلفة): {t['disbursements']:,.2f} ريال", f"خدمات آفاق طويق: {t['services']:,.2f} ريال",
-                 f"ضريبة القيمة المضافة 15% على الخدمات: {t['vat']:,.2f} ريال", f"الإجمالي المطلوب: {t['total']:,.2f} ريال"):
-        p.drawRightString(width - m, y, ar(text))
-        y -= 18
-    p.setFont(font, 8)
-    p.drawRightString(width - m, max(y - 6, 30), ar('طلب سداد وليس فاتورة ضريبية. يرجى ذكر رقم المطالبة عند السداد.'))
+    p.drawRightString(m + box_w - 10, y - box_h + 10, ar('الإجمالي المطلوب'))
+    p.setFillColor(gold)
+    p.setFont(bold, 13)
+    p.drawString(m + 10, y - box_h + 10, f"SAR {t['total']:,.2f}")
+    p.setFillColor(ink)
+    p.setFont(font, 9)
+    for i, text in enumerate(('يرجى السداد وذكر رقم المطالبة مع الحوالة،', 'وإرسال إشعار السداد في قروب الشحنة على واتساب.',
+                              'شكرًا لثقتكم بآفاق طويق.')):
+        p.drawRightString(W - m, y - 16 - i * 16, ar(text))
+    footer(page)
     p.save()
     return out.getvalue()
 
@@ -258,5 +369,5 @@ def execute_send(action):
         items = _items(c, job['id'])
     content = pdf(job, items)
     caption = f"مطالبة شحنة {job['customer']}" + (f" — {job['ref']}" if job['ref'] else '') + f" — الإجمالي {Decimal(job['total'] or '0'):,.2f} ريال"
-    out = customer_groups.deliver_pdf([job['customer']], content, f"Afaq-Claim-{job['id']}.pdf", caption, str(job['id']), 'المطالبة')
+    out = customer_groups.deliver_pdf([job['customer']], content, f"Afaq-Twiq-Payment-Request-AFT-{int(job['id']):05d}.pdf", caption, str(job['id']), 'المطالبة')
     return '\n'.join(out).replace('فيصل أرسل', 'نورة أرسلت') or 'لم يُرسل شيء.'
