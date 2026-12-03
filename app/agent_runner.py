@@ -672,6 +672,7 @@ def batch_summary(rows):
             failed.append(f"{r['number']} ({r['message']})")
             continue
         d = json.loads(r['data_json'])
+        d['contract'] = d.get('contract') or billing_rules.contract_mark(d.get('number'))
         try:
             items = billing_rules.compute(d)
         except ValueError as exc:
@@ -885,6 +886,7 @@ def after_fasah(tid):
                  'other': str(fields.get('other') or 0), 'date': fields.get('date')}
             if params.get('batch'):
                 return batch_add(int(params['batch']), number, d, '')
+            d['contract'] = billing_rules.contract_mark(number)
             items = billing_rules.compute(d)
             token = prepare_billing([d], 'بيان ' + number)
             notify('🧾 من تفاصيل فسح — ' + billing_rules.summary(d, items)
