@@ -47,3 +47,7 @@ def test_bare_confirm_runs_the_newest_fresh_request(monkeypatch):
     rows[0]['created_at'] = now - dt.timedelta(minutes=8, seconds=30)  # two at almost the same time → still ask
     row, note = wa.pending_without_code(C(rows), 'نفذ', 's', 'conv')
     assert row is None and 'نفذ NEW111' in note
+
+
+def test_honesty_rules_reach_the_agent():
+    assert 'لا تلم المالك' in ca.HONESTY and 'إيصال سداد' in ca.HONESTY
