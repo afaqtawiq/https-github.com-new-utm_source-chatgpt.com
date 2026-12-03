@@ -36,7 +36,8 @@ class C:
         return R()
 
 
-def test_bare_confirm_runs_the_newest_fresh_request():
+def test_bare_confirm_runs_the_newest_fresh_request(monkeypatch):
+    monkeypatch.setattr(wa, '_created_column', lambda c: True)
     now = dt.datetime.now(dt.timezone.utc)
     rows = [{'token': 'NEW111', 'command': '__agent_action__:{"tool":"shipment_step"}', 'created_at': now, 'fresh': True},
             {'token': 'OLD222', 'command': '__agent_action__:{"tool":"customer_care_send"}', 'created_at': now - dt.timedelta(minutes=9), 'fresh': True}]
