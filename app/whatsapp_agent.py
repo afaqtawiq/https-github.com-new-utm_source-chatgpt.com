@@ -111,6 +111,27 @@ def claim_legacy_message(connection, payload):
     return store.claim_legacy(connection, **who, **scope)
 
 
+AUTO_REPLY = re.compile(
+    r'(customer care representative will (contact|get back)|our (team|representative|agent) will (contact|get back|reach)|'
+    r'thank you for (contacting|reaching out|your message)|this is an automated|auto[- ]?reply|automatic reply|'
+    r'we (have )?received your (message|inquiry|enquiry)|we will (get back|respond|reply) (to you )?(shortly|soon|as soon)|'
+    r'out of (the )?office|welcome to [a-z0-9 &.\-]{2,40}[!.]|book my free pickup|request a call ?back|'
+    r'رسالة (آلية|تلقائية)|رد (آلي|تلقائي)|شكرا(ً)? (لتواصلك|لتواصلكم|على تواصلك)|سيتم الرد عليك|سنقوم بالرد عليك|سيتواصل معك)', re.I)
+
+
+ASKS = re.compile(r'(\b(price|quote|quotation|rate|cost|how much|need|want|require)\b|سعر|عرض|كم |ابغى|ابي|احتاج|نحتاج|اريد|أريد)', re.I)
+
+
+def no_reply_reason(text, attachments):
+    """'empty' when there is nothing to read (buttons/cards/unsupported), 'auto' for another company's automatic reply."""
+    t = str(text or '').strip()
+    if not t and not attachments:
+        return 'empty'
+    if t and AUTO_REPLY.search(t) and not ASKS.search(t):
+        return 'auto'
+    return ''
+
+
 def accept_inbound(payload):
     """Called after signature validation and receiver table initialization."""
     who = identity(payload)
@@ -151,6 +172,23 @@ def accept_inbound(payload):
         # confirmation codes for anything external). Documents stay in this guarded lane.
         if member and (not attachments or audio_only):
             return {'legacy_local_only':True,'team_agent':True}
+    skip = no_reply_reason(message.get('text'), attachments)
+    if skip:
+        # Owner (3 Dec 2026, EC Cargo): a prospect's chatbot answered our follow-up with a promo card + buttons; the agent
+        # replied «Sorry, I didn't receive any content». Empty/unsupported messages and other companies' automatic replies
+        # get no answer (no bot-to-bot loop); they stay in the office inbox for the team.
+        print('WA_NO_REPLY', skip, who['conversation_id'][:12], flush=True)
+        with store.database() as c:
+            c.execute("INSERT INTO zernio_reply_events(event_id,conversation_id,state) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",
+                      (who['event_id'], who['conversation_id'], 'no_reply_' + skip))
+        try:
+            from app import office_inbox
+            office_inbox.keep(who['account_id'], who['conversation_id'], who['message_id'], who['sender'], '',
+                              ('رد آلي من الطرف الآخر: ' if skip == 'auto' else 'رسالة بلا نص مقروء (أزرار/بطاقة): ')
+                              + str(message.get('text') or '')[:600], len(attachments))
+        except Exception as exc:
+            print('WA_NO_REPLY_KEEP', type(exc).__name__, str(exc)[:120], flush=True)
+        return {'ok': True, 'no_reply': skip}
     snapshots = [attachment_snapshot(item, index, who['account_id']) for index,item in enumerate(attachments[:6])]
     decision = (privacy.screen_caption(str(message.get('text') or '')) if snapshots
                 else privacy.screen_question(str(message.get('text') or '')))
