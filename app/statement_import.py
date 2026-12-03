@@ -200,6 +200,8 @@ def party_from(text):
         return billing_rules.YASMEN
     if 'عمران' in t or 'اقبال' in t:
         return billing_rules.OMRAN
+    if 'abid' in t or 'عابد' in t:
+        return billing_rules.ABID
     if 'سله' in t or 'رحائب' in t or 'رحايب' in t:
         return billing_rules.SALLA
     return ''

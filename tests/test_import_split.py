@@ -20,13 +20,13 @@ def test_split():
     g = s.classify(rows, {'456403': 'Abid Fast Cargo Shipping LLC'})
     assert [r['declaration'] for r in g['الياسمين']] == ['417967', '458150', '458151']
     assert [r['declaration'] for r in g['عمران']] == ['418899', '430034', '460000']
-    assert [r['declaration'] for r in g['Abid Fast Cargo Shipping LLC']] == ['456403']
-    assert [r['declaration'] for r in g['للتأكيد']] == ['459414'] and 'Abid' in g['للتأكيد'][0]['issues'][0]
+    assert [r['declaration'] for r in g['Abid Fast Cargo Shipping LLC']] == ['456403', '459414']  # AFCT series → Abid
+    assert 'للتأكيد' not in g
     assert s.total(g['الياسمين']) == Decimal('4150')
     issues = {r['declaration']: r['issues'] for rows_ in g.values() for r in rows_}
     assert issues['430034'] == ['بدون قيم في الكشف']
     assert any('الزكاة' in i for i in issues['460000'])            # 30 is not 2% of 1000
     assert any('السجل 800 بدل 700' in i for i in issues['458150'])  # Yasmen registry differs from the usual
     text = s.summary(g, Decimal('20771.34'))
-    assert 'الياسمين: 3 بيان — 4,150.00' in text and 'مستبعد' in text and 'للمراجعة' in text
+    assert 'الياسمين: 3 بيان — 4,150.00' in text and 'مستبعد' in text
     assert s.pdf('الياسمين', g['الياسمين'], 'نوفمبر').startswith(b'%PDF')

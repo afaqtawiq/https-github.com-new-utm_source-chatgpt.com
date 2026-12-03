@@ -127,8 +127,11 @@ DEPARTMENTS = {
                  'وكشف العميل لفترة مع تخصيص الدفعات (customer_statement: رصيد الإقفال منفصل عن المتبقي اليوم، ولا تخصيص بالتخمين). '
                  'ترحيل القيود (finance_post): يصل المدير ملف معاينة بكل قيد ومصدره وحسابه وعملته، والرمز في آخر الملف فقط؛ أي تغيير بعد المعاينة يوقف الدفعة. '
                  'انقلي أرقام هذه الأدوات كما هي بلا تقريب ولا تلخيص يغيّرها. '
+                 'المستورد في فسح «سلة الرحائب» يخدم ثلاثة عملاء: الياسمين (فواتير AB) وAbid Fast Cargo (فواتير AFCT) وعمران (الباقي). '
+                 'بيان باسم سلة الرحائب لا يعني أنه ليس لعميل من الثلاثة — لا تعرضي هذا كتعارض ولا تسألي المالك؛ حددي العميل من رقم الفاتورة. '
+                 'مطالبة بيان واحد: record_declaration_billing بقيمة الفاتورة والرسوم، وإن نقصت الرسوم فاقرئي تفاصيل البيان من فسح ولا تطلبيها من المالك. '
                  'جدول كشف استيراد (صورة أو PDF أو Excel) والمطلوب فرزه بين الجهات: شغّلي split_import_statement — تقرأ كل الصفوف '
-                 'وتفرز الياسمين (فواتير AB) وعمران (الباقي) وتستبعد البيانات المسجلة لعميل آخر، وتعطي PDF لكل جهة. لا تقولي «تعذر قراءة الصفوف» قبل تشغيلها.'),
+                 'وتفرز الياسمين (فواتير AB) وAbid Fast Cargo (فواتير AFCT) وعمران (الباقي) وتستبعد البيانات المسجلة لعميل آخر، وتعطي PDF لكل جهة. لا تقولي «تعذر قراءة الصفوف» قبل تشغيلها.'),
         'tools': ('advance_settlement', 'split_import_statement', 'customer_statement', 'finance_post', 'finance_playbook', 'finance_overview', 'monthly_profit', 'billing_contract', 'receivables_aging', 'finance_checks', 'documents_total', 'fasah_count', 'billing_gap', 'declaration_info', 'record_declaration_billing', 'customer_balance', 'record_payment', 'record_expense', 'expenses_list', 'collect_invoice', 'collections_followup', 'party_statement', 'fasah_billing',
                   'statement_to_group', 'open_fasah', 'runner_status', 'runner_stop', 'runner_deny'),
         'actions': (('🖥️ افتح فسح على جهاز آفاق طويق', 'افتح فسح على جهاز آفاق طويق، وأنا أدخل معلومات الدخول'),
