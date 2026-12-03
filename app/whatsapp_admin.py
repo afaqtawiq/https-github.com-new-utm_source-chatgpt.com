@@ -332,12 +332,21 @@ PENDING_LABELS = {
 }
 
 
+_HAS_CREATED = None
+
+
 def _created_column(c):
-    """PostgreSQL: make sure the pending codes carry their creation time (SQLite test databases skip this)."""
+    """PostgreSQL: do the pending codes carry their creation time? (SQLite test databases: no.) Checked without DDL:
+    an ALTER TABLE on every «نفذ» took an exclusive lock for the whole transaction and blocked new deployments."""
+    global _HAS_CREATED
     if 'psycopg' not in type(c).__module__:
         return False
-    c.execute('ALTER TABLE whatsapp_voice_pending ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()')
-    return True
+    if _HAS_CREATED is None:
+        if not c.execute('''SELECT 1 FROM information_schema.columns WHERE table_name='whatsapp_voice_pending'
+                AND column_name='created_at' ''').fetchone():
+            c.execute('ALTER TABLE whatsapp_voice_pending ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()')
+        _HAS_CREATED = True
+    return _HAS_CREATED
 
 
 def pending_without_code(c, typed, sender, conversation):
