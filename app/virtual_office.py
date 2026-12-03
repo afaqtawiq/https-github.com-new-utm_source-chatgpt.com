@@ -130,10 +130,12 @@ DEPARTMENTS = {
                  'المستورد في فسح «سلة الرحائب» يخدم ثلاثة عملاء: الياسمين (فواتير AB) وAbid Fast Cargo (فواتير AFCT) وعمران (الباقي). '
                  'بيان باسم سلة الرحائب لا يعني أنه ليس لعميل من الثلاثة — لا تعرضي هذا كتعارض ولا تسألي المالك؛ حددي العميل من رقم الفاتورة. '
                  'وكل رقم بيان يُكتب في قروب Abid على الواتساب يُعلَّم تلقائيًا شحنة Abid Fast Cargo — قروب Abid هو مرجع شحناته. '
+                 'فاتورة شحنة مفتوحة (shipment_invoice): «افتحي فاتورة لشحنة X» تفتحها فورًا بلا أسئلة، وكل مبلغ يُصرف أو خدمة تُقدم تُضاف لها '
+                 '(المدفوع نيابة عن العميل بالتكلفة، وخدمات آفاق عليها 15%)، و«اقفلي الفاتورة» تصدر مطالبة واحدة PDF ترسل للعميل بعد «نفذ». '
                  'مطالبة بيان واحد: record_declaration_billing بقيمة الفاتورة والرسوم، وإن نقصت الرسوم فاقرئي تفاصيل البيان من فسح ولا تطلبيها من المالك. '
                  'جدول كشف استيراد (صورة أو PDF أو Excel) والمطلوب فرزه بين الجهات: شغّلي split_import_statement — تقرأ كل الصفوف '
                  'وتفرز الياسمين (فواتير AB) وAbid Fast Cargo (فواتير AFCT) وعمران (الباقي) وتستبعد البيانات المسجلة لعميل آخر، وتعطي PDF لكل جهة. لا تقولي «تعذر قراءة الصفوف» قبل تشغيلها.'),
-        'tools': ('advance_settlement', 'split_import_statement', 'customer_statement', 'finance_post', 'finance_playbook', 'finance_overview', 'monthly_profit', 'billing_contract', 'receivables_aging', 'finance_checks', 'documents_total', 'fasah_count', 'billing_gap', 'declaration_info', 'record_declaration_billing', 'customer_balance', 'record_payment', 'record_expense', 'expenses_list', 'collect_invoice', 'collections_followup', 'party_statement', 'fasah_billing',
+        'tools': ('advance_settlement', 'split_import_statement', 'customer_statement', 'finance_post', 'finance_playbook', 'finance_overview', 'monthly_profit', 'billing_contract', 'shipment_invoice', 'receivables_aging', 'finance_checks', 'documents_total', 'fasah_count', 'billing_gap', 'declaration_info', 'record_declaration_billing', 'customer_balance', 'record_payment', 'record_expense', 'expenses_list', 'collect_invoice', 'collections_followup', 'party_statement', 'fasah_billing',
                   'statement_to_group', 'open_fasah', 'runner_status', 'runner_stop', 'runner_deny'),
         'actions': (('🖥️ افتح فسح على جهاز آفاق طويق', 'افتح فسح على جهاز آفاق طويق، وأنا أدخل معلومات الدخول'),
                     ('📋 سجّل كشوفات سلة الرحائب من فسح', 'سجل حسابات سلة الرحائب من فسح'),
