@@ -20,3 +20,10 @@ def test_negotiation_rules_in_prompt():
     from app.whatsapp_natural import SYSTEM
     assert 'البيع والتفاوض' in SYSTEM and '300 للحاوية' in SYSTEM and '150 (من 2 إلى 5)' in SYSTEM
     assert 'أجور النقل داخل السعودية ثابتة بلا خصم' in SYSTEM
+
+
+def test_land_carriers_get_import_on_record_pitch():
+    from app.prospect_followups import step_line
+    assert 'سجلنا التجاري' in step_line(1, 'uae_carrier') and 'سابر 1,400' in step_line(1, 'uae_carrier')
+    assert '\n' not in step_line(1, 'uae_carrier') + step_line(2, 'uae_carrier')  # template variable: one line
+    assert 'سجلنا' not in step_line(1, 'ceramics')
