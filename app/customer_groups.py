@@ -65,7 +65,10 @@ def send(conversation_id, text):
         if r.status_code >= 400 or not isinstance(data, dict) or data.get('success') is not True:
             raise z.WhatsAppBlocked(f'رفض واتساب الإرسال للقروب (HTTP {r.status_code})')
         return ((data.get('data') or {}) if isinstance(data.get('data'), dict) else {}).get('messageId') or 'sent'
-    return run_async(go, timeout=60)
+    out = run_async(go, timeout=60)
+    from app import shipment_activity
+    shipment_activity.record(text, '💬 أُرسلت رسالة في قروب واتساب: ' + ' '.join(str(text).split())[:140])
+    return out
 
 
 def deliver(importer, text, number, what):

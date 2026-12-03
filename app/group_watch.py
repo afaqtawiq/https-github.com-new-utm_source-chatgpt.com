@@ -106,6 +106,8 @@ def store(account, cid, name, mid, direction, sender, sender_name, text, media, 
             billing_rules.mark_from_group(name, text)
         except Exception as exc:
             print('ABID_GROUP_MARK_FAILED', type(exc).__name__, str(exc)[:120], flush=True)
+        from app import shipment_activity  # the message lands in the file of any shipment it names
+        shipment_activity.group_message(name, text, direction != 'incoming', sender_name or '')
     return bool(row)
 
 
@@ -194,8 +196,9 @@ async def poll(now=None):
     global _ABID_BACKFILLED
     if not _ABID_BACKFILLED:
         _ABID_BACKFILLED = True
-        from app import billing_rules
+        from app import billing_rules, shipment_activity
         await run_in_threadpool(billing_rules.backfill_abid_group)
+        await run_in_threadpool(shipment_activity.backfill)
     now = now or utcnow()
     try:
         found = await statement_groups.groups()

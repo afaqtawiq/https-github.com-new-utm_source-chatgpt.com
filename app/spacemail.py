@@ -161,6 +161,9 @@ def send(uid, recipient, subject, body, attachment=None, *, in_reply_to=None, re
             client.close()
     from app.office_mail import record
     record(recipient, subject, str(msg['Message-ID']))
+    from app import shipment_activity
+    shipment_activity.mail_out(recipient, subject, body,
+                               len([attachment] if isinstance(attachment, tuple) else (attachment or [])))
     return str(msg['Message-ID'])
 
 
@@ -184,6 +187,7 @@ def sync(uid):
         legacy = rows('''SELECT uid FROM spacemail_inbox WHERE user_id=? AND uidvalidity=?
             AND content_version=0 AND uid=ANY(?) ORDER BY uid DESC LIMIT 20''', (uid,validity,ids)) if ids else []
         refresh = [row['uid'] for row in legacy if row['uid'] not in pending]
+        new_mail = []
         for uidnum in pending + refresh:
             status, parts = client.uid('fetch', str(uidnum), '(BODY.PEEK[]<0.262144>)')
             if status != 'OK':
@@ -246,6 +250,11 @@ def sync(uid):
                               AND i.notice_kind='none' ''',(uid,validity,uidnum)).fetchone()
                         if saved and saved['manual_reply_address'] == identity['manual_reply_address']:
                             ingest_reply(c,saved,{'prospect_id':saved['prospect_id']})
+                if stored and not duplicate:
+                    new_mail.append((str(msg.get('From', '')), str(msg.get('Subject', '')), content['body'] or ''))
+        from app import shipment_activity
+        for sender, subject, body in new_mail:
+            shipment_activity.mail_in(sender, subject, body[:4000])
         from app.official_sales import ingest
         ingest(uid)
         with db() as c:
