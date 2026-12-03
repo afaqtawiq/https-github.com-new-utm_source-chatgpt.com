@@ -12,7 +12,7 @@ import re
 import secrets
 from urllib.parse import quote
 
-KEYS = {'الياسمين': ('ياسمين',), 'عمران': ('عمران', 'اقبال'), 'سلة الرحائب': ('سله', 'رحائب', 'رحايب')}
+KEYS = {'الياسمين': ('ياسمين',), 'عمران': ('عمران', 'اقبال'), 'Abid Fast Cargo Shipping LLC': ('abid', 'عابد'), 'سلة الرحائب': ('سله', 'رحائب', 'رحايب')}
 NAME_FIELDS = ('name', 'participantName', 'title', 'groupName', 'subject', 'displayName')
 
 

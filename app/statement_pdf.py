@@ -113,7 +113,7 @@ def build(s):
 
 
 def filename(s):
-    names = {'الياسمين': 'Yasmen', 'عمران': 'Omran', 'سلة الرحائب': 'Salla'}
+    names = {'الياسمين': 'Yasmen', 'عمران': 'Omran', 'Abid Fast Cargo Shipping LLC': 'Abid', 'سلة الرحائب': 'Salla'}
     return f"Afaq-Statement-{names.get(s['party'], 'Account')}-{s['month']}.pdf"
 
 

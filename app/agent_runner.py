@@ -685,6 +685,7 @@ def batch_summary(rows):
             g['numbers'].append(str(d['number']))
     lines = [f'🧾 كشف تسجيل بيانات سلة الرحائب من فسح: {len(ok)} بيان جاهز' + (f'، {len(failed)} يحتاج مراجعة' if failed else '')]
     order = [(billing_rules.YASMEN, 'claim', 'كشف الياسمين (مطالبة)'), (billing_rules.OMRAN, 'claim', 'كشف عمران (مطالبة)'),
+             (billing_rules.ABID, 'claim', 'كشف Abid Fast Cargo (مطالبة)'),
              (billing_rules.SALLA, 'payable', 'نصيب سلة الرحائب (مستحق لها)')]
     for party, kind, label in order:
         g = groups.get((party, kind))
@@ -694,7 +695,7 @@ def batch_summary(rows):
         lines.append('⚠️ لم تُقرأ: ' + '، '.join(failed) + ' — أرسل فواتيرها للوكيل.')
     if ok:
         token = prepare_billing(ok, f'{len(ok)} بيان استيراد لسلة الرحائب')
-        lines.append('القاعدة: فاتورة صادرة من الياسمين ← كشف الياسمين، وغيرها ← كشف عمران.')
+        lines.append('القاعدة: فاتورة الياسمين (AB) ← كشف الياسمين، فاتورة AFCT ← Abid Fast Cargo، وغيرها ← كشف عمران.')
         lines.append(f'للتسجيل كمسودات في الحسابات اكتب: نفذ {token}' if token else 'تعذر تجهيز رمز التنفيذ.')
     return '\n'.join(lines)
 
@@ -887,7 +888,7 @@ def after_fasah(tid):
             items = billing_rules.compute(d)
             token = prepare_billing([d], 'بيان ' + number)
             notify('🧾 من تفاصيل فسح — ' + billing_rules.summary(d, items)
-                   + f"\nالفاتورة {d['invoice_no']} بقيمة {d['invoice_value']} — صادرة من: {d['supplier'] or 'غير واضح (تُحسب على عمران)'}"
+                   + f"\nالفاتورة {d['invoice_no']} بقيمة {d['invoice_value']} — صادرة من: {d['supplier'] or ('سلسلة AFCT (Abid Fast Cargo)' if billing_rules.is_abid('', d['invoice_no']) else 'غير واضح (تُحسب على عمران)')}"
                    + (f'\nللتسجيل في الحسابات اكتب: نفذ {token}' if token else ''))
     except Exception as exc:
         print('RUNNER_AFTER_FASAH', tid, type(exc).__name__, str(exc)[:200], flush=True)

@@ -4,6 +4,7 @@
 Noura reads the whole statement table (image, PDF or Excel) row by row into JSON with a large output budget, checks every
 row (VAT 15% and zakat 2% of the invoice value, the row total), and splits it by party:
 - الياسمين: invoice number starts with AB;
+- Abid Fast Cargo: invoice of the AFCT series;
 - a declaration already on another customer's card in finance (e.g. Abid Fast Cargo) is left out and named;
 - an invoice of the same series as such a declaration (e.g. AFCT-…) is held «للتأكيد»;
 - عمران: every other invoice.
@@ -21,6 +22,7 @@ import httpx
 from app.storage import db, utcnow
 
 YASMEN, OMRAN, HOLD = 'الياسمين', 'عمران', 'للتأكيد'
+ABID = 'Abid Fast Cargo Shipping LLC'
 PROMPT = ('اقرأ جدول بيانات الاستيراد في الملف كاملًا، كل الصفوف من أول صف لآخر صف بدون استثناء، ولا تلخص. '
           'أرجع JSON فقط بهذا الشكل: {"rows":[{"sr":1,"date":"01/11/26","declaration":"417967","type":"استيراد",'
           '"invoice":"AB-584","value":"7000","zakat":"140","registry":"700","vat":"1050","other":"200","total":"1690"}],'
@@ -121,6 +123,8 @@ def classify(rows, elsewhere):
             groups.setdefault(elsewhere[r['declaration']], []).append(r)
         elif inv.startswith('AB'):
             groups[YASMEN].append(r)
+        elif 'AFCT' in inv:  # owner, 3 Dec 2026: AFCT invoices belong to Abid Fast Cargo
+            groups.setdefault(ABID, []).append(r)
         elif _series(r['invoice']) and _series(r['invoice']) in out_series:
             r['issues'].append(f"نفس سلسلة فواتير {out_series[_series(r['invoice'])]} — أكد صاحبه")
             groups[HOLD].append(r)

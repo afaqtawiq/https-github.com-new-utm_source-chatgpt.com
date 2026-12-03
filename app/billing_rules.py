@@ -28,7 +28,9 @@ from app.storage import db, log, utcnow
 
 router = APIRouter()
 YASMEN, OMRAN, SALLA = 'الياسمين', 'عمران', 'سلة الرحائب'
-OMRAN_500 = 'omran_500'
+# Owner (3 Dec 2026): «المستورد سلة الرحائب لديه ثلاثة عملاء: عمران والياسمين وAbid Fast Cargo».
+ABID = 'Abid Fast Cargo Shipping LLC'
+OMRAN_500, ABID_MARK = 'omran_500', 'abid'
 CENT = Decimal('0.01')
 INCOMPLETE_PREFIX = 'لم يكتمل تسجيل مسودات البيان'
 REVIEW_STATUSES = ('drafting', 'incomplete', 'recording', 'failed')
@@ -56,6 +58,12 @@ def is_yasmen(supplier, invoice_no):
     if 'ياسمين' in s or 'yasmen' in s or 'yasmin' in s:
         return True
     return not s.strip() and str(invoice_no or '').strip().upper().startswith('AB')
+
+
+def is_abid(supplier, invoice_no):
+    """Abid Fast Cargo: supplier names Abid / عابد, or the invoice is of its AFCT series (AFCT - 1064, NO/AFCT - 1066)."""
+    s = fold(supplier)
+    return 'abid' in s or 'عابد' in s or 'AFCT' in str(invoice_no or '').upper().replace(' ', '')
 
 
 SALLA_WORDS = ('سله الرحايب', 'سله الرحاب', 'سله رحايب', 'سلة الرحائب', 'salla', 'sallah', 'al rahaib', 'alrahaib',
@@ -95,7 +103,7 @@ def flat_rate(party):
 
 
 def all_parties():
-    return (YASMEN, OMRAN, SALLA) + tuple(n for n, _, _ in flat_rates())
+    return (YASMEN, OMRAN, ABID, SALLA) + tuple(n for n, _, _ in flat_rates())
 
 
 def compute(d):
@@ -117,7 +125,15 @@ def compute(d):
     if value <= 0:
         raise ValueError('قيمة الفاتورة مطلوبة')
     tax = (value * Decimal('0.15')).quantize(CENT, ROUND_HALF_UP)
-    if is_yasmen(d.get('supplier'), d.get('invoice_no')):
+    if d.get('contract') == ABID_MARK or (d.get('contract') != OMRAN_500 and is_abid(d.get('supplier'), d.get('invoice_no'))):
+        # Same items as the Abid payment requests of 456403 / 456405: FASAH fees + registry 800 + Saber 1,400
+        # + clearance 300 + VAT 15% + zakat 2.5% of the invoice value.
+        comp = {'customs_duty': money(d.get('duty')), 'customs_other': money(d.get('other')), 'clearance': Decimal('300.00'),
+                'saber': Decimal('1400.00'), 'registry': Decimal('800.00'), 'tax': tax,
+                'zakat': (value * Decimal('0.025')).quantize(CENT, ROUND_HALF_UP)}
+        out.append({'party': ABID, 'kind': 'claim', 'amount': sum(comp.values()), 'components': comp,
+                    'label': 'مطالبة Abid Fast Cargo'})
+    elif is_yasmen(d.get('supplier'), d.get('invoice_no')):
         comp = {'customs_duty': money(d.get('duty')), 'customs_other': money(d.get('other')), 'clearance': Decimal('300.00'),
                 'saber': Decimal('1450.00'), 'registry': Decimal('700.00'), 'tax': tax,
                 'zakat': (value * Decimal('0.025')).quantize(CENT, ROUND_HALF_UP)}
@@ -277,12 +293,15 @@ def record(d, actor):
     return items, ids, summary(d, items) + '\nسُجّلت مسودات في المالية بانتظار مراجعتك وترحيلها.'
 
 
+LABELS = {OMRAN_500: 'عقد عمران الجديد', ABID_MARK: 'Abid Fast Cargo'}
+
+
 def set_contract(numbers, contract, actor_name, actor_id):
     """Mark declarations as on the new عمران contract (or back to standard) and re-draft those already recorded while
     every finance document is still a draft. Posted ones are reported (they need a reversal in /finance)."""
     from app import finance_service as service
     init()
-    contract = OMRAN_500 if contract == OMRAN_500 else ''
+    contract = contract if contract in (OMRAN_500, ABID_MARK) else ''
     out = []
     for raw in numbers:
         number = re.sub(r'\D', '', str(raw))
@@ -299,7 +318,7 @@ def set_contract(numbers, contract, actor_name, actor_id):
             docs = c.execute('SELECT id,status FROM finance_documents WHERE id = ANY(%s)',
                              (json.loads(row['finance_ids'] or '[]') if row else [],)).fetchall() if row else []
         if not row:
-            out.append(f'{number}: سُجّل على {"العقد الجديد" if contract else "القاعدة العادية"} — يُطبق عند تسجيله.')
+            out.append(f'{number}: سُجّل على {LABELS.get(contract, "القاعدة العادية")} — يُطبق عند تسجيله.')
             continue
         if any(dd['status'] not in ('draft', 'reviewed', 'void') for dd in docs):
             out.append(f'{number}: قيوده مرحّلة — يلزم عكسها من صفحة المالية؛ لم أغيّر شيئًا.')
