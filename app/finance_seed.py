@@ -319,6 +319,13 @@ def apply_active_shipments(bundle):
         if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
             return {'already_applied': True}
         c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+        for bill in bundle['active_shipments'].get('reopen') or []:
+            r = c.execute('SELECT * FROM shipment_files WHERE bill_no=%s', (bill,)).fetchone()
+            if r:
+                c.execute("UPDATE shipment_files SET stage=%s, history=%s, updated_at=%s WHERE id=%s",
+                          (bundle['active_shipments'].get('stage') or 'booked',
+                           shipment_files._log(r, 'أُعيد فتحه: شحنة نشطة (مواقيد الجديدة)'), utcnow(), r['id']))
+                print('ACTIVE_SHIPMENTS_REOPENED', bill, flush=True)
         rows = c.execute("SELECT * FROM shipment_files WHERE stage<>'closed' ORDER BY id").fetchall()
         out = []
         for r in rows:
