@@ -30,6 +30,8 @@ def test_abid_group_declarations_are_marked(monkeypatch):
     monkeypatch.setattr(b, 'set_contract', lambda nums, contract, who, actor: calls.append((nums, contract, who)) or 'ok')
     import app.prospect_autopilot as pa
     monkeypatch.setattr(pa, 'system_user', lambda: 1)
+    assert b.mark_from_group('A bid groun', 'رسالة مُعاد توجيهها 459414.pdf') == ['459414']  # the real group name
+    calls.clear()
     assert b.mark_from_group('ABID FAST CARGO', 'بيان 459414 حاوية MSKU1234567 جوال 0551234567 ومرجع 20261129741871') == ['459414']
     assert calls == [(['459414'], b.ABID_MARK, 'قروب ABID FAST CARGO')]
     assert b.mark_from_group('قروب الياسمين', 'بيان 459999') == []

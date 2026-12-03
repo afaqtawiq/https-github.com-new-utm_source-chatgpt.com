@@ -293,7 +293,7 @@ def record(d, actor):
     return items, ids, summary(d, items) + '\nسُجّلت مسودات في المالية بانتظار مراجعتك وترحيلها.'
 
 
-ABID_GROUP = re.compile(r'abid|عابد|fast\s*cargo', re.I)
+ABID_GROUP = re.compile(r'a\s*bid|عابد|fast\s*cargo|afcs', re.I)  # the group is named «A bid groun»
 DECLARATION = re.compile(r'(?<!\d)4\d{5}(?!\d)')
 
 
@@ -326,7 +326,7 @@ def backfill_abid_group():
     """Mark the declarations already written in the stored Abid group messages (once per process start)."""
     try:
         with db() as c:
-            rows = c.execute('''SELECT group_name, text FROM whatsapp_group_messages WHERE group_name ~* 'abid|عابد|fast ?cargo'
+            rows = c.execute('''SELECT group_name, text FROM whatsapp_group_messages WHERE group_name ~* 'a ?bid|عابد|fast ?cargo|afcs'
                 ORDER BY received_at''').fetchall()
     except Exception:
         return []
