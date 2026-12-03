@@ -72,6 +72,7 @@ def ensure_admin(c):
     c.execute('''CREATE TABLE IF NOT EXISTS whatsapp_voice_pending(
         token TEXT PRIMARY KEY, sender TEXT NOT NULL, conversation_id TEXT NOT NULL,
         command TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL, consumed BOOLEAN DEFAULT FALSE)''')
+    _created_column(c)
 
 
 HELP = '''أوامر الإدارة — آفاق طويق وشواهد الهدف
@@ -331,6 +332,14 @@ PENDING_LABELS = {
 }
 
 
+def _created_column(c):
+    """PostgreSQL: make sure the pending codes carry their creation time (SQLite test databases skip this)."""
+    if 'psycopg' not in type(c).__module__:
+        return False
+    c.execute('ALTER TABLE whatsapp_voice_pending ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()')
+    return True
+
+
 def pending_without_code(c, typed, sender, conversation):
     """«نفذ» without the code: run the only waiting action of this chat, or the one the words name.
     Returns (row, note). Nothing runs when it is ambiguous."""
@@ -339,9 +348,15 @@ def pending_without_code(c, typed, sender, conversation):
     if not m:
         return None, None
     words = (m.group(1) or '').strip()
-    rows = c.execute('''SELECT token, command FROM whatsapp_voice_pending WHERE sender=%s AND conversation_id=%s
-        AND NOT consumed AND expires_at>NOW() AND command LIKE '__agent_action__:%%' ORDER BY expires_at DESC LIMIT 20''',
-                     (sender, conversation)).fetchall()
+    if _created_column(c):
+        rows = c.execute('''SELECT token, command, created_at,
+            (created_at > NOW() - INTERVAL '15 minutes') fresh FROM whatsapp_voice_pending WHERE sender=%s AND conversation_id=%s
+            AND NOT consumed AND expires_at>NOW() AND command LIKE '__agent_action__:%%'
+            ORDER BY created_at DESC NULLS LAST, expires_at DESC LIMIT 20''', (sender, conversation)).fetchall()
+    else:
+        rows = c.execute('''SELECT token, command FROM whatsapp_voice_pending WHERE sender=%s AND conversation_id=%s
+            AND NOT consumed AND expires_at>NOW() AND command LIKE '__agent_action__:%%' ORDER BY expires_at DESC LIMIT 20''',
+                         (sender, conversation)).fetchall()
     items = []
     for r in rows:
         try:
@@ -359,6 +374,14 @@ def pending_without_code(c, typed, sender, conversation):
             items = picked[:1]
     elif not items:
         return None, 'لا يوجد أمر ينتظر التأكيد الآن (الرموز تنتهي مدتها). اطلب تجهيزه من جديد.'
+    if len(items) > 1 and not words:
+        # Owner (3 Dec 2026): the agent said «اكتب نفذ» for the D/O email and the bare «نفذ» got a list of older codes.
+        # A bare «نفذ» answers the request prepared just now: the newest one, when it is fresh (15 min) and at least
+        # a minute newer than the others.
+        first, second = dict(items[0][0]), dict(items[1][0])
+        if first.get('fresh') and first.get('created_at') and second.get('created_at') and \
+                (first['created_at'] - second['created_at']).total_seconds() >= 60:
+            items = items[:1]
     if len(items) == 1:
         row = c.execute('''UPDATE whatsapp_voice_pending SET consumed=TRUE WHERE token=%s AND NOT consumed AND expires_at>NOW()
             RETURNING command''', (items[0][0]['token'],)).fetchone()

@@ -343,6 +343,10 @@ def _prepare(row, step, text, label, email_subject=None, to_line=None):
                       subject=email_subject or f"{label} — بوليصة {row['bill_no']} — آفاق طويق")
     if not action['whatsapp'] and not action['email']:
         return ''
+    if to_line and step == 'delivery_order':
+        # Owner (3 Dec 2026): «في اجراء رسمي منتظرني ليش» — requesting the D/O and its invoice from the shipping line is
+        # a routine official step: it goes from the official mailbox at once; the manager is told, not asked.
+        return '✅ ' + execute(action).lstrip('✅ ').strip()
     with db() as c:
         chat = _chat(c)
         if not chat:

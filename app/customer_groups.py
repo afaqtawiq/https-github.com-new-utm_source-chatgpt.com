@@ -113,6 +113,8 @@ def delivery_order_line(importer, number):
         subject, body = sw.do_message(row)
         body = body.replace('advise any charges due', 'send the D/O invoice with all charges due')
         code = sw._prepare(row, 'delivery_order', body, 'طلب إذن التسليم وفاتورته من الوكيل', subject, contact['email'])
+        if str(code).startswith('✅'):
+            return f"سلطان: {code.lstrip('✅ ')} — طلب إذن التسليم وفاتورته لـ{contact['name']} ({contact['email']})."
         return f"سلطان: جهّز طلب إذن التسليم وفاتورته لـ{contact['name']} ({contact['email']}). " + (code or '')
     except Exception as exc:
         return f'سلطان: تعذر تجهيز طلب إذن التسليم ({type(exc).__name__}).'
