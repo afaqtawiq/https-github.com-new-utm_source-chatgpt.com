@@ -21,7 +21,18 @@ def body(name, line):
             'للاستفسار ردّوا على هذه الرسالة.\nلإيقاف الرسائل أرسل: إيقاف')
 
 
-def step_line(step):
+# Owner (3 Dec 2026): «نحن استهدفنا شركات الشحن البري بميزة انهم يستوردو علي سجلنا التجاري».
+IMPORT_ON_RECORD = {
+    1: ('عملاؤكم ما عندهم سجل استيراد أو سابر؟ نستورد بضاعتهم على سجلنا التجاري في السعودية ونصدر سابر ونخلّص في البطحاء وكل المنافذ '
+        'وننقلها حتى المستودع: سجل 800 + سابر 1,400 + تخليص 300 ريال + زكاة 2.5% وضريبة 15% من قيمة الفاتورة + الرسوم الجمركية.'),
+    2: ('جرّبونا في شحنة واحدة لعميل ما عنده سجل استيراد: نستوردها على سجلنا التجاري ونصدر سابر ونتابعها حتى التسليم، '
+        'ونرسل لكم البيان وطلب السداد في قروبكم مثل ما نعمل مع شركائنا.')}
+IMPORT_SEGMENTS = ('uae_carrier',)
+
+
+def step_line(step, segment=''):
+    if segment in IMPORT_SEGMENTS:
+        return IMPORT_ON_RECORD[1 if step == 1 else 2]
     from app.prospect_replies import price_table
     tiers, routes = price_table()
     low, riyadh = min(tiers.values() or [200]), routes.get('من ميناء جدة الإسلامي إلى الرياض')
@@ -122,7 +133,7 @@ async def run(now=None):
                 continue
         name = ' '.join(str(r['company_name'] or '').split())[:80] or 'عميلنا العزيز'
         try:
-            await wa.send(r['phone'], body(name, step_line(step)), template_prefix='afaaq_marketing_')
+            await wa.send(r['phone'], body(name, step_line(step, r.get('segment') or '')), template_prefix='afaaq_marketing_')
             status, error = 'sent', None
             stats['sent'] += 1
         except wa.WhatsAppBlocked as exc:
