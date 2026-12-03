@@ -1864,6 +1864,25 @@ def call_model(messages, system):
     return response.json()
 
 
+CODE_RE = re.compile(r'نفذ\s*[:：]?\s*([0-9A-F]{6})\b')
+
+
+def confirm_codes(text, messages):
+    """Owner (3 Dec 2026): Faisal wrote «اكتب نفذ لتأكيد إرساله» with no code. Every code a tool prepared in this turn
+    must reach the reply; and a reply asking for «نفذ» when no tool prepared anything must say so."""
+    if not text:
+        return text
+    tool_text = '\n'.join(str(r.get('content') or '') for m in messages if m.get('role') == 'user' and isinstance(m.get('content'), list)
+                          for r in m['content'] if isinstance(r, dict) and r.get('type') == 'tool_result')
+    codes = list(dict.fromkeys(CODE_RE.findall(tool_text)))
+    missing = [code for code in codes if code not in text]
+    if missing:
+        text += '\n\n' + '\n'.join(f'للتأكيد اكتب: نفذ {code}' for code in missing)
+    elif not codes and 'نفذ' in text and not CODE_RE.search(text) and re.search(r'اكتب\s*«?\s*نفذ', text):
+        text += '\n\n⚠️ لم يُجهَّز أي أمر فعليًا بعد (لا يوجد رمز تأكيد) — اطلبه مرة أخرى بوضوح.'
+    return text
+
+
 def run_agent(c, raw):
     if command_ai.LEGACY_MODEL_DISABLED.get():
         return None
@@ -1954,7 +1973,7 @@ def run_agent(c, raw):
                 # legacy «هل تقصد سؤالًا…» reply that drops the whole context.
                 done = [str(r.get('content') or '') for r in messages[-1]['content'] if isinstance(r, dict)]
                 text = '\n\n'.join(d for d in done if d.strip())
-            return text[:3500] or None
+            return confirm_codes(text, messages)[:3500] or None
         messages.append({'role': 'assistant', 'content': content})
         results = []
         for use in uses:
