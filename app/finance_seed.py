@@ -359,6 +359,22 @@ def apply_active_shipments(bundle):
     return {'open': len(out), 'kept': sorted(keep), 'archived': archived}
 
 
+def apply_group_diag(bundle):
+    """Read-only: how many work-group messages (and with media) were stored per group in the last days."""
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
+        rows = c.execute('''SELECT group_name, count(*) n, sum(CASE WHEN media>0 THEN 1 ELSE 0 END) media,
+            sum(CASE WHEN media_ids<>'' THEN 1 ELSE 0 END) with_ids, max(received_at) last FROM whatsapp_group_messages
+            WHERE received_at > now() - interval '3 days' GROUP BY group_name ORDER BY n DESC LIMIT 40''').fetchall()
+        total = c.execute('SELECT count(*) n, max(received_at) last FROM whatsapp_group_messages').fetchone()
+    for r in rows:
+        print('GROUP_DIAG', json.dumps({k: str(v) for k, v in dict(r).items()}, ensure_ascii=False), flush=True)
+    return {'groups_3d': len(rows), 'total': total['n'], 'last': str(total['last'])}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -376,6 +392,7 @@ def run_all():
                       else apply_send_files(bundle) if 'send_files' in bundle
                       else apply_send_email(bundle) if 'send_email' in bundle
                       else apply_active_shipments(bundle) if 'active_shipments' in bundle
+                      else apply_group_diag(bundle) if 'group_diag' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
