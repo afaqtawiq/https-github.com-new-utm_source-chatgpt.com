@@ -322,10 +322,10 @@ def apply_active_shipments(bundle):
         for f in bundle['active_shipments'].get('create') or []:
             if not c.execute('SELECT 1 FROM shipment_files WHERE bill_no=%s', (f['bill_no'],)).fetchone():
                 c.execute('''INSERT INTO shipment_files(bill_no,customer,shipper,goods,shipping_line,pol,pod,stage,movement,notes,
-                    containers,history,created_at,updated_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'[]',%s,%s,%s)''',
+                    containers,history,created_at,updated_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
                           (f['bill_no'], f.get('customer', ''), f.get('shipper', ''), f.get('goods', ''), f.get('line', ''),
                            f.get('pol', ''), f.get('pod', ''), f.get('stage', 'booked'), f.get('movement', 'import'),
-                           f.get('notes', ''), _json.dumps(['فُتح بأمر المالك (4/12): ' + f.get('why', 'شحنة نشطة')], ensure_ascii=False),
+                           f.get('notes', ''), _json.dumps(f.get('containers') or []), _json.dumps(['فُتح بأمر المالك (4/12): ' + f.get('why', 'شحنة نشطة')], ensure_ascii=False),
                            utcnow(), utcnow()))
                 print('ACTIVE_SHIPMENTS_CREATED', f['bill_no'], flush=True)
         for bill in bundle['active_shipments'].get('reopen') or []:
