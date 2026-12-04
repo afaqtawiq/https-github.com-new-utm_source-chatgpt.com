@@ -226,13 +226,16 @@ async def poll(now=None):
         except Exception as exc:
             print('GROUP_WATCH_READ', type(exc).__name__, str(exc)[:120], flush=True)
             continue
-        msgs = [m for m in (data.get('messages') or []) if isinstance(m, dict)] if isinstance(data, dict) else []
+        msgs = [m for m in (data.get('messages') or data.get('data') or []) if isinstance(m, dict)] if isinstance(data, dict) else []
+        if not msgs:
+            print('GROUP_WATCH_EMPTY', g['name'][:30], sorted(data.keys())[:8] if isinstance(data, dict) else type(data).__name__, flush=True)
         for m in sorted(msgs, key=lambda m: str(m.get('createdAt') or '')):
             mid, direction, who, name, text, media, at = _msg_fields(m)
             if mid and now - at < dt.timedelta(days=2):
                 stored += await run_in_threadpool(store, z.account_id(), g['conversation_id'], g['name'], mid, direction,
                                                   who, name, text, media, at)
         await run_in_threadpool(lambda: _touch(g['conversation_id'], now))
+    print('GROUP_WATCH_ROUND', len(found), stored, flush=True)
     return stored
 
 
