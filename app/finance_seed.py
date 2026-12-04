@@ -319,6 +319,15 @@ def apply_active_shipments(bundle):
         if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
             return {'already_applied': True}
         c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING', (bundle['key'], utcnow()))
+        for f in bundle['active_shipments'].get('create') or []:
+            if not c.execute('SELECT 1 FROM shipment_files WHERE bill_no=%s', (f['bill_no'],)).fetchone():
+                c.execute('''INSERT INTO shipment_files(bill_no,customer,shipper,goods,shipping_line,pol,pod,stage,movement,notes,
+                    containers,history,created_at,updated_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'[]',%s,%s,%s)''',
+                          (f['bill_no'], f.get('customer', ''), f.get('shipper', ''), f.get('goods', ''), f.get('line', ''),
+                           f.get('pol', ''), f.get('pod', ''), f.get('stage', 'booked'), f.get('movement', 'import'),
+                           f.get('notes', ''), _json.dumps(['فُتح بأمر المالك (4/12): ' + f.get('why', 'شحنة نشطة')], ensure_ascii=False),
+                           utcnow(), utcnow()))
+                print('ACTIVE_SHIPMENTS_CREATED', f['bill_no'], flush=True)
         for bill in bundle['active_shipments'].get('reopen') or []:
             r = c.execute('SELECT * FROM shipment_files WHERE bill_no=%s', (bill,)).fetchone()
             if r:
