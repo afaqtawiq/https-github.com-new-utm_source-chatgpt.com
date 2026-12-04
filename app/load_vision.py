@@ -345,7 +345,10 @@ PDF_PROMPT = """This PDF was sent by Afaq Tuwaiq staff. It is usually a Saudi cu
 Read ONLY visible facts; use null if unclear. Return one JSON object:
 document_kind: customs_declaration, commercial_invoice, statement, shipping_document, other
 (statement = a list/كشف of SEVERAL declarations or claims; shipping_document = shipping line arrival notice,
-delivery order or bill of lading; then also return container_numbers: list of 4 letters + 7 digits)
+delivery order, bill of lading or sea waybill; then also return container_numbers: list of 4 letters + 7 digits.
+A SET of documents that includes a bill of lading / sea waybill / arrival notice (often with commercial invoice, packing list,
+certificate of origin) and no customs declaration number is ALSO shipping_document: fill bill_no, container_numbers and the
+other shipping fields from the B/L pages.)
 declaration_no (رقم البيان), declaration_date (YYYY-MM-DD), declaration_type: import, export or transit (transit = بيان عبور /
 ترانزيت, or a consignee/final destination outside Saudi Arabia),
 importer_or_exporter (name of the importer/exporter as written), port,
@@ -358,6 +361,22 @@ key_facts (object, Arabic keys, up to 8 of the most important facts as written: 
 ETD/ETA or other dates, ports, vessel, packages/weight, amounts).
 Answer with the JSON object only."""
 PDF_PROMPT += _SHIPPING_HINT
+
+
+BILL_RE = re.compile(r'^[A-Z]{4}[A-Z0-9]{6,14}$')
+
+
+def promote_bill(fields):
+    """A document set (B/L + invoice + packing list) read as invoice/other but carrying a bill number and containers
+    is a shipping document: open the shipment file (owner, 4 Dec 2026: «شحنة جديدة» answered with «لا يوجد ملف»)."""
+    if not isinstance(fields, dict):
+        return {}
+    bill = re.sub(r'\s', '', str(fields.get('bill_no') or '')).upper()
+    boxes = [b for b in (fields.get('container_numbers') or []) if re.fullmatch(r'[A-Z]{4}\d{7}', re.sub(r'\s', '', str(b)).upper())]
+    if (fields.get('document_kind') != 'shipping_document' and BILL_RE.match(bill) and boxes
+            and not str(fields.get('declaration_no') or '').strip()):
+        fields = dict(fields, document_kind='shipping_document', kind_promoted_from=fields.get('document_kind'))
+    return fields
 
 
 def pdf_index(message):
@@ -478,6 +497,7 @@ async def handle_pdf(c, payload, sender, index):
                               + f' اكتب «كشف {party} لشهر {int(saved[0][5:])}» للصافي بعد السداد.')
             return audit(c, payload, sender, reply, command)
         fields = await extract_pdf(got[0])
+        fields = promote_bill(fields)
         command += '\nقراءة الملف: ' + json.dumps(fields, ensure_ascii=False)[:1500]
         staff_documents.set_fields(doc_id, fields)
         try:
