@@ -324,7 +324,9 @@ def apply_active_shipments(bundle):
             if r:
                 c.execute("UPDATE shipment_files SET stage=%s, history=%s, updated_at=%s WHERE id=%s",
                           (bundle['active_shipments'].get('stage') or 'booked',
-                           shipment_files._log(r, 'أُعيد فتحه: شحنة نشطة (مواقيد الجديدة)'), utcnow(), r['id']))
+                           shipment_files._log(r, bundle['active_shipments'].get('note') or 'أُعيد فتحه: شحنة نشطة'), utcnow(), r['id']))
+                if bundle['active_shipments'].get('movement'):
+                    c.execute('UPDATE shipment_files SET movement=%s WHERE id=%s', (bundle['active_shipments']['movement'], r['id']))
                 print('ACTIVE_SHIPMENTS_REOPENED', bill, flush=True)
         rows = c.execute("SELECT * FROM shipment_files WHERE stage<>'closed' ORDER BY id").fetchall()
         out = []
