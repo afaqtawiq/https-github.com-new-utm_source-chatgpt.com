@@ -405,6 +405,13 @@ async def tick(now=None, deliver=None):
     now = now or utcnow()
     await run_in_threadpool(collect, now)
     if _quiet(now):
+        try:  # quiet hours silence the alerts, not the work: group messages and their documents are still read
+            from app import group_watch
+            if group_watch.enabled():
+                await run_in_threadpool(group_watch.flush)
+                await group_watch.poll(now)
+        except Exception as exc:
+            print('GROUP_WATCH_TICK', type(exc).__name__, str(exc)[:160], flush=True)
         return []
     sent, reads = [], 0
     for e in await run_in_threadpool(_pending_upsets, now):
@@ -453,6 +460,8 @@ async def tick(now=None, deliver=None):
                 VALUES(%s,%s,%s,2,'answered',%s) ON CONFLICT DO NOTHING''', (w['account'], w['cid'], w['since'], now))
     try:
         from app import group_watch
+        if not group_watch.enabled():
+            print('GROUP_WATCH_DISABLED', flush=True)
         if group_watch.enabled():
             await run_in_threadpool(group_watch.flush)
             await group_watch.poll(now)
