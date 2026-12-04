@@ -108,6 +108,9 @@ def store(account, cid, name, mid, direction, sender, sender_name, text, media, 
             print('ABID_GROUP_MARK_FAILED', type(exc).__name__, str(exc)[:120], flush=True)
         from app import shipment_activity  # the message lands in the file of any shipment it names
         shipment_activity.group_message(name, text, direction != 'incoming', sender_name or '')
+        if int(media or 0) > 0:  # documents in the work groups go straight into the shipment files (owner, 4 Dec 2026)
+            from app import group_documents
+            group_documents.kick(mid)
     return bool(row)
 
 
