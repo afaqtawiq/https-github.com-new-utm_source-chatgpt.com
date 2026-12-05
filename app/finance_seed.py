@@ -407,7 +407,8 @@ def apply_driver_invite(bundle):
             return {'already_applied': True}
         c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
     from app import driver_app_invite
-    return {'queued': driver_app_invite.start()}
+    spec = bundle.get('driver_invite')
+    return {'queued': driver_app_invite.start(spec.get('phones') if isinstance(spec, dict) else None)}
 
 
 def run_all():
