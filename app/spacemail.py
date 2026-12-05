@@ -253,8 +253,10 @@ def sync(uid):
                 if stored and not duplicate:
                     new_mail.append((str(msg.get('From', '')), str(msg.get('Subject', '')), content['body'] or ''))
         from app import shipment_activity
+        from app import line_mail
         for sender, subject, body in new_mail:
             shipment_activity.mail_in(sender, subject, body[:4000])
+            line_mail.alert(sender, subject, body[:4000])  # shipping-line mail goes to the owner at once (5 Dec 2026)
         from app.official_sales import ingest
         ingest(uid)
         with db() as c:

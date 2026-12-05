@@ -333,6 +333,8 @@ def _shipment_backfill():
     try:  # official mail of the last 14 days into the shipment files it names (every desk reads it)
         from app import shipment_activity
         shipment_activity.backfill()
+        from app import line_mail  # line emails of the last days that nobody answered (owner, 5 Dec 2026)
+        line_mail.backfill()
         from app import group_documents  # group PDFs of the last 2 days that were never read
         group_documents.backfill()
     except Exception as exc:
