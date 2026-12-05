@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import threading
 import time
 import uuid
@@ -375,6 +376,29 @@ def apply_group_diag(bundle):
     return {'groups_3d': len(rows), 'total': total['n'], 'last': str(total['last'])}
 
 
+def apply_mail_diag(bundle):
+    """Read-only: recent official-inbox mail from given sender fragments (owner, 5 Dec 2026: Hapag mails unanswered)."""
+    spec = bundle['mail_diag']
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
+        likes = ['%' + x.lower() + '%' for x in spec.get('senders') or ['hlag']]
+        rows = c.execute('''SELECT id, sender, subject, received, imported_at, body FROM spacemail_inbox
+            WHERE lower(sender) LIKE ANY(%s) AND imported_at > now() - (%s || ' days')::interval ORDER BY id DESC LIMIT 40''',
+                         (likes, str(int(spec.get('days') or 7)))).fetchall()
+        sent = c.execute('''SELECT to_regclass('mail_outbox') t''').fetchone()
+        conn = c.execute('SELECT synced_at, sync_error FROM spacemail_connections ORDER BY synced_at DESC NULLS LAST LIMIT 3').fetchall()
+    for r in conn:
+        print('MAIL_DIAG_SYNC', str(r['synced_at']), str(r['sync_error'] or '')[:200], flush=True)
+    for r in reversed(rows):
+        body = re.sub(r'\s+', ' ', str(r['body'] or ''))[:int(spec.get('chars') or 1500)]
+        print('MAIL_DIAG', json.dumps({'id': r['id'], 'from': str(r['sender'])[:120], 'subject': str(r['subject'])[:300],
+                                       'received': str(r['received'])[:60], 'body': body}, ensure_ascii=False), flush=True)
+    return {'mails': len(rows), 'outbox_table': str(sent['t'])}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -393,6 +417,7 @@ def run_all():
                       else apply_send_email(bundle) if 'send_email' in bundle
                       else apply_active_shipments(bundle) if 'active_shipments' in bundle
                       else apply_group_diag(bundle) if 'group_diag' in bundle
+                      else apply_mail_diag(bundle) if 'mail_diag' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
