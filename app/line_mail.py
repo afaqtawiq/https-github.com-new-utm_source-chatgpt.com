@@ -13,7 +13,8 @@ LINES = re.compile(r'hlag|hapag|cma-?cgm|msc\.com|maersk|one-line|evergreen|cosc
 NAMES = (('hlag', 'Hapag-Lloyd'), ('hapag', 'Hapag-Lloyd'), ('cma', 'CMA CGM'), ('msc', 'MSC'), ('maersk', 'Maersk'),
          ('one-line', 'ONE'), ('evergreen', 'Evergreen'), ('cosco', 'COSCO'), ('oocl', 'OOCL'), ('rsgt', 'RSGT'),
          ('dpworld', 'DP World'))
-NOISE = re.compile(r'newsletter|unsubscribe|webinar|marketing|tariff update|surcharge announcement', re.I)
+NOISE = re.compile(r'newsletter|unsubscribe|webinar|marketing|tariff update|surcharge announcement|We received your request|'
+                   r'Your Feedback Matters|Online Business Suite|Arch\. Document|This case is now closed', re.I)
 
 
 def init(c):
