@@ -413,6 +413,11 @@ async def tick(now=None, deliver=None):
         except Exception as exc:
             print('GROUP_WATCH_TICK', type(exc).__name__, str(exc)[:160], flush=True)
         return []
+    try:  # owner, 5 Dec 2026: invite the WhatsApp drivers to the market app (once each, outside quiet hours)
+        from app import driver_app_invite
+        await driver_app_invite.round_()
+    except Exception as exc:
+        print('DRIVER_APP_INVITE_TICK', type(exc).__name__, str(exc)[:160], flush=True)
     sent, reads = [], 0
     for e in await run_in_threadpool(_pending_upsets, now):
         text = upset_text(e, await run_in_threadpool(_handoff_summary, e, now))
