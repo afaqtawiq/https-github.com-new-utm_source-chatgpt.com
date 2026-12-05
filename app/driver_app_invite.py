@@ -27,11 +27,12 @@ def init(c):
               'template_submitted BOOLEAN NOT NULL DEFAULT FALSE)')
 
 
-def start():
-    """Queue all current drivers (consenting, available) once. Returns the number queued."""
+def start(phones=None):
+    """Queue all current drivers (consenting, available) once, or only the given phones (drivers the owner
+    collected from other apps, 5 Dec 2026). Returns the number queued."""
     from app import load_broadcast
     load_broadcast.init()
-    rows = load_broadcast.drivers('all')
+    rows = ([{'id': None, 'whatsapp_phone': p} for p in phones] if phones else load_broadcast.drivers('all'))
     n = 0
     with db() as c:
         init(c)
@@ -65,7 +66,8 @@ async def round_(limit=60):
     with db() as c:
         init(c)
         run = c.execute('SELECT * FROM driver_app_invite_runs ORDER BY id LIMIT 1').fetchone()
-        if not run or (utcnow() - run['started_at']).total_seconds() > 72 * 3600:
+        last = c.execute('SELECT MAX(created_at) t FROM driver_app_invites').fetchone()['t']
+        if not run or not last or (utcnow() - last).total_seconds() > 72 * 3600:
             return 0, 0
         pending = c.execute("SELECT phone FROM driver_app_invites WHERE status='pending' ORDER BY created_at, phone LIMIT %s",
                             (limit,)).fetchall()
