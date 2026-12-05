@@ -221,6 +221,13 @@ def pdf(job, items):
     p.setTitle(f"Afaq Twiq — Payment Request {job['id']}")
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=3))).strftime('%Y-%m-%d')
 
+    vat_no = ''
+    try:  # owner, 5 Dec 2026: «لازم يكون فيها خانة الضريبة» — the VAT number from the company profile when saved
+        from app import transport_platforms
+        vat_no = str((transport_platforms.profile() or {}).get('vat_number') or '').strip()
+    except Exception:
+        vat_no = ''
+
     def header():
         p.setFillColor(petrol)
         p.rect(0, H - 130, W, 130, stroke=0, fill=1)
@@ -238,7 +245,7 @@ def pdf(job, items):
         p.drawRightString(W - m, H - 54, COMPANY['en'])
         p.setFillColor(colors.white)
         p.setFont(font, 8.5)
-        for i, text in enumerate(COMPANY['lines']):
+        for i, text in enumerate(COMPANY['lines'] + ((f'الرقم الضريبي: {vat_no}',) if vat_no else ())):
             p.drawRightString(W - m, H - 72 - i * 14, ar(text))
 
     def footer(page):
@@ -278,7 +285,8 @@ def pdf(job, items):
             p.setFont(bold, 11)
             p.drawRightString(x + half - 14, yy - 5, ar(v))
     y -= card_h + 26
-    cols = [(28, '#'), (250, 'البيان  Description'), (130, 'النوع  Type'), (115, 'المبلغ (ريال)  SAR')]
+    cols = [(26, '#'), (190, 'البيان  Description'), (95, 'النوع  Type'), (80, 'المبلغ  SAR'),
+            (72, 'ضريبة 15%  VAT'), (85, 'الإجمالي  Total')]
     scale = (W - 2 * m) / sum(w for w, _ in cols)
     cols = [(w * scale, h) for w, h in cols]
 
@@ -291,6 +299,10 @@ def pdf(job, items):
         p.setFont(bold, 9)
         for w, h in cols:
             x -= w
+            size = 9
+            while size > 6 and pdfmetrics.stringWidth(ar(h), bold, size) > w - 6:
+                size -= 0.5
+            p.setFont(bold, size)
             p.drawCentredString(x + w / 2, y, ar(h))
         y -= 24
 
@@ -309,7 +321,10 @@ def pdf(job, items):
             p.rect(m, y - 8, W - 2 * m, 22, stroke=0, fill=1)
         p.setStrokeColor(line)
         p.line(m, y - 8, W - m, y - 8)
-        cells = [str(i), it['label'] + (f" ({it['ref']})" if it['ref'] else ''), KINDS.get(it['kind'], ''), f"{Decimal(it['amount']):,.2f}"]
+        amount = Decimal(it['amount'])
+        line_vat = (amount * VAT).quantize(CENT, ROUND_HALF_UP) if it['kind'] == 'service' else Decimal('0')
+        cells = [str(i), it['label'] + (f" ({it['ref']})" if it['ref'] else ''), KINDS.get(it['kind'], ''), f"{amount:,.2f}",
+                 f"{line_vat:,.2f}" if it['kind'] == 'service' else '0.00', f"{amount + line_vat:,.2f}"]
         x = W - m
         for (w, _), cell in zip(cols, cells):
             x -= w
