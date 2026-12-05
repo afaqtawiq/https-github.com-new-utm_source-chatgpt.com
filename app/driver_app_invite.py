@@ -59,7 +59,7 @@ async def _submit_template():
         return 'SUBMITTED' if r.is_success else f'HTTP {r.status_code}'
 
 
-async def round_(limit=60):
+async def round_(limit=10):
     """One sending round. Safe to call often; returns (sent, waiting)."""
     if os.getenv('ENABLE_EXTERNAL_ACTIONS', '0') != '1':
         return 0, 0
@@ -69,6 +69,8 @@ async def round_(limit=60):
         last = c.execute('SELECT MAX(created_at) t FROM driver_app_invites').fetchone()['t']
         if not run or not last or (utcnow() - last).total_seconds() > 72 * 3600:
             return 0, 0
+        # a rate-limit preflight proves nothing was sent: those drivers go back in the queue (5 Dec 2026, 429s)
+        c.execute("UPDATE driver_app_invites SET status='pending' WHERE status='failed' AND error LIKE 'تعذر التحقق من إعداد واتساب%%'")
         pending = c.execute("SELECT phone FROM driver_app_invites WHERE status='pending' ORDER BY created_at, phone LIMIT %s",
                             (limit,)).fetchall()
     if not pending:
@@ -91,6 +93,12 @@ async def round_(limit=60):
         status, error = 'sent', None
         try:
             await z.send(row['phone'], TEXT)
+        except z.WhatsAppPreflightBlocked as exc:  # rate limit / provider check before sending: retry next round
+            with db() as c:
+                c.execute("UPDATE driver_app_invites SET status='pending',error=%s WHERE phone=%s", (str(exc)[:200], row['phone']))
+            waiting += 1
+            print('DRIVER_APP_INVITE_PAUSED', str(getattr(exc, 'diagnostic', ''))[:160], flush=True)
+            break
         except z.WhatsAppBlocked as exc:
             # no open window and the template not approved yet: try again next round
             status, error = ('pending' if 'قالب معتمد' in str(exc) else 'failed'), str(exc)[:200]
@@ -101,7 +109,7 @@ async def round_(limit=60):
                       (status, error, utcnow() if status == 'sent' else None, row['phone']))
         sent += status == 'sent'
         waiting += status == 'pending'
-        await asyncio.sleep(float(os.getenv('LOAD_BROADCAST_DELAY', '1.2')))
+        await asyncio.sleep(float(os.getenv('DRIVER_INVITE_DELAY', '5')))  # leave Zernio room for live replies
     with db() as c:
         counts = {r['status']: r['n'] for r in c.execute('SELECT status, COUNT(*) n FROM driver_app_invites GROUP BY status').fetchall()}
     print('DRIVER_APP_INVITE_ROUND', sent, waiting, counts, flush=True)
