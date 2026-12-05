@@ -76,6 +76,16 @@ async def round_(limit=10):
     if not pending:
         return 0, 0
     from app import zernio_whatsapp as z
+    if run['template_submitted']:
+        # Until Meta approves the template every send pages all conversations just to find no window, which burns
+        # Zernio's rate limit and holds the live agent's sends (5 Dec 2026): check the template once per round instead.
+        try:
+            state = await _submit_template()
+        except Exception as exc:
+            state = type(exc).__name__
+        if state != 'APPROVED':
+            print('DRIVER_APP_INVITE_WAITING_TEMPLATE', state, flush=True)
+            return 0, len(pending)
     if not run['template_submitted']:
         try:
             state = await _submit_template()
