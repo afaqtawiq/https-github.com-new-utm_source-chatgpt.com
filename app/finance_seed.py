@@ -399,6 +399,17 @@ def apply_mail_diag(bundle):
     return {'mails': len(rows), 'outbox_table': str(sent['t'])}
 
 
+def apply_driver_invite(bundle):
+    """Queue the one-time market-app invitation to all WhatsApp drivers (owner approved «ارسلها», 5 Dec 2026)."""
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
+    from app import driver_app_invite
+    return {'queued': driver_app_invite.start()}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -418,6 +429,7 @@ def run_all():
                       else apply_active_shipments(bundle) if 'active_shipments' in bundle
                       else apply_group_diag(bundle) if 'group_diag' in bundle
                       else apply_mail_diag(bundle) if 'mail_diag' in bundle
+                      else apply_driver_invite(bundle) if 'driver_invite' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
