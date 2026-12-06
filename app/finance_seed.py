@@ -315,6 +315,10 @@ def apply_active_shipments(bundle):
     import json as _json
     from app import shipment_files
     shipment_files.init()
+    if bundle['active_shipments'].get('update'):
+        # ALTERs run on their own connection: never inside the transaction below (it deadlocked on itself, 6 Dec 2026)
+        from app import shipment_workflow
+        shipment_workflow.init()
     with db() as c:
         c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
         if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
@@ -342,8 +346,6 @@ def apply_active_shipments(bundle):
             r = c.execute('SELECT * FROM shipment_files WHERE bill_no=%s', (bill,)).fetchone()
             if not r:
                 continue
-            from app import shipment_workflow
-            shipment_workflow.init()
             for col in ('docs', 'steps'):
                 if col in fix:
                     c.execute(f'UPDATE shipment_files SET {col}=%s WHERE id=%s', (_json.dumps(fix[col], ensure_ascii=False), r['id']))
