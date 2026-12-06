@@ -272,8 +272,9 @@ def safe_media_url(url):
 
 async def transcribe(payload, index):
     key = os.getenv('OPENAI_API_KEY', '')
-    if not key:
-        raise ValueError('الملاحظات الصوتية غير مفعّلة: يلزم ربط مفتاح OpenAI بخادم واتساب. اكتب الأمر أو استخدم إملاء لوحة مفاتيح الجوال مؤقتًا.')
+    eleven = os.getenv('ELEVENLABS_API_KEY', '')  # owner, 6 Dec 2026: read voice notes with ElevenLabs Scribe
+    if not key and not eleven:
+        raise ValueError('الملاحظات الصوتية غير مفعّلة: يلزم ربط مفتاح ElevenLabs أو OpenAI بخادم واتساب. اكتب الأمر أو استخدم إملاء لوحة مفاتيح الجوال مؤقتًا.')
     message, account = payload['message'], payload['account']
     message_id = message.get('platformMessageId')
     if not message_id:
@@ -299,10 +300,16 @@ async def transcribe(payload, index):
                 if size > 4 * 1024 * 1024:
                     raise ValueError('التسجيل كبير؛ أرسل أمرًا صوتيًا قصيرًا أقل من 4 ميجابايت.')
                 chunks.append(chunk)
-        result = await client.post('https://api.openai.com/v1/audio/transcriptions',
-            headers={'Authorization': 'Bearer ' + key},
-            data={'model': 'gpt-4o-mini-transcribe', 'response_format': 'json'},
-            files={'file': ('command.' + formats[mime], b''.join(chunks), mime)})
+        audio = ('command.' + formats[mime], b''.join(chunks), mime)
+        if eleven:
+            result = await client.post('https://api.elevenlabs.io/v1/speech-to-text', timeout=60,
+                headers={'xi-api-key': eleven}, data={'model_id': os.getenv('ELEVENLABS_STT_MODEL', 'scribe_v1')},
+                files={'file': audio})
+        else:
+            result = await client.post('https://api.openai.com/v1/audio/transcriptions',
+                headers={'Authorization': 'Bearer ' + key},
+                data={'model': 'gpt-4o-mini-transcribe', 'response_format': 'json'},
+                files={'file': audio})
         result.raise_for_status()
         text = str(result.json().get('text') or '').strip()
         if not text or len(text) > 2000:
