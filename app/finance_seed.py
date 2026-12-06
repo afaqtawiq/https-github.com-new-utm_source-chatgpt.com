@@ -338,6 +338,21 @@ def apply_active_shipments(bundle):
                 if bundle['active_shipments'].get('movement'):
                     c.execute('UPDATE shipment_files SET movement=%s WHERE id=%s', (bundle['active_shipments']['movement'], r['id']))
                 print('ACTIVE_SHIPMENTS_REOPENED', bill, flush=True)
+        for bill, fix in (bundle['active_shipments'].get('update') or {}).items():  # per-file corrections (6 Dec 2026)
+            r = c.execute('SELECT * FROM shipment_files WHERE bill_no=%s', (bill,)).fetchone()
+            if not r:
+                continue
+            from app import shipment_workflow
+            shipment_workflow.init()
+            for col in ('docs', 'steps'):
+                if col in fix:
+                    c.execute(f'UPDATE shipment_files SET {col}=%s WHERE id=%s', (_json.dumps(fix[col], ensure_ascii=False), r['id']))
+            for col in ('stage', 'declaration_no'):
+                if fix.get(col):
+                    c.execute(f'UPDATE shipment_files SET {col}=%s WHERE id=%s', (fix[col], r['id']))
+            c.execute('UPDATE shipment_files SET history=%s, updated_at=%s WHERE id=%s',
+                      (shipment_files._log(r, fix.get('note') or 'تصحيح بأمر المالك'), utcnow(), r['id']))
+            print('ACTIVE_SHIPMENTS_UPDATED', bill, flush=True)
         rows = c.execute("SELECT * FROM shipment_files WHERE stage<>'closed' ORDER BY id").fetchall()
         out = []
         for r in rows:
