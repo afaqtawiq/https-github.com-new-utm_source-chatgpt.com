@@ -245,6 +245,9 @@ def accept_inbound(payload):
     return {'ok':True,'queued':True,'job_id':job['id'],'automatic_retry_of_send':False}
 
 
+_ACK_LOCKS = {}
+ACK_WINDOW_MINUTES = int(os.getenv('ATTACHMENT_ACK_WINDOW_MINUTES', '720'))
+
 ATTACHMENT_ACK_AR = ('شكرًا لك، وصلتنا المرفقات 👍 فريق آفاق طويق يراجعها الآن ويرد عليك بأقرب وقت. '
                      'وإذا عندك أي تفاصيل إضافية عن الشحنة اكتبها هنا.')
 ATTACHMENT_ACK_EN = ('Thank you, we have received your attachments 👍 Our team at Afaq Tuwaiq is reviewing them now '
@@ -632,16 +635,19 @@ async def processing(job):
                 customer_images.schedule(job)  # reads the whole burst after it ends and answers once
         except Exception as exc:
             print('CUSTOMER_IMAGE_SCHEDULE', type(exc).__name__, str(exc)[:120], flush=True)
-        already = await run_in_threadpool(store.recent_attachment_ack, account_id=job['account_id'],
-                                          sender=job['sender'], before_job_id=jid)
-        if already:
-            await run_in_threadpool(store.prepare_reply, jid, lease, terminal_status='blocked',
-                                    diagnostics={'reason': 'attachment_burst_already_acknowledged'})
-            return
-        history = await run_in_threadpool(store.recent_exchanges, account_id=job['account_id'], sender=job['sender'],
-                                          conversation_id=job['conversation_id'], before_job_id=jid)
-        await run_in_threadpool(store.prepare_reply, jid, lease, reply_text=attachment_ack(data, history, photos),
-                                diagnostics={'model_attempted': False, 'model_success': False, 'model_reason': 'attachment_ack'})
+        # One acknowledgement per sender per 12 hours (owner, 6 Dec 2026: a driver got the same «وصلتنا المرفقات»
+        # dozens of times — «هذا ازعاج عملاء»). The per-sender lock stops parallel jobs of one burst racing the check.
+        async with _ACK_LOCKS.setdefault(job['sender'], asyncio.Lock()):
+            already = await run_in_threadpool(store.recent_attachment_ack, account_id=job['account_id'],
+                                              sender=job['sender'], before_job_id=jid, minutes=ACK_WINDOW_MINUTES)
+            if already:
+                await run_in_threadpool(store.prepare_reply, jid, lease, terminal_status='blocked',
+                                        diagnostics={'reason': 'attachment_burst_already_acknowledged'})
+                return
+            history = await run_in_threadpool(store.recent_exchanges, account_id=job['account_id'], sender=job['sender'],
+                                              conversation_id=job['conversation_id'], before_job_id=jid)
+            await run_in_threadpool(store.prepare_reply, jid, lease, reply_text=attachment_ack(data, history, photos),
+                                    diagnostics={'model_attempted': False, 'model_success': False, 'model_reason': 'attachment_ack'})
         try:
             from app.owner_briefing import deliver
             caption = str(data.get('conversation_text') or '')[:200]
