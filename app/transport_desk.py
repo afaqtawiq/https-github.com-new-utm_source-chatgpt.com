@@ -328,6 +328,10 @@ def driver_accept(phone, text, lang=''):
     init()
     bid = int(m.group(1))
     d = digits(phone)
+    from app import driver_language as dl
+    # dl.init() runs ALTER TABLE drivers on its own connection: called inside the transaction below (which reads
+    # drivers) it waited on our own lock forever and froze all WhatsApp intake and the office (6 Dec 2026).
+    dl.init()
     with db() as c:
         b = c.execute('SELECT * FROM load_broadcasts WHERE id=%s FOR UPDATE', (bid,)).fetchone()
         rec = c.execute('''SELECT r.*,dr.driver_name,dr.vehicle_type FROM load_broadcast_recipients r LEFT JOIN drivers dr ON dr.id=r.driver_id
@@ -335,8 +339,6 @@ def driver_accept(phone, text, lang=''):
         if not b or not rec:
             return None
         ref = 'AFT-' + str(bid)
-        from app import driver_language as dl
-        dl.init()
         if lang in ('ur', 'en'):
             dl.set_language(c, phone, lang)
         lang = dl.driver_language(c, phone) or ''

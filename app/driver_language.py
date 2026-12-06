@@ -34,9 +34,18 @@ def lang_hint(text):
     return ''
 
 
+_READY = []
+
+
 def init():
+    """Add drivers.language once per process; the ALTER (even IF NOT EXISTS) takes an exclusive lock on drivers."""
+    if _READY:
+        return
     with db() as c:
-        c.execute('ALTER TABLE drivers ADD COLUMN IF NOT EXISTS language TEXT')
+        if not c.execute("""SELECT 1 FROM information_schema.columns WHERE table_name='drivers' AND column_name='language'
+                AND table_schema=current_schema()""").fetchone():
+            c.execute('ALTER TABLE drivers ADD COLUMN IF NOT EXISTS language TEXT')
+    _READY.append(True)
 
 
 def digits(phone):
