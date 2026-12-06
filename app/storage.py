@@ -10,8 +10,8 @@ def utcnow(): return datetime.datetime.now(datetime.timezone.utc)
 def db():
  # A transaction left open while code waits on the network once held the WhatsApp settings lock for hours and
  # every incoming message failed (6 Dec 2026). Postgres now ends any transaction idle for more than 5 minutes.
- with psycopg.connect(DATABASE_URL,row_factory=dict_row,autocommit=False,
-                     options='-c idle_in_transaction_session_timeout='+os.getenv('DB_IDLE_TX_TIMEOUT_MS','300000')) as c:
+ with psycopg.connect(DATABASE_URL,row_factory=dict_row,autocommit=False) as c:
+  c.execute('SET idle_in_transaction_session_timeout=%d'%int(os.getenv('DB_IDLE_TX_TIMEOUT_MS','300000')))
   try:yield c;c.commit()
   except Exception:c.rollback();raise
 def hash_password(password,salt=None):
