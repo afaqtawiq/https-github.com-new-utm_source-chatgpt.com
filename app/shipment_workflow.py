@@ -168,7 +168,18 @@ def authorization_message(row, state):
 
 
 # ------------------------------------------------------------------ 2) documents
+DONE_STAGES = {'declared', 'cleared', 'released', 'arrived_cleared', 'delivery', 'delivered', 'returned', 'closed'}
+
+
 def missing_docs(row):
+    """Documents still to collect. Once a declaration is filed (number on the file), the delivery order is requested,
+    or the file is past clearance, the documents were already submitted — never ask for them again
+    (owner, 6 Dec 2026: «انطبع واتحول والناس طلبت اذن التسليم وخلصت» while Faisal still listed missing documents)."""
+    steps = _steps(row)
+    if (str(row.get('declaration_no') or '').strip() or str(row.get('stage') or '') in DONE_STAGES
+            or (steps.get('delivery_order') or {}).get('status') in ('sent', 'done')
+            or (steps.get('declaration') or {}).get('status') in ('sent', 'done', 'printed', 'printing')):
+        return []
     have = set(_docs(row))
     return [k for k, _ in DOCS if k not in have]
 
@@ -185,9 +196,9 @@ def note_document(fields):
     init()
     kind = KIND_TO_DOC.get((fields or {}).get('document_kind'))
     title = ' '.join(str(fields.get(k) or '') for k in ('document_title', 'title', 'summary')).lower()
-    if not kind:
-        kind = next((k for k, words in DOC_WORDS.items() if any(w in title for w in words)), None)
-    if not kind:
+    # a PDF set (B/L + invoice + packing list + certificate of origin) ticks every document it names
+    kinds = ([kind] if kind else []) + [k for k, words in DOC_WORDS.items() if k != kind and any(w in title for w in words)]
+    if not kinds:
         return None
     from app.shipment_files import _bill
     bill = _bill(fields.get('bill_no'))
@@ -198,9 +209,9 @@ def note_document(fields):
         [r for r in rows if party and same_party(party, r['customer'])]
     for row in targets[:4]:
         docs = _docs(row)
-        if kind not in docs:
-            docs.append(kind)
-            _save(row['id'], docs=docs, log='استلمنا ' + DOC_AR[kind])
+        new = [k for k in kinds if k not in docs]
+        if new:
+            _save(row['id'], docs=docs + new, log='استلمنا ' + '، '.join(DOC_AR[k] for k in new))
     return '، '.join(r['bill_no'] for r in targets[:4]) or None
 
 

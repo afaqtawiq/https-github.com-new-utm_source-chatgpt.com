@@ -63,17 +63,23 @@ _old_transcribe = admin.transcribe
 
 async def transcribe(payload, index):
     key = os.getenv('OPENAI_API_KEY', '')
-    if not key:
+    eleven = os.getenv('ELEVENLABS_API_KEY', '')  # preferred when set (owner, 6 Dec 2026)
+    if not key and not eleven:
         return await _old_transcribe(payload, index)
     got = await media_bytes(payload, index, AUDIO, 4 * 1024 * 1024)
     if not got:
         return await _old_transcribe(payload, index)
     data, mime = got
     async with httpx.AsyncClient(timeout=60) as client:
-        result = await client.post('https://api.openai.com/v1/audio/transcriptions',
-                                   headers={'Authorization': 'Bearer ' + key},
-                                   data={'model': 'gpt-4o-mini-transcribe', 'response_format': 'json'},
-                                   files={'file': ('command.' + AUDIO[mime], data, mime)})
+        if eleven:
+            result = await client.post('https://api.elevenlabs.io/v1/speech-to-text', headers={'xi-api-key': eleven},
+                                       data={'model_id': os.getenv('ELEVENLABS_STT_MODEL', 'scribe_v1')},
+                                       files={'file': ('command.' + AUDIO[mime], data, mime)})
+        else:
+            result = await client.post('https://api.openai.com/v1/audio/transcriptions',
+                                       headers={'Authorization': 'Bearer ' + key},
+                                       data={'model': 'gpt-4o-mini-transcribe', 'response_format': 'json'},
+                                       files={'file': ('command.' + AUDIO[mime], data, mime)})
         result.raise_for_status()
     text = str(result.json().get('text') or '').strip()
     if not text or len(text) > 2000:
