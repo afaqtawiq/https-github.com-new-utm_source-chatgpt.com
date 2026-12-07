@@ -27,6 +27,6 @@ def test_negotiation_rules_in_prompt():
 def test_land_carriers_get_import_on_record_pitch(monkeypatch):
     monkeypatch.setenv('DATABASE_URL', os.environ.get('DATABASE_URL') or 'postgresql://unused@localhost/unused')  # import only
     from app.prospect_followups import step_line
-    assert 'سجلنا التجاري' in step_line(1, 'uae_carrier') and 'سابر 1,400' in step_line(1, 'uae_carrier')
+    assert 'سجلنا التجاري' in step_line(1, 'uae_carrier') and 'ريال' not in step_line(1, 'uae_carrier') and 'ريال' not in step_line(1, 'general')
     assert '\n' not in step_line(1, 'uae_carrier') + step_line(2, 'uae_carrier')  # template variable: one line
     assert 'سجلنا' not in step_line(1, 'ceramics')
