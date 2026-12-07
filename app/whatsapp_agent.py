@@ -449,6 +449,16 @@ async def processing(job):
                 except Exception as exc:
                     print('TRANSPORT_MANAGER_NOTICE', type(exc).__name__, flush=True)
             return
+    if not data.get('attachments') and 'AFT' not in str(data.get('question') or '').upper():
+        from app import driver_signup
+        if driver_signup.asks_signup(data.get('question') or ''):
+            # Owner, 7 Dec 2026: registration steps in Arabic, English and Urdu, at once, no clarifying question.
+            if not await run_in_threadpool(store.reserve_model, jid, lease):
+                return
+            await run_in_threadpool(store.save_model, jid, lease, reply_text=driver_signup.TEXT,
+                                    diagnostics={'model_success': True, 'model_attempted': False, 'model_reason': 'driver_signup'})
+            await run_in_threadpool(store.prepare_reply, jid, lease)
+            return
     if not data.get('attachments') and data.get('lang_hint') in ('ur', 'en', 'unclear') and 'AFT' not in str(data.get('question') or '').upper():
         def language_reply():
             try:
