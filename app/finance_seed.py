@@ -452,6 +452,29 @@ def apply_company_profile(bundle):
     return {'profile_keys': sorted(bundle['company_profile']), 'jobs': len(jobs)}
 
 
+def apply_job_items(bundle):
+    """Owner corrections to a running shipment invoice line (7 Dec 2026: transport 7,000 incl. VAT)."""
+    from app import job_files
+    job_files.init()
+    spec = bundle['job_items']
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
+        done = []
+        for fix in spec['set']:
+            row = c.execute('SELECT id FROM job_items WHERE job_id=%s AND label LIKE %s ORDER BY id LIMIT 1',
+                            (spec['job'], fix['label_like'])).fetchone()
+            if row:
+                c.execute('UPDATE job_items SET amount=%s, label=COALESCE(%s,label) WHERE id=%s',
+                          (fix['amount'], fix.get('label'), row['id']))
+                done.append(row['id'])
+        items = c.execute('SELECT label, amount, kind FROM job_items WHERE job_id=%s ORDER BY id', (spec['job'],)).fetchall()
+    print('JOB_ITEMS', spec['job'], json.dumps([[i['label'][:40], i['amount'], i['kind']] for i in items], ensure_ascii=False), flush=True)
+    return {'updated': done}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -473,6 +496,7 @@ def run_all():
                       else apply_mail_diag(bundle) if 'mail_diag' in bundle
                       else apply_driver_invite(bundle) if 'driver_invite' in bundle
                       else apply_company_profile(bundle) if 'company_profile' in bundle
+                      else apply_job_items(bundle) if 'job_items' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
