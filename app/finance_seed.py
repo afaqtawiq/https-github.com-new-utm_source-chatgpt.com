@@ -475,6 +475,30 @@ def apply_job_items(bundle):
     return {'updated': done}
 
 
+def apply_segment_diag(bundle):
+    """Read-only: prospects of one segment with status and follow-ups (owner, 7 Dec 2026: repeat the UAE carriers campaign)."""
+    seg = bundle['segment_diag']
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
+        rows = c.execute('''SELECT id, company_name, phone, email, city, status, batch_date, decided_at, outcome_note
+            FROM daily_prospects WHERE segment=%s ORDER BY id''', (seg,)).fetchall()
+        fu = {}
+        if c.execute("SELECT to_regclass('prospect_followups') t").fetchone()['t']:
+            for r in c.execute('SELECT prospect_id, COUNT(*) n, MAX(step) s, MAX(created_at) last FROM prospect_followups GROUP BY prospect_id').fetchall():
+                fu[r['prospect_id']] = (r['n'], r['s'], str(r['last'])[:16])
+    for r in rows:
+        print('SEGMENT_ROW', json.dumps({'id': r['id'], 'name': str(r['company_name'])[:50], 'phone': r['phone'], 'email': r['email'],
+                                         'status': r['status'], 'batch': str(r['batch_date']), 'decided': str(r['decided_at'])[:16],
+                                         'note': str(r['outcome_note'] or '')[:80], 'followups': fu.get(r['id'])}, ensure_ascii=False), flush=True)
+    by = {}
+    for r in rows:
+        by[r['status']] = by.get(r['status'], 0) + 1
+    return {'segment': seg, 'total': len(rows), 'by_status': by}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -497,6 +521,7 @@ def run_all():
                       else apply_driver_invite(bundle) if 'driver_invite' in bundle
                       else apply_company_profile(bundle) if 'company_profile' in bundle
                       else apply_job_items(bundle) if 'job_items' in bundle
+                      else apply_segment_diag(bundle) if 'segment_diag' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
