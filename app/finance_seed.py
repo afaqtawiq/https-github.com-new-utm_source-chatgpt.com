@@ -428,6 +428,30 @@ def apply_driver_invite(bundle):
     return {'queued': driver_app_invite.start(spec.get('phones') if isinstance(spec, dict) else None)}
 
 
+def apply_company_profile(bundle):
+    """Company details kept out of the public code (owner, 7 Dec 2026: bank account on the payment request), and a
+    read-only list of the running shipment invoices so the right one is closed."""
+    from app import transport_platforms, job_files
+    transport_platforms.init()
+    job_files.init()
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
+        for key, value in (bundle['company_profile'] or {}).items():
+            c.execute('''INSERT INTO company_profile(key,value,updated_by,updated_at) VALUES(%s,%s,'owner',%s)
+                ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value, updated_by=EXCLUDED.updated_by, updated_at=EXCLUDED.updated_at''',
+                      (key, str(value)[:200], utcnow()))
+        jobs = c.execute('SELECT * FROM job_files ORDER BY id').fetchall()
+        for j in jobs:
+            items = c.execute('SELECT label, amount, kind, ref FROM job_items WHERE job_id=%s ORDER BY id', (j['id'],)).fetchall()
+            print('JOB_FILE', json.dumps({'id': j['id'], 'customer': j['customer'][:40], 'ref': j['ref'], 'status': j['status'],
+                                          'total': j['total'], 'items': [[i['label'][:40], i['amount'], i['kind'], i['ref']] for i in items]},
+                                         ensure_ascii=False), flush=True)
+    return {'profile_keys': sorted(bundle['company_profile']), 'jobs': len(jobs)}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -448,6 +472,7 @@ def run_all():
                       else apply_group_diag(bundle) if 'group_diag' in bundle
                       else apply_mail_diag(bundle) if 'mail_diag' in bundle
                       else apply_driver_invite(bundle) if 'driver_invite' in bundle
+                      else apply_company_profile(bundle) if 'company_profile' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
