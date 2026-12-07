@@ -197,7 +197,7 @@ COMPANY = {'ar': 'مؤسسة آفاق طويق للتخليص الجمركي', '
 
 
 def pdf(job, items):
-    """Branded payment request (owner, 3 Dec 2026: «فاتورة احترافية بشعارنا ومعلوماتنا»)."""
+    """Elegant branded payment request (owner, 3 & 7 Dec 2026: «فاتورة أنيقة» with VAT and bank transfer details)."""
     import arabic_reshaper
     from bidi.algorithm import get_display
     from reportlab.lib import colors
@@ -212,209 +212,232 @@ def pdf(job, items):
     def ar(text):
         return get_display(arabic_reshaper.reshape(str(text if text is not None else '')))
 
-    petrol, gold = colors.HexColor('#0f4c64'), colors.HexColor('#d4a53c')
-    ink, pale, line = colors.HexColor('#1d2b33'), colors.HexColor('#f3f7f8'), colors.HexColor('#dbe4e8')
+    def fit(text, face, size, width, floor=6.5):
+        while size > floor and pdfmetrics.stringWidth(text, face, size) > width:
+            size -= 0.25
+        return size
+
+    petrol, gold = colors.HexColor('#0f4c64'), colors.HexColor('#c9a24a')
+    ink, muted = colors.HexColor('#1b2a31'), colors.HexColor('#7a8a92')
+    hair, tint = colors.HexColor('#e3e9ec'), colors.HexColor('#f6f8f9')
     t = totals(items)
     W, H = A4
-    m = 36
+    m = 42
     out = BytesIO()
     p = canvas.Canvas(out, pagesize=A4)
-    p.setTitle(f"Afaq Twiq — Payment Request {job['id']}")
-    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=3))).strftime('%Y-%m-%d')
-
-    vat_no = ''
-    try:  # owner, 5 Dec 2026: «لازم يكون فيها خانة الضريبة» — the VAT number from the company profile when saved
+    p.setTitle(f"Afaq Twiq - Payment Request AFT-{int(job['id']):05d}")
+    now = dt.datetime.now(dt.timezone(dt.timedelta(hours=3)))
+    today = now.strftime('%d/%m/%Y')
+    profile = {}
+    try:
         from app import transport_platforms
-        vat_no = str((transport_platforms.profile() or {}).get('vat_number') or '').strip()
+        profile = transport_platforms.profile() or {}
     except Exception:
-        vat_no = ''
+        profile = {}
+    vat_no = str(profile.get('vat_number') or '').strip()
+    number = f"AFT-{int(job['id']):05d}"
 
     def header():
         p.setFillColor(petrol)
-        p.rect(0, H - 130, W, 130, stroke=0, fill=1)
+        p.rect(0, H - 6, W, 6, stroke=0, fill=1)
         p.setFillColor(gold)
-        p.rect(0, H - 134, W, 4, stroke=0, fill=1)
+        p.rect(0, H - 8, W, 2, stroke=0, fill=1)
         if LOGO.is_file():
-            p.setFillColor(colors.white)
-            p.roundRect(m - 6, H - 122, 100, 114, 8, stroke=0, fill=1)
-            p.drawImage(ImageReader(str(LOGO)), m, H - 118, width=88, height=106, preserveAspectRatio=True, mask='auto')
-        p.setFillColor(colors.white)
-        p.setFont(bold, 17)
-        p.drawRightString(W - m, H - 38, ar(COMPANY['ar']))
-        p.setFont(bold, 10)
+            p.drawImage(ImageReader(str(LOGO)), m, H - 104, width=78, height=84, preserveAspectRatio=True, mask='auto')
+        p.setFillColor(petrol)
+        p.setFont(bold, 16)
+        p.drawRightString(W - m, H - 44, ar(COMPANY['ar']))
         p.setFillColor(gold)
-        p.drawRightString(W - m, H - 54, COMPANY['en'])
-        p.setFillColor(colors.white)
-        p.setFont(font, 8.5)
-        for i, text in enumerate(COMPANY['lines'] + ((f'الرقم الضريبي: {vat_no}',) if vat_no else ())):
-            p.drawRightString(W - m, H - 72 - i * 14, ar(text))
+        p.setFont(bold, 8.5)
+        p.drawRightString(W - m, H - 59, 'AFAQ TWIQ  |  CUSTOMS CLEARANCE & LOGISTICS')
+        p.setFillColor(muted)
+        p.setFont(font, 8)
+        info = list(COMPANY['lines']) + ([f'الرقم الضريبي {vat_no}'] if vat_no else [])
+        for k, text in enumerate(info):
+            p.drawRightString(W - m, H - 76 - k * 12, ar(text))
+        p.setStrokeColor(hair)
+        p.setLineWidth(0.8)
+        p.line(m, H - 118, W - m, H - 118)
 
     def footer(page):
-        p.setStrokeColor(gold)
-        p.setLineWidth(1.2)
-        p.line(m, 46, W - m, 46)
+        p.setStrokeColor(hair)
+        p.setLineWidth(0.8)
+        p.line(m, 54, W - m, 54)
         p.setFillColor(petrol)
-        p.setFont(font, 7.5)
-        p.drawRightString(W - m, 33, ar('طلب سداد وليس فاتورة ضريبية — المبالغ المدفوعة نيابة عن العميل بالتكلفة حسب إيصالاتها الرسمية.'))
-        p.drawString(m, 33, f'Page {page}  •  afaqtawiqs.net')
+        p.setFont(bold, 8.5)
+        p.drawCentredString(W / 2, 40, ar('شكرًا لثقتكم بآفاق طويق'))
+        p.setFillColor(muted)
+        p.setFont(font, 7)
+        p.drawRightString(W - m, 26, ar('طلب سداد وليس فاتورة ضريبية — المدفوعات نيابة عن العميل بالتكلفة حسب إيصالاتها الرسمية'))
+        p.drawString(m, 26, f'afaqtawiqs.net   |   {number}   |   {page}')
 
     header()
-    y = H - 172
-    p.setFillColor(petrol)
-    p.setFont(bold, 20)
+    # title and meta
+    y = H - 158
+    p.setFillColor(ink)
+    p.setFont(bold, 24)
     p.drawRightString(W - m, y, ar('مطالبة مالية'))
-    p.setFont(bold, 11)
     p.setFillColor(gold)
-    p.drawRightString(W - m - pdfmetrics.stringWidth(ar('مطالبة مالية'), bold, 20) - 12, y + 2, 'PAYMENT REQUEST')
-    # info cards: customer (right) / document (left)
-    y -= 20
-    card_h = 70
-    half = (W - 2 * m - 12) / 2
-    for x, rows in ((W - m - half, (('العميل', job['customer']), ('الشحنة', job['ref'] or '—'))),
-                    (m, (('رقم المطالبة', f"AFT-{int(job['id']):05d}"), ('التاريخ', today)))):
-        p.setFillColor(pale)
-        p.setStrokeColor(line)
-        p.roundRect(x, y - card_h, half, card_h, 6, stroke=1, fill=1)
-        p.setFillColor(gold)
-        p.rect(x + half - 4, y - card_h, 4, card_h, stroke=0, fill=1)
-        for i, (k, v) in enumerate(rows):
-            yy = y - 24 - i * 26
-            p.setFillColor(colors.HexColor('#6b7d86'))
-            p.setFont(font, 8.5)
-            p.drawRightString(x + half - 14, yy + 9, ar(k))
-            p.setFillColor(ink)
-            p.setFont(bold, 11)
-            p.drawRightString(x + half - 14, yy - 5, ar(v))
-    y -= card_h + 26
-    cols = [(26, '#'), (190, 'البيان  Description'), (95, 'النوع  Type'), (80, 'المبلغ  SAR'),
-            (72, 'ضريبة 15%  VAT'), (85, 'الإجمالي  Total')]
+    p.setFont(bold, 9)
+    p.drawRightString(W - m, y - 16, 'P A Y M E N T   R E Q U E S T')
+    meta = (('رقم المطالبة', number), ('التاريخ', today))
+    mx = m
+    for k, v in meta:
+        p.setFillColor(muted)
+        p.setFont(font, 8)
+        p.drawString(mx, y + 6, ar(k))
+        p.setFillColor(ink)
+        p.setFont(bold, 11)
+        p.drawString(mx, y - 10, v)
+        mx += 110
+    # billed to
+    y -= 52
+    p.setFillColor(tint)
+    p.roundRect(m, y - 50, W - 2 * m, 56, 4, stroke=0, fill=1)
+    p.setFillColor(gold)
+    p.rect(W - m - 3, y - 50, 3, 56, stroke=0, fill=1)
+    p.setFillColor(muted)
+    p.setFont(font, 8)
+    p.drawRightString(W - m - 14, y - 10, ar('مقدمة إلى'))
+    p.drawString(m + 14, y - 10, ar('رقم الشحنة / البوليصة'))
+    p.setFillColor(ink)
+    cust = ar(job['customer'])
+    p.setFont(bold, fit(cust, bold, 13, (W - 2 * m) / 2 - 20))
+    p.drawRightString(W - m - 14, y - 32, cust)
+    p.setFont(bold, 12)
+    p.drawString(m + 14, y - 32, str(job['ref'] or '—'))
+    y -= 82
+
+    # items grouped: disbursements, then Afaq services
+    cols = [(24, '#'), (238, 'البيان'), (78, 'المبلغ'), (70, 'الضريبة 15%'), (85, 'الإجمالي')]
     scale = (W - 2 * m) / sum(w for w, _ in cols)
     cols = [(w * scale, h) for w, h in cols]
 
-    def table_head():
+    def head():
         nonlocal y
-        p.setFillColor(petrol)
-        p.rect(m, y - 8, W - 2 * m, 24, stroke=0, fill=1)
         x = W - m
-        p.setFillColor(colors.white)
-        p.setFont(bold, 9)
+        p.setFillColor(petrol)
+        p.setFont(bold, 8.5)
         for w, h in cols:
             x -= w
-            size = 9
-            while size > 6 and pdfmetrics.stringWidth(ar(h), bold, size) > w - 6:
-                size -= 0.5
-            p.setFont(bold, size)
-            p.drawCentredString(x + w / 2, y, ar(h))
-        y -= 24
+            if h == 'البيان':
+                p.drawRightString(x + w - 6, y, ar(h))
+            elif h == '#':
+                p.drawCentredString(x + w / 2, y, h)
+            else:
+                p.drawString(x + 6, y, ar(h))
+        p.setStrokeColor(petrol)
+        p.setLineWidth(1.2)
+        p.line(m, y - 8, W - m, y - 8)
+        y -= 26
 
-    table_head()
     page = 1
-    for i, it in enumerate(items, 1):
-        if y < 190:
+
+    def need(space):
+        nonlocal y, page
+        if y - space < 90:
             footer(page)
             p.showPage()
             page += 1
             header()
-            y = H - 170
-            table_head()
-        if i % 2 == 0:
-            p.setFillColor(pale)
-            p.rect(m, y - 8, W - 2 * m, 22, stroke=0, fill=1)
-        p.setStrokeColor(line)
-        p.line(m, y - 8, W - m, y - 8)
-        amount = Decimal(it['amount'])
-        line_vat = (amount * VAT).quantize(CENT, ROUND_HALF_UP) if it['kind'] == 'service' else Decimal('0')
-        cells = [str(i), it['label'] + (f" ({it['ref']})" if it['ref'] else ''), KINDS.get(it['kind'], ''), f"{amount:,.2f}",
-                 f"{line_vat:,.2f}" if it['kind'] == 'service' else '0.00', f"{amount + line_vat:,.2f}"]
-        x = W - m
-        for (w, _), cell in zip(cols, cells):
-            x -= w
-            face = bold if cell == cells[-1] else font
-            size = 9.5
-            text = ar(cell)
-            while size > 6 and pdfmetrics.stringWidth(text, face, size) > w - 10:
-                size -= 0.5
-            p.setFillColor(ink)
-            p.setFont(face, size)
-            p.drawCentredString(x + w / 2, y, text)
-        y -= 22
-    # totals box (left), bank/notes (right)
-    y -= 14
-    box_w, rows = 250, (('مدفوعات نيابة عنكم (بالتكلفة)', t['disbursements']), ('خدمات آفاق طويق', t['services']),
-                        ('ضريبة القيمة المضافة 15% على الخدمات', t['vat']))
-    box_h = 22 * len(rows) + 34
-    if y - box_h < 70:
-        footer(page)
-        p.showPage()
-        page += 1
-        header()
-        y = H - 170
-    p.setStrokeColor(line)
-    p.setFillColor(colors.white)
-    p.roundRect(m, y - box_h, box_w, box_h, 6, stroke=1, fill=1)
-    yy = y - 18
+            y = H - 150
+            head()
+
+    head()
+    n = 0
+    for kind, title in (('disbursement', 'مدفوعات نيابة عنكم (بالتكلفة)'), ('service', 'خدمات آفاق طويق')):
+        group = [it for it in items if it['kind'] == kind]
+        if not group:
+            continue
+        need(40)
+        p.setFillColor(gold)
+        p.setFont(bold, 8.5)
+        p.drawRightString(W - m - 6, y, ar(title))
+        y -= 16
+        for it in group:
+            need(24)
+            n += 1
+            amount = Decimal(it['amount'])
+            vat = (amount * VAT).quantize(CENT, ROUND_HALF_UP) if kind == 'service' else Decimal('0')
+            label = it['label'] + (f" ({it['ref']})" if it['ref'] else '')
+            x = W - m
+            values = [str(n), label, f'{amount:,.2f}', f'{vat:,.2f}' if vat else '—', f'{amount + vat:,.2f}']
+            for (w, h), v in zip(cols, values):
+                x -= w
+                if h == 'البيان':
+                    txt = ar(v)
+                    p.setFillColor(ink)
+                    p.setFont(font, fit(txt, font, 9.5, w - 12))
+                    p.drawRightString(x + w - 6, y, txt)
+                elif h == '#':
+                    p.setFillColor(muted)
+                    p.setFont(font, 8.5)
+                    p.drawCentredString(x + w / 2, y, v)
+                else:
+                    p.setFillColor(ink if h != 'الضريبة 15%' else muted)
+                    p.setFont(bold if h == 'الإجمالي' else font, 9.5)
+                    p.drawString(x + 6, y, v)
+            p.setStrokeColor(hair)
+            p.setLineWidth(0.6)
+            p.line(m, y - 9, W - m, y - 9)
+            y -= 24
+        y -= 6
+
+    # summary (left) and bank details (right)
+    need(170)
+    y -= 10
+    sw = 236
+    rows = (('مدفوعات نيابة عنكم', t['disbursements']), ('خدمات آفاق طويق', t['services']),
+            ('ضريبة القيمة المضافة 15%', t['vat']))
+    yy = y
     for k, v in rows:
-        p.setFillColor(ink)
+        p.setFillColor(muted)
         p.setFont(font, 9)
-        p.drawRightString(m + box_w - 10, yy, ar(k))
-        p.setFont(bold, 9.5)
-        p.drawString(m + 10, yy, f'{v:,.2f}')
-        yy -= 22
+        p.drawRightString(m + sw, yy, ar(k))
+        p.setFillColor(ink)
+        p.setFont(bold, 10)
+        p.drawString(m, yy, f'{v:,.2f}')
+        yy -= 20
+    p.setStrokeColor(hair)
+    p.line(m, yy + 8, m + sw, yy + 8)
     p.setFillColor(petrol)
-    p.roundRect(m, y - box_h, box_w, 30, 6, stroke=0, fill=1)
+    p.roundRect(m, yy - 34, sw, 36, 4, stroke=0, fill=1)
     p.setFillColor(colors.white)
-    p.setFont(bold, 11)
-    p.drawRightString(m + box_w - 10, y - box_h + 10, ar('الإجمالي المطلوب'))
+    p.setFont(bold, 10)
+    p.drawRightString(m + sw - 12, yy - 21, ar('الإجمالي المستحق'))
     p.setFillColor(gold)
-    p.setFont(bold, 13)
-    p.drawString(m + 10, y - box_h + 10, f"SAR {t['total']:,.2f}")
-    # bank transfer details (owner, 7 Dec 2026), from the company profile — never hard-coded in the public code
-    bank = {}
-    try:
-        from app import transport_platforms
-        bank = transport_platforms.profile() or {}
-    except Exception:
-        bank = {}
-    iban = str(bank.get('bank_iban') or '').strip()
-    bx = m + box_w + 14
-    bw = W - m - bx
+    p.setFont(bold, 14)
+    p.drawString(m + 12, yy - 22, f"SAR {t['total']:,.2f}")
+
+    iban = str(profile.get('bank_iban') or '').strip()
     if iban:
-        lines = [('اسم الحساب', bank.get('bank_account_name') or 'مؤسسة آفاق طويق للتخليص الجمركي'),
-                 ('البنك', ' — '.join(x for x in (bank.get('bank_name'), bank.get('bank_branch')) if x)),
-                 ('رقم الحساب', bank.get('bank_account_no') or ''), ('الآيبان IBAN', iban)]
+        bx = m + sw + 34
+        bw = W - m - bx
+        lines = [('اسم الحساب', profile.get('bank_account_name') or COMPANY['ar']),
+                 ('البنك', ' — '.join(x for x in (profile.get('bank_name'), profile.get('bank_branch')) if x)),
+                 ('رقم الحساب', profile.get('bank_account_no') or ''), ('IBAN', iban)]
         lines = [(k, v) for k, v in lines if v]
-        bh = 30 + 18 * len(lines)
-        p.setStrokeColor(gold)
-        p.setFillColor(pale)
-        p.roundRect(bx, y - bh, bw, bh, 6, stroke=1, fill=1)
         p.setFillColor(petrol)
-        p.setFont(bold, 10.5)
-        p.drawRightString(bx + bw - 10, y - 17, ar('بيانات التحويل البنكي'))
-        yy = y - 36
+        p.setFont(bold, 9.5)
+        p.drawRightString(W - m, y, ar('بيانات التحويل البنكي'))
+        p.setStrokeColor(gold)
+        p.setLineWidth(1)
+        p.line(bx, y - 7, W - m, y - 7)
+        ly = y - 24
         for k, v in lines:
-            p.setFillColor(colors.HexColor('#5b6b73'))
-            p.setFont(font, 8.5)
-            p.drawRightString(bx + bw - 10, yy, ar(k))
-            p.setFillColor(ink)
-            p.setFont(bold, 9.5)
+            p.setFillColor(muted)
+            p.setFont(font, 8)
+            p.drawRightString(W - m, ly, ar(k) if k != 'IBAN' else k)
             text = str(v)
+            p.setFillColor(ink)
             if re.search(r'[\u0600-\u06FF]', text):
-                size = 9.5
-                while size > 6.5 and pdfmetrics.stringWidth(ar(text), bold, size) > bw - 95:
-                    size -= 0.5
-                p.setFont(bold, size)
-                p.drawRightString(bx + bw - 80, yy, ar(text))
+                txt = ar(text)
+                p.setFont(bold, fit(txt, bold, 9.5, bw - 70))
+                p.drawRightString(W - m - 62, ly, txt)
             else:
-                p.drawString(bx + 10, yy, text)
-            yy -= 18
-        note_y = y - bh - 16
-    else:
-        note_y = y - 16
-    p.setFillColor(ink)
-    p.setFont(font, 9)
-    for i, text in enumerate(('يرجى السداد وذكر رقم المطالبة مع الحوالة،', 'وإرسال إشعار السداد في قروب الشحنة على واتساب.',
-                              'شكرًا لثقتكم بآفاق طويق.')):
-        p.drawRightString(W - m, note_y - i * 16, ar(text))
+                p.setFont(bold, 10 if k == 'IBAN' else 9.5)
+                p.drawString(bx, ly, text)
+            ly -= 18
     footer(page)
     p.save()
     return out.getvalue()
