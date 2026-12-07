@@ -305,6 +305,14 @@ def apply_send_email(bundle):
         virtual_office.log('containers', 'email', 'سلطان', f"إلى {e['to']}: {e['subject']}", e['body'])
     except Exception:
         pass
+    if e.get('prospect_id'):
+        # Campaign email to a prospect (owner, 7 Dec 2026: Batha round 2): mark it contacted so autopilot never repeats it
+        # and the 3-day follow-up starts.
+        with db() as c:
+            c.execute('''UPDATE daily_prospects SET status='contacted', outcome_note=%s, decided_at=%s, updated_at=%s
+                WHERE id=%s AND status IN ('pending','contacted')''',
+                      (e.get('prospect_note') or 'campaign: email', utcnow(), utcnow(), int(e['prospect_id'])))
+        return {'sent': True, 'message_id': str(mid)[:80], 'prospect': int(e['prospect_id'])}
     notify(f"📧 سلطان أرسل من {spacemail.ADDRESS} إلى {e['to']}: «{e['subject']}» مع {len(files)} مرفقات.")
     return {'sent': True, 'message_id': str(mid)[:80], 'files': len(files)}
 
