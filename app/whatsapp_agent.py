@@ -256,6 +256,16 @@ HUMAN_FALLBACK_AR = 'شكرًا لك، وصلتنا رسالتك. فريق آف�
 HUMAN_FALLBACK_EN = 'Thank you for your message. Our team at Afaq Tuwaiq is reviewing your request and will reply to you shortly.'
 
 
+CJK = re.compile(r'[\u4e00-\u9fff]')
+ATTACHMENT_ACK_ZH = '谢谢，我们已收到您的附件 👍 Afaq Tuwaiq 团队正在审核，会尽快回复您。如有更多货物信息，请在此补充。'
+HUMAN_FALLBACK_ZH = '谢谢您的留言。Afaq Tuwaiq 团队正在处理您的请求，会尽快回复您。'
+
+
+def _chinese(texts):
+    # Chinese forwarders we contact (owner, 7 Dec 2026) get the fixed replies in Chinese
+    return bool(CJK.search(' '.join(str(t or '') for t in texts)))
+
+
 def _latin(texts):
     joined = ' '.join(str(t or '') for t in texts)
     return len(re.findall(r'[A-Za-z]', joined)) > len(re.findall(r'[\u0600-\u06FF]', joined))
@@ -267,6 +277,8 @@ PHOTO_ACK_EN = 'Thank you, we have received your photos 👍 I am reviewing them
 
 def attachment_ack(data, history=(), photos=False):
     recent = [data.get('conversation_text') or ''] + [h.get('question') for h in list(history or ())[-2:]]
+    if _chinese(recent):
+        return ATTACHMENT_ACK_ZH
     latin = _latin(recent)
     if photos and os.getenv('ANTHROPIC_API_KEY'):
         return PHOTO_ACK_EN if latin else PHOTO_ACK_AR
@@ -275,6 +287,8 @@ def attachment_ack(data, history=(), photos=False):
 
 def human_fallback(question, history=()):
     recent = [question] + [h.get('question') for h in list(history or ())[-2:]]
+    if _chinese(recent):
+        return HUMAN_FALLBACK_ZH
     return HUMAN_FALLBACK_EN if _latin(recent) else HUMAN_FALLBACK_AR
 
 
