@@ -66,7 +66,8 @@ def _which(rows):
 def totals(items):
     disb = sum((Decimal(i['amount']) for i in items if i['kind'] == 'disbursement'), Decimal('0'))
     serv = sum((Decimal(i['amount']) for i in items if i['kind'] == 'service'), Decimal('0'))
-    vat = (serv * VAT).quantize(CENT, ROUND_HALF_UP)
+    # VAT summed line by line so the total matches the VAT column of the PDF to the halala
+    vat = sum(((Decimal(i['amount']) * VAT).quantize(CENT, ROUND_HALF_UP) for i in items if i['kind'] == 'service'), Decimal('0'))
     return {'disbursements': disb, 'services': serv, 'vat': vat, 'total': disb + serv + vat}
 
 
