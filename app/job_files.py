@@ -7,6 +7,7 @@ transport, registry…) — and closes it when the shipment is done: one claim (
 VAT 15% is added on Afaq's services only; amounts paid on the customer's behalf pass through at cost.
 The PDF goes to the customer's WhatsApp group only after «نفذ».
 """
+import re
 import datetime as dt
 import uuid
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -367,11 +368,53 @@ def pdf(job, items):
     p.setFillColor(gold)
     p.setFont(bold, 13)
     p.drawString(m + 10, y - box_h + 10, f"SAR {t['total']:,.2f}")
+    # bank transfer details (owner, 7 Dec 2026), from the company profile — never hard-coded in the public code
+    bank = {}
+    try:
+        from app import transport_platforms
+        bank = transport_platforms.profile() or {}
+    except Exception:
+        bank = {}
+    iban = str(bank.get('bank_iban') or '').strip()
+    bx = m + box_w + 14
+    bw = W - m - bx
+    if iban:
+        lines = [('اسم الحساب', bank.get('bank_account_name') or 'مؤسسة آفاق طويق للتخليص الجمركي'),
+                 ('البنك', ' — '.join(x for x in (bank.get('bank_name'), bank.get('bank_branch')) if x)),
+                 ('رقم الحساب', bank.get('bank_account_no') or ''), ('الآيبان IBAN', iban)]
+        lines = [(k, v) for k, v in lines if v]
+        bh = 30 + 18 * len(lines)
+        p.setStrokeColor(gold)
+        p.setFillColor(pale)
+        p.roundRect(bx, y - bh, bw, bh, 6, stroke=1, fill=1)
+        p.setFillColor(petrol)
+        p.setFont(bold, 10.5)
+        p.drawRightString(bx + bw - 10, y - 17, ar('بيانات التحويل البنكي'))
+        yy = y - 36
+        for k, v in lines:
+            p.setFillColor(colors.HexColor('#5b6b73'))
+            p.setFont(font, 8.5)
+            p.drawRightString(bx + bw - 10, yy, ar(k))
+            p.setFillColor(ink)
+            p.setFont(bold, 9.5)
+            text = str(v)
+            if re.search(r'[\u0600-\u06FF]', text):
+                size = 9.5
+                while size > 6.5 and pdfmetrics.stringWidth(ar(text), bold, size) > bw - 95:
+                    size -= 0.5
+                p.setFont(bold, size)
+                p.drawRightString(bx + bw - 80, yy, ar(text))
+            else:
+                p.drawString(bx + 10, yy, text)
+            yy -= 18
+        note_y = y - bh - 16
+    else:
+        note_y = y - 16
     p.setFillColor(ink)
     p.setFont(font, 9)
     for i, text in enumerate(('يرجى السداد وذكر رقم المطالبة مع الحوالة،', 'وإرسال إشعار السداد في قروب الشحنة على واتساب.',
                               'شكرًا لثقتكم بآفاق طويق.')):
-        p.drawRightString(W - m, y - 16 - i * 16, ar(text))
+        p.drawRightString(W - m, note_y - i * 16, ar(text))
     footer(page)
     p.save()
     return out.getvalue()
