@@ -44,7 +44,7 @@ def test_knowledge_has_exact_unit_scope_exclusions_and_no_inferred_tax():
 
 def test_existing_prices_and_transport_routes_are_unchanged():
     tiers, routes = prospects.price_table()
-    assert tiers == {1: 400, 2: 250, 6: 200}
+    assert tiers == {1: 350, 2: 250, 6: 200}
     assert routes == {
         'من ميناء جدة الإسلامي إلى جدة (الخمرة)': 900,
         'من ميناء جدة الإسلامي إلى الرياض': 4800,
@@ -130,7 +130,7 @@ def test_classifier_cannot_lose_explicit_export_scope(monkeypatch):
     assert prospects.build_quote('شركة اختبار', data, 'LOCAL-TEST')[0] is None
 
 
-@pytest.mark.parametrize('n,expected', [(1,400),(2,500),(5,1250),(6,1200),(200,40000)])
+@pytest.mark.parametrize('n,expected', [(1,350),(2,500),(5,1250),(6,1200),(200,40000)])
 def test_legacy_container_calculation_unchanged(monkeypatch, n, expected):
     tiers, routes = prospects.price_table()
     monkeypatch.setattr(calculator, 'prices', lambda: {'tiers': tiers, 'routes': routes})
@@ -181,7 +181,7 @@ elems.scope.value='containers';elems.n.value='1';elems.route.value='من مين�
 const document={getElementById:id=>elems[id],querySelectorAll:()=>[]};
 """
     checks = r"""
-assert.equal(elems.tot.textContent,'5,200 ريال');
+assert.equal(elems.tot.textContent,'5,150 ريال');
 assert.equal(elems.exportResult.hidden,true);
 for (let i=0;i<3;i++) {
  elems.scope.value='land_export';elems.scope.oninput();

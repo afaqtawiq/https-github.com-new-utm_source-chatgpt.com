@@ -8,7 +8,7 @@ with patch.dict(sys.modules, {'app.storage': _storage}):
 
 def test_prices_come_from_approved_knowledge():
     tiers, routes = pr.price_table()
-    assert tiers == {1: 400, 2: 250, 6: 200}
+    assert tiers == {1: 350, 2: 250, 6: 200}
     assert routes['من ميناء جدة الإسلامي إلى الرياض'] == 4800
 
 
@@ -16,7 +16,7 @@ def test_quote_tiers_and_unknown_route():
     text, total, missing = pr.build_quote('س', {'containers': 7, 'route_key': 'من ميناء جدة الإسلامي إلى الخرج'}, 'ATQ-1')
     assert total == 7 * 200 + 7 * 4600 and 'ATQ-1' in text and 'لا تشمل' in text and not missing
     text, total, missing = pr.build_quote('س', {'containers': 1, 'port': 'الدمام', 'destination': 'الرياض'}, 'ATQ-2')
-    assert total == 400 and missing == ['سعر النقل لمسار الدمام → الرياض']
+    assert total == 350 and missing == ['سعر النقل لمسار الدمام → الرياض']
     assert pr.build_quote('س', {'service': 'نقل فقط', 'destination': 'تبوك'}, 'ATQ-3')[0] is None
 
 
