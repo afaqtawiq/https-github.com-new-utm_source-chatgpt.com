@@ -392,6 +392,16 @@ async def process(p, takeover, legacy_local_only):
         state = "uncertain"
     with db() as c:
         c.execute("UPDATE zernio_reply_events SET state=%s,updated_at=NOW() WHERE event_id=%s",(state,event_id))
+    if state == "sent" and agent == "owner" and isinstance(reply, dict) and reply.get("message"):
+        try:  # voice in, voice out (owner, 8 Dec 2026)
+            from app.whatsapp_admin import audio_index
+            if audio_index(message) is not None:
+                from app import driver_voice
+                who = (message.get("sender") or {}).get("phoneNumber") or ""
+                asyncio.get_running_loop().create_task(
+                    driver_voice.manager_voice(reply["message"], who, account_id, conversation_id, event_id))
+        except Exception as exc:
+            print('MANAGER_VOICE_SCHEDULE', type(exc).__name__, str(exc)[:120], flush=True)
     # An uncertain send is never retried automatically; reconcile with provider first.
     return {"ok":state=="sent","state":state,"agent":agent,"retry_automatically":False}
 

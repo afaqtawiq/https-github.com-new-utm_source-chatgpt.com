@@ -19,6 +19,7 @@ VOICE_STYLE = {
     'ur': 'Speak Urdu clearly and slowly, in a friendly tone, like a dispatcher talking to a truck driver.',
     'en': 'Speak simple English clearly and slowly, in a friendly tone, like a dispatcher talking to a truck driver.',
 }
+MANAGER_STYLE = 'Speak Arabic with a clear Saudi accent, calm and professional, like an office employee reporting to the general manager.'
 
 
 def enabled():
@@ -61,13 +62,13 @@ def spoken_part(text):
     return lang, words.strip()[:1500]
 
 
-async def speak(text, lang):
+async def speak(text, lang, style=None):
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post('https://api.openai.com/v1/audio/speech',
                               headers={'Authorization': 'Bearer ' + os.environ['OPENAI_API_KEY']},
                               json={'model': os.getenv('DRIVER_VOICE_MODEL', 'gpt-4o-mini-tts'),
                                     'voice': os.getenv('DRIVER_VOICE_NAME', 'onyx'), 'input': text,
-                                    'instructions': VOICE_STYLE.get(lang, VOICE_STYLE['en']), 'response_format': 'opus'})
+                                    'instructions': style or VOICE_STYLE.get(lang, VOICE_STYLE['en']), 'response_format': 'opus'})
         r.raise_for_status()
     if not r.content.startswith(b'OggS'):
         raise ValueError('speech output is not OGG/Opus')
@@ -95,4 +96,34 @@ async def after_text(job):
         return True
     except Exception as exc:
         print('DRIVER_VOICE', type(exc).__name__, str(exc)[:160], flush=True)
+        return False
+
+
+def manager_words(text):
+    """The manager's voice reply: the text reply without the «🎙 سمعت: …» echo of his own words."""
+    text = str(text or '')
+    if text.startswith('🎙'):
+        parts = text.split('\n\n', 1)
+        text = parts[1] if len(parts) > 1 else ''
+    return spoken_part(text)
+
+
+async def manager_voice(text, recipient, account_id, conversation_id, seed):
+    """Owner, 8 Dec 2026: «ارسل للموظفين مقطع صوتي وهم يردون بمقطع صوتي». When the manager (or a staff number)
+    sends a voice note, the office's text reply is followed by the same reply spoken. Never raises."""
+    from app import zernio_whatsapp as z
+    try:
+        if os.getenv('MANAGER_VOICE_REPLIES', '1') != '1' or not os.getenv('OPENAI_API_KEY'):
+            return False
+        lang, words = manager_words(text)
+        if len(words) < 2:
+            return False
+        audio = await speak(words, lang, MANAGER_STYLE if lang == 'ar' else None)
+        key = 'wa-document-' + hashlib.sha256(('manager-voice:' + str(seed)).encode()).hexdigest()
+        with z.automation_origin(account_id, recipient, 0), z.dispatch_guard(lambda: None):
+            await z.send_voice(recipient, audio, 'afaq-reply.ogg', expected_account=account_id,
+                               expected_conversation=conversation_id, idempotency_key=key)
+        return True
+    except Exception as exc:
+        print('MANAGER_VOICE', type(exc).__name__, str(exc)[:160], flush=True)
         return False
