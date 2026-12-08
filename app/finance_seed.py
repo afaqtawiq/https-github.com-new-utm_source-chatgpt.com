@@ -550,6 +550,20 @@ def apply_zernio_diag(bundle):
     return out
 
 
+def apply_staff_consult(bundle):
+    """Owner, 8 Dec 2026: ask the land-ports specialist about one customer's question now."""
+    import asyncio
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
+    from app import staff_consult
+    q = bundle['staff_consult']
+    cid = asyncio.run(staff_consult.open_consult(q['customer'], q['question'], q.get('context', '')))
+    return {'consult': cid}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -574,6 +588,7 @@ def run_all():
                       else apply_job_items(bundle) if 'job_items' in bundle
                       else apply_segment_diag(bundle) if 'segment_diag' in bundle
                       else apply_zernio_diag(bundle) if 'zernio_diag' in bundle
+                      else apply_staff_consult(bundle) if 'staff_consult' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:

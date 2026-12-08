@@ -61,6 +61,10 @@ async def internal_reply(c, payload, sender, context):
             or video_index(message) is not None):
         return None
     text = str(message.get('text') or '').strip()
+    from app import staff_consult  # «جواب <رقم>: …» answers a customer question the agent asked about (8 Dec 2026)
+    consult_reply = await staff_consult.take_answer(text, sender)
+    if consult_reply:
+        return {'message': consult_reply}
     value = admin.normalize(text).casefold()
     history = context['history']
     recent_price = bool(history and any(price_message(x['command']) for x in history[-2:]))
