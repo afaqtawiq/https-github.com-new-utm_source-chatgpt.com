@@ -419,6 +419,26 @@ def template_parameters(template, message):
     return [match.group('p' + i) for i in seen] if match else None
 
 
+def _human_outgoing(messages, now, hours=12):
+    """The newest outgoing message a person sent (sentVia other than api) within `hours`, or None."""
+    import os as _os
+    if _os.getenv('OWNER_TOUCH_PAUSE', '1') != '1':
+        return None
+    for msg in messages or []:
+        if not isinstance(msg, dict) or msg.get('direction') != 'outgoing':
+            continue
+        via = str(msg.get('sentVia') or (msg.get('metadata') or {}).get('sentVia') or '').strip().lower()
+        if not via or via == 'api':
+            continue
+        try:
+            at = datetime.fromisoformat(str(msg.get('sentAt') or msg.get('createdAt')).replace('Z', '+00:00'))
+        except ValueError:
+            continue
+        if timedelta(0) <= now - at < timedelta(hours=hours):
+            return {'id': str(msg.get('id')), 'via': via}
+    return None
+
+
 async def open_conversation(c, target):
     cursor, visited = None, set()
     for _ in range(50):
@@ -434,6 +454,16 @@ async def open_conversation(c, target):
                 messages = await read(c, '/inbox/conversations/' + quote(str(cid), safe='') + '/messages',
                                       {'accountId': account_id(), 'sortOrder': 'desc', 'limit': 100})
                 now = datetime.now(timezone.utc)
+                human = None if _manual_dispatch.get() else _human_outgoing(messages.get('messages', []), now)
+                if human is not None:
+                    # Owner, 8 Dec 2026: «قلنا لك في حالة تدخلنا أوقف الوكيل». A person wrote to this contact from the
+                    # WhatsApp Business app or the inbox in the last 12 hours: no automated message goes out.
+                    try:
+                        from app import owner_touch
+                        asyncio.get_running_loop().create_task(owner_touch.step_back(str(cid), target, human))
+                    except Exception as exc:
+                        print('OWNER_TOUCH_SCHEDULE', type(exc).__name__, flush=True)
+                    raise WhatsAppBlocked('المدير يتواصل مع هذا العميل بنفسه؛ أوقفت الرد الآلي معه ولم تُرسل الرسالة')
                 for msg in messages.get('messages', []):
                     if (not isinstance(msg, dict)
                             or msg.get('accountId', account_id()) != account_id()

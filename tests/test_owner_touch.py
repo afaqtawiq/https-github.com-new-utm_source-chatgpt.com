@@ -14,3 +14,15 @@ def test_app_message_is_the_owner():
 def test_incoming_or_unknown_is_ignored():
     assert not is_human({'direction': 'incoming', 'sentVia': 'app'})
     assert not is_human({'direction': 'outgoing'})
+
+
+def test_send_path_detects_recent_human_message():
+    from datetime import datetime, timedelta, timezone
+    from app.zernio_whatsapp import _human_outgoing
+    now = datetime(2026, 12, 8, 14, 40, tzinfo=timezone.utc)
+    msgs = [{'direction': 'outgoing', 'sentVia': 'api', 'createdAt': '2026-12-08T14:35:00Z', 'id': 'a'},
+            {'direction': 'outgoing', 'sentVia': 'whatsapp_app', 'createdAt': '2026-12-08T14:34:00Z', 'id': 'b'}]
+    assert _human_outgoing(msgs, now) == {'id': 'b', 'via': 'whatsapp_app'}
+    old = [{'direction': 'outgoing', 'sentVia': 'app', 'createdAt': (now - timedelta(hours=13)).isoformat(), 'id': 'c'}]
+    assert _human_outgoing(old, now) is None
+    assert _human_outgoing([{'direction': 'incoming', 'sentVia': 'app', 'createdAt': '2026-12-08T14:34:00Z'}], now) is None
