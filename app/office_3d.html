@@ -25,7 +25,7 @@ button.primary{background:var(--accent);color:#04130a;border:0;font-weight:bold}
 #actions .to.on{background:#16a34a;outline:2px solid #86efac}#actions .lbl{color:var(--muted);font-size:12px;align-self:center}
 #actions{display:flex;flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:6px 10px 6px}#actions>*{flex:0 0 auto}#actions:empty{display:none}#actions button{font-size:12.5px;padding:6px 9px;background:#17344a}#msgs{flex:1;overflow:auto;padding:10px 14px}.m{border-radius:12px;padding:8px 10px;margin:6px 0;white-space:pre-wrap;font-size:14px;line-height:1.55}
 .m.me{background:#17344a;margin-right:30px}.m.him{background:#0b1c29;border-right:3px solid var(--c,#22c55e);margin-left:20px}.m small{display:block;color:var(--muted);font-size:11px}
-#form{display:flex;gap:6px;padding:10px;border-top:1px solid var(--line);align-items:flex-end}#form>button,#attach{height:52px}#attach{display:flex;align-items:center;justify-content:center;width:44px;border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:20px;background:#102536}#chip{margin:0 10px;padding:6px 10px;background:#17344a;border-radius:10px;font-size:13px;display:flex;justify-content:space-between;align-items:center}#chip[hidden]{display:none}#chip button{padding:2px 8px}#form textarea{flex:1;min-height:52px;max-height:40vh;resize:none;overflow-y:auto;line-height:1.5;background:#0b1c29;color:var(--text);
+#form{display:flex;gap:6px;padding:10px;border-top:1px solid var(--line);align-items:flex-end}#form>button,#attach{height:52px}#mic{width:52px;font-size:22px;border:1px solid var(--line);border-radius:10px;background:#102536;color:var(--text)}#mic.on{background:#b3261e;animation:pulse 1s infinite}@keyframes pulse{50%{opacity:.6}}#attach{display:flex;align-items:center;justify-content:center;width:44px;border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:20px;background:#102536}#chip{margin:0 10px;padding:6px 10px;background:#17344a;border-radius:10px;font-size:13px;display:flex;justify-content:space-between;align-items:center}#chip[hidden]{display:none}#chip button{padding:2px 8px}#form textarea{flex:1;min-height:52px;max-height:40vh;resize:none;overflow-y:auto;line-height:1.5;background:#0b1c29;color:var(--text);
  border:1px solid var(--line);border-radius:10px;padding:8px;font-size:16px;font-family:inherit}
 #panel.full{top:0;left:0;right:0;bottom:0;width:100%;max-width:100%;min-width:0;height:100%;border-radius:0;z-index:20}
 #panel.full #kpis{display:none}
@@ -57,7 +57,7 @@ button.primary{background:var(--accent);color:#04130a;border:0;font-weight:bold}
   <div id="chip" hidden><span id="chipname"></span><button type="button" id="chipx" title="إزالة">✕</button></div>
   <form id="form"><label id="attach" title="إرفاق ملف: PDF، إكسل، وورد، صور">📎<input id="file" type="file" hidden
     accept=".pdf,.xlsx,.csv,.docx,.jpg,.jpeg,.png,.webp,.gif,application/pdf,image/*"></label>
-    <textarea id="text" placeholder="اكتب لمدير القسم… أو أرفق ملفًا 📎"></textarea><button class="primary">إرسال</button></form>
+    <textarea id="text" placeholder="اكتب لمدير القسم… أو اضغط 🎙 وتكلّم"></textarea><button type="button" id="mic" title="تكلّم مع الموظف">🎙</button><button class="primary">إرسال</button></form>
 </div>
 <script id="config" type="application/json">__CONFIG__</script>
 <script type="module">
@@ -479,6 +479,7 @@ document.getElementById('form').onsubmit = async e => {
   if (!text && !file) return;
   if (!key) { input.value = ''; fileInput.value = ''; chip.hidden = true; return meetingSend(text, file); }
   input.value = ''; fileInput.value = ''; chip.hidden = true;
+  window.__voiceTurn = !!window.__voiceNext; window.__voiceNext = false;
   addMsg('me', (file ? '📎 ' + file.name + (text ? '\n' : '') : '') + text, 'أنت'); const d = CFG.departments.find(x => x.key === key), p = people[key];
   const color = '#' + COLORS[key].toString(16).padStart(6, '0'), wait = addMsg('him', file ? '… يقرأ الملف' : '… يكتب', d.person || d.manager, color);
   if (p) { p.busy = true; p.el.classList.add('busy'); renderTag(p, file ? 'أقرأ الملف…' : 'أشتغل على طلبك…'); p.el.classList.add('busy'); }
@@ -489,6 +490,7 @@ document.getElementById('form').onsubmit = async e => {
     else r = await fetch('/office/api/' + key + '/ask', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CFG.csrf}, body: JSON.stringify({text})});
     let data = {}; try { data = await r.json(); } catch (x) {}
     wait.innerHTML = `<small>${esc(d.person || d.manager)}</small>` + esc(data.reply || data.detail || 'تعذر الرد الآن.');
+    if (window.__voiceTurn && data.reply) window.speakReply && window.speakReply(data.reply);
     if (p && r.ok && !p.seated && !p.path.length) play(p, 'Victory', {once: true, then: () => !p.path.length && !p.seated && play(p, 'Idle')});
   } catch (err) { wait.textContent = 'تعذر الاتصال؛ أعد المحاولة.'; }
   if (p) { p.busy = false; p.el.classList.remove('busy'); renderTag(p); }
@@ -534,6 +536,40 @@ const load = url => new Promise(res => loader.load(url, res, undefined, () => re
   const fit = () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, window.innerHeight * 0.4) + 'px'; };
   box.addEventListener('input', fit);
   document.getElementById('form').addEventListener('submit', () => setTimeout(fit, 0));
+})();
+</script>
+<script>
+(() => {  // voice: tap 🎙, speak Arabic, the manager answers by voice (owner, 8 Dec 2026)
+  const mic = document.getElementById('mic'), box = document.getElementById('text'), form = document.getElementById('form');
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null, said = '';
+  const clean = t => String(t || '').replace(/https?:\/\/\S+/g, '').replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu, '').slice(0, 1500);
+  function browserSay(text) {
+    if (!('speechSynthesis' in window)) return;
+    const u = new SpeechSynthesisUtterance(clean(text)); u.lang = 'ar-SA'; u.rate = 1;
+    const v = speechSynthesis.getVoices().find(v => /^ar/i.test(v.lang)); if (v) u.voice = v;
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  }
+  window.speakReply = async text => {
+    try {
+      const r = await fetch('/office/api/tts', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CFG.csrf},
+                                               body: JSON.stringify({text: clean(text)})});
+      if (!r.ok) throw new Error('tts');
+      const url = URL.createObjectURL(await r.blob()); const a = new Audio(url); a.onended = () => URL.revokeObjectURL(url);
+      await a.play();
+    } catch (e) { browserSay(text); }
+  };
+  mic.onclick = () => {
+    if (rec) { rec.stop(); return; }
+    if (!SR) { alert('الكلام الصوتي يحتاج متصفح Chrome أو Edge (أو Safari الحديث).'); return; }
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    rec = new SR(); rec.lang = 'ar-SA'; rec.interimResults = true; rec.continuous = false; said = '';
+    rec.onresult = e => { said = Array.from(e.results).map(r => r[0].transcript).join(' '); box.value = said; };
+    rec.onerror = e => { if (e.error === 'not-allowed') alert('اسمح للصفحة باستخدام الميكروفون ثم أعد المحاولة.'); };
+    rec.onend = () => { mic.classList.remove('on'); rec = null;
+      if (said.trim()) { window.__voiceNext = true; form.requestSubmit(); } };
+    mic.classList.add('on'); rec.start();
+  };
 })();
 </script>
 </body>

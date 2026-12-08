@@ -480,6 +480,32 @@ async def office_ask(key: str, request: Request):
     return {'reply': reply}
 
 
+@router.post('/office/api/tts')
+async def office_tts(request: Request):
+    """The office manager's reply, spoken (owner, 8 Dec 2026: «اضغط على الموظف واتكلم معاه»). The browser falls back to
+    its own Arabic voice when this fails."""
+    import secrets as _secrets
+    from fastapi.responses import Response
+    session = _admin(request)
+    expected = session.get('csrf') or ''
+    if not expected or not _secrets.compare_digest(request.headers.get('x-csrf-token', ''), expected):
+        raise HTTPException(403, 'أعد فتح الصفحة ثم حاول مجددًا.')
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    from app import driver_voice
+    lang, words = driver_voice.spoken_part(str((body or {}).get('text') or '')[:2000])
+    if len(words) < 2 or not __import__('os').getenv('OPENAI_API_KEY'):
+        raise HTTPException(503, 'الصوت غير متاح')
+    try:
+        audio = await driver_voice.speak(words, lang, driver_voice.MANAGER_STYLE if lang == 'ar' else None)
+    except Exception as exc:
+        print('OFFICE_TTS', type(exc).__name__, str(exc)[:120], flush=True)
+        raise HTTPException(503, 'الصوت غير متاح')
+    return Response(audio, media_type='audio/ogg', headers={'Cache-Control': 'no-store'})
+
+
 MAX_UPLOAD = 15 * 1024 * 1024
 
 
