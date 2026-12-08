@@ -179,6 +179,9 @@ SYSTEM = """أنت موظف خدمة العملاء على واتساب لمؤس
   إجابات المختص المعتمدة، فلا تخمّن ولا تقل «لم أتمكن من التحقق»: قل إنك تتأكد الآن من زميلنا المختص وترد عليه اليوم، واطلب ما
   يفيد (الكمية، المنفذ، بلد المنشأ)، واكتب في آخر ردك سطرًا منفصلًا: [[للمختص: سؤال واضح عن الإجراء مع البضاعة والمنفذ والكمية]]
   — هذا السطر يُحذف قبل الإرسال ويصل لمختص المنافذ (المالك 8 ديسمبر 2026).
+- إذا طلب العرض على الإيميل: لا تقل إن الإيميل غير متاح. اطلب إيميله (إن لم يذكره)، ولخّص العرض هنا، وقل إن العرض الرسمي يصله من
+  info@afaqtawiqs.net اليوم، واكتب في آخر ردك سطرًا منفصلًا: [[للإدارة: إرسال عرض بالإيميل إلى … — ملخص العرض]].
+- تكلّم عن نفسك بصيغة المذكر («محتاج»، «أتأكد لك»)، وخاطب العميل بصيغة المذكر ما لم يتضح أنها امرأة.
 - الردود الآلية من شركات أخرى (بوتات، رسائل ترحيب بأزرار) لا ترد عليها.
 اكتب نصًا عاديًا مناسبًا لواتساب (بدون عناوين Markdown)، ويمكن استخدام نقاط قصيرة عند الحاجة، والرد القصير للأسئلة القصيرة؛ أما الاستفسار التفصيلي (شحنة كاملة بمسار وبضاعة وبنود) فرد عليه ردًا مرتبًا كاملًا يلخص ما فهمته من الشحنة، ويوضح المتطلبات النظامية (مثل سابر للبضاعة)، ويطلب المعلومات الناقصة في قائمة مرقمة، ويختم بأن الفريق يجهز العرض؛ وبحد أقصى نحو 18 سطرًا.
 
@@ -443,7 +446,8 @@ UNDERSTAND_PROMPT = """أنت محلل رسائل عملاء لشركة تخلي
  "given": "ما أعطاه العميل من معلومات في المحادثة (المسار، البضاعة، الأبعاد، الوزن، النوع، الموعد…) باختصار",
  "missing": "المعلومات الناقصة فعلًا لخدمة طلبه، أو فارغ",
  "language": "ar أو en أو ur أو zh — لغة رسالة العميل الأخيرة",
- "avoid": "ما لا يجب ذكره لأنه خارج طلبه (مثلًا: أسعار السجل وسابر والتخليص لطالب نقل فقط)"}"""
+ "avoid": "ما لا يجب ذكره لأنه خارج طلبه (مثلًا: أسعار السجل وسابر والتخليص لطالب نقل فقط)"}
+اجعل كل قيمة مختصرة (25 كلمة كحد أقصى)، ولا تكتب أي شيء خارج JSON."""
 
 
 LAST_READING = contextvars.ContextVar('whatsapp_last_reading', default=None)
@@ -490,7 +494,7 @@ async def understand(question, history, key):
         async with httpx.AsyncClient(timeout=30) as client:
             r = await client.post('https://api.anthropic.com/v1/messages',
                                   headers={'x-api-key': key, 'anthropic-version': '2023-06-01'},
-                                  json={'model': name, 'max_tokens': 500, 'system': UNDERSTAND_PROMPT,
+                                  json={'model': name, 'max_tokens': 1200, 'system': UNDERSTAND_PROMPT,
                                         'messages': [{'role': 'user', 'content': '\n\n'.join(convo)[-8000:]}]})
         if r.status_code != 200:
             print('WHATSAPP_UNDERSTAND', r.status_code, r.text[:160], flush=True)
@@ -498,7 +502,10 @@ async def understand(question, history, key):
         raw = ''.join(p.get('text', '') for p in r.json().get('content', []) if isinstance(p, dict))
         found = re.search(r'\{.*\}', raw, re.S)
         data = json.loads(found.group(0)) if found else None
-        return data if isinstance(data, dict) and data.get('wants') else None
+        if not (isinstance(data, dict) and data.get('wants')):
+            print('WHATSAPP_UNDERSTAND unparsed', r.json().get('stop_reason'), raw[:120].replace('\n', ' '), flush=True)
+            return None
+        return data
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         print('WHATSAPP_UNDERSTAND', type(exc).__name__, str(exc)[:120], flush=True)
         return None

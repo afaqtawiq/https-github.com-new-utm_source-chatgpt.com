@@ -28,8 +28,8 @@ def _claim(sender, hours=6):
 def notice(sender, reading, escalation, answer):
     phone = '+' + str(sender).lstrip('+')
     if escalation:
-        return (f'💬 العميل {phone} يطلب سعرًا أقل من الحد الأدنى — يحتاج قرارك:\n{escalation}\n'
-                f'الوكيل قال له إن الإدارة ترد خلال ساعة. ردّ عليه بنفسك من الجوال (يتوقف الوكيل تلقائيًا).')
+        return (f'💬 العميل {phone} يحتاج قرارك أو إجراء منك:\n{escalation}\n'
+                f'الوكيل وعده برد اليوم. ردّ عليه بنفسك من الجوال (يتوقف الوكيل تلقائيًا).')
     if not reading or str(reading.get('intent')) not in HOT:
         return None
     return (f"🔥 فرصة الآن: {phone}\n• المطلوب: {str(reading.get('wants'))[:200]}\n"
