@@ -451,7 +451,10 @@ UNDERSTAND_PROMPT = """أنت محلل رسائل عملاء لشركة تخلي
  "missing": "المعلومات الناقصة فعلًا لخدمة طلبه، أو فارغ",
  "language": "ar أو en أو ur أو zh — لغة رسالة العميل الأخيرة",
  "avoid": "ما لا يجب ذكره لأنه خارج طلبه (مثلًا: أسعار السجل وسابر والتخليص لطالب نقل فقط)"}
-اجعل كل قيمة مختصرة (25 كلمة كحد أقصى)، ولا تكتب أي شيء خارج JSON."""
+اجعل كل قيمة مختصرة (25 كلمة كحد أقصى)، ولا تكتب أي شيء خارج JSON.
+في «missing» اذكر فقط ما يلزم فعلًا لإعطاء السعر أو تنفيذ الطلب: نقل الحاوية سعره واحد للـ20 والـ40 حتى 27 طن، فلا تعدّ حجم الحاوية
+ولا وزنها ولا نوعها ولا الموعد ناقصًا لتسعير نقل حاوية؛ الناقص لنقل الحاوية هو مدينة التحميل والتسليم فقط إن لم تُذكر.
+وتخليص الحاوية يُسعّر بعدد الحاويات في البوليصة فقط."""
 
 
 LAST_READING = contextvars.ContextVar('whatsapp_last_reading', default=None)
@@ -628,7 +631,7 @@ async def _reply(question, history=(), no_saber=False):
         async with httpx.AsyncClient(timeout=40) as client:
             for _ in range(3):
                 body = {'model': name, 'max_tokens': 900, 'system': SYSTEM + IMPORT_ON_BEHALF + '\n' + TARIFF_RULES + KNOWLEDGE + SABER_RULES + CUSTOMS_FIRST_POLICY + case_guidance + learned + focus,
-                        'messages': msgs, 'tools': [TARIFF_TOOL, SABER_TOOL]}
+                        'messages': msgs, 'tools': [TARIFF_TOOL] if no_saber else [TARIFF_TOOL, SABER_TOOL]}
                 if saber_needed and not saber_checked:
                     body['tool_choice'] = {'type': 'tool', 'name': 'saber_search'}
                 elif tariff_needed and not tariff_checked:
