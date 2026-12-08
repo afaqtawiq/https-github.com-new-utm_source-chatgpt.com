@@ -427,7 +427,10 @@ def _human_outgoing(messages, now, hours=12):
     for msg in messages or []:
         if not isinstance(msg, dict) or msg.get('direction') != 'outgoing':
             continue
-        via = str(msg.get('sentVia') or (msg.get('metadata') or {}).get('sentVia') or '').strip().lower()
+        meta = msg.get('metadata') if isinstance(msg.get('metadata'), dict) else {}
+        via = str(msg.get('sentVia') or meta.get('sentVia') or '').strip().lower()
+        if str(meta.get('source') or '').lower() == 'whatsapp_business_app':
+            via = 'whatsapp_business_app'  # typed on the phone (seen 8 Dec 2026: sentVia null, metadata.source set)
         if not via or via == 'api':
             continue
         try:

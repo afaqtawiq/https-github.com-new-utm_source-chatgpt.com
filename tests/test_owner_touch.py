@@ -26,3 +26,12 @@ def test_send_path_detects_recent_human_message():
     old = [{'direction': 'outgoing', 'sentVia': 'app', 'createdAt': (now - timedelta(hours=13)).isoformat(), 'id': 'c'}]
     assert _human_outgoing(old, now) is None
     assert _human_outgoing([{'direction': 'incoming', 'sentVia': 'app', 'createdAt': '2026-12-08T14:34:00Z'}], now) is None
+
+
+def test_business_app_message_shape_seen_live():
+    from datetime import datetime, timezone
+    from app.zernio_whatsapp import _human_outgoing
+    live = {'direction': 'outgoing', 'sentVia': None, 'metadata': {'source': 'whatsapp_business_app'},
+            'sentAt': '2026-12-08T14:34:46.000Z', 'id': 'x'}
+    assert is_human(live)
+    assert _human_outgoing([live], datetime(2026, 12, 8, 14, 40, tzinfo=timezone.utc))['via'] == 'whatsapp_business_app'

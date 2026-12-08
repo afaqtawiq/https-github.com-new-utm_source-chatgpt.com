@@ -27,7 +27,10 @@ def is_human(msg):
     """An outgoing message not sent by the platform (typed in the WhatsApp Business app or the Zernio inbox)."""
     if not isinstance(msg, dict) or msg.get('direction') != 'outgoing':
         return False
-    via = str(msg.get('sentVia') or (msg.get('metadata') or {}).get('sentVia') or '').strip().lower()
+    meta = msg.get('metadata') if isinstance(msg.get('metadata'), dict) else {}
+    if str(meta.get('source') or '').lower() == 'whatsapp_business_app':
+        return True  # typed in the WhatsApp Business app: sentVia is null, metadata.source names the app (8 Dec 2026)
+    via = str(msg.get('sentVia') or meta.get('sentVia') or '').strip().lower()
     return bool(via) and via != 'api'
 
 
@@ -111,7 +114,8 @@ async def poll(now=None, deliver=None):
                         continue
                     if now - at > LOOKBACK:
                         continue
-                    via = str(msg.get('sentVia') or (msg.get('metadata') or {}).get('sentVia'))
+                    via = str(msg.get('sentVia') or (msg.get('metadata') or {}).get('sentVia')
+                              or (msg.get('metadata') or {}).get('source'))
                     note = await run_in_threadpool(apply, str(conv.get('id')), phone, str(msg.get('id')), via, z.account_id())
                     if note:
                         notices.append(note)
