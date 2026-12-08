@@ -507,6 +507,49 @@ def apply_segment_diag(bundle):
     return {'segment': seg, 'total': len(rows), 'by_status': by}
 
 
+def apply_zernio_diag(bundle):
+    """Read-only (owner, 8 Dec 2026: stop the agent once he writes to a prospect himself): webhook subscriptions and the
+    shape of recent OUTGOING messages (keys, direction, sentVia/attribution values; never the text)."""
+    import httpx
+    from app import zernio_whatsapp as z
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
+    h = {'Authorization': 'Bearer ' + os.getenv('ZERNIO_API_KEY', '')}
+    out = {}
+    with httpx.Client(timeout=30, headers=h) as cl:
+        r = cl.get(z.BASE + '/webhooks/settings')
+        for w in (r.json().get('webhooks') or []) if r.is_success else []:
+            print('ZDIAG_WEBHOOK', json.dumps({'id': w.get('_id'), 'name': w.get('name'), 'host': str(w.get('url', '')).split('/')[2:3],
+                                               'enabled': w.get('isActive', w.get('enabled')), 'events': w.get('events')}, ensure_ascii=False), flush=True)
+        out['webhooks_status'] = r.status_code
+        r = cl.get(z.BASE + '/inbox/conversations', params={'accountId': z.account_id(), 'platform': 'whatsapp', 'limit': 25})
+        convs = (r.json().get('data') or []) if r.is_success else []
+        seen = {}
+        for conv in convs[:25]:
+            m = cl.get(z.BASE + '/inbox/conversations/' + str(conv.get('id')) + '/messages',
+                       params={'accountId': z.account_id(), 'sortOrder': 'desc', 'limit': 20})
+            for msg in (m.json().get('messages') or []) if m.is_success else []:
+                if msg.get('direction') == 'incoming':
+                    continue
+                attrib = {k: v for k, v in msg.items() if k not in ('text', 'attachments', 'id', 'conversationId', 'accountId',
+                          'platformMessageId', 'createdAt', 'updatedAt', 'senderId', 'participantId', 'sender', 'metadata', 'editHistory')
+                          and (v is None or isinstance(v, (bool, int)) or (isinstance(v, str) and len(v) < 40))}
+                meta = msg.get('metadata') if isinstance(msg.get('metadata'), dict) else {}
+                sig = json.dumps({'keys': sorted(msg.keys()), 'attrib': attrib, 'meta_keys': sorted(meta.keys()),
+                                  'meta_small': {k: v for k, v in meta.items() if isinstance(v, (bool, int)) or (isinstance(v, str) and len(v) < 30)},
+                                  'sender_keys': sorted((msg.get('sender') or {}).keys()) if isinstance(msg.get('sender'), dict) else None},
+                                 ensure_ascii=False, sort_keys=True)
+                seen[sig] = seen.get(sig, 0) + 1
+        for sig, n in sorted(seen.items(), key=lambda x: -x[1])[:15]:
+            print('ZDIAG_OUT', n, sig, flush=True)
+        out['conversations'] = len(convs)
+        out['shapes'] = len(seen)
+    return out
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -530,6 +573,7 @@ def run_all():
                       else apply_company_profile(bundle) if 'company_profile' in bundle
                       else apply_job_items(bundle) if 'job_items' in bundle
                       else apply_segment_diag(bundle) if 'segment_diag' in bundle
+                      else apply_zernio_diag(bundle) if 'zernio_diag' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
