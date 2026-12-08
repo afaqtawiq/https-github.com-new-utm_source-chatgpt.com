@@ -1947,6 +1947,9 @@ def run_agent(c, raw):
     # Owner (24 Nov 2026): «ليش ما يفهم الكلام مثل كلود» — the agent only saw 400-character fragments of the last
     # turns in its instructions, so a short answer to its own question looked like a new, unclear request.
     # The conversation now goes in as real turns, and a short reply is read as the answer to the last question.
+    system += ('\nإذا قال المدير «العميل» أو «هذا» أو «اللي أرسلتوا له» دون اسم أو رقم، فهو يقصد آخر عميل في التنبيهات أو في آخر '
+               'محادثات العملاء: حدّده بنفسك واذكر رقمه في ردك، وراجع رد الوكيل عليه وقيّمه بصراحة (هل أجاب على طلب العميل '
+               'فعلًا؟)، واقترح الرد الصحيح جاهزًا للإرسال. لا تسأل «أي عميل؟» إلا إذا لم يوجد أي عميل في السياق.')
     system += ('\nافهم كل رسالة في سياق المحادثة السابقة: إذا كانت ردًا على سؤال سألته أنت (مثل تحديد جهة، اعتماد كشف، '
                'نعم/لا، رقم)، فاعتبرها إجابة وأكمل التنفيذ مباشرة بالأدوات، ولا تسأل «هل تقصد سؤالًا أم تنفيذ شيء؟». '
                'اسأل فقط عن معلومة ناقصة فعلًا، سؤالًا واحدًا محددًا.')
@@ -1962,6 +1965,18 @@ def run_agent(c, raw):
         except Exception:
             try:
                 c.execute('ROLLBACK TO SAVEPOINT gm_notes')
+            except Exception:
+                pass
+    if member.get('manager') and not OFFICE.get():
+        try:  # owner, 8 Dec 2026: «العميل» means the customer the agent just talked to
+            c.execute('SAVEPOINT gm_chats')
+            chats = recent_customer_chats(c)
+            if chats:
+                system += ('\nآخر محادثات العملاء مع الوكيل (الأحدث أولًا) — رسالة العميل ثم رد الوكيل كما أُرسل:\n' + chats)
+            c.execute('RELEASE SAVEPOINT gm_chats')
+        except Exception:
+            try:
+                c.execute('ROLLBACK TO SAVEPOINT gm_chats')
             except Exception:
                 pass
     messages = []
@@ -2007,6 +2022,29 @@ def run_agent(c, raw):
 
 
 # ------------------------------------------------------------------ wiring
+
+def recent_customer_chats(c, hours=3, limit=5):
+    """The last customer conversations the agent answered: phone, customer message, agent reply (owner, 8 Dec 2026)."""
+    rows = c.execute('''SELECT sender, payload, reply_text, status, updated_at FROM whatsapp_agent_jobs
+        WHERE updated_at > now() - make_interval(hours => %s) ORDER BY id DESC LIMIT 40''', (int(hours),)).fetchall()
+    owner = re.sub(r'\D', '', os.getenv('WHATSAPP_COMMAND_OWNER', ''))[-9:]
+    seen, out = set(), []
+    for r in rows:
+        who = str(r['sender'])
+        if who in seen or (owner and re.sub(r'\D', '', who)[-9:] == owner):
+            continue
+        try:
+            q = str((json.loads(r['payload']) or {}).get('question') or '')
+        except (ValueError, TypeError):
+            q = ''
+        if not q and not r['reply_text']:
+            continue
+        seen.add(who)
+        out.append(f"• {who} ({str(r['updated_at'])[11:16]} UTC)\n  العميل: {q[:600]}\n  الوكيل ({r['status']}): {str(r['reply_text'] or '')[:700]}")
+        if len(out) >= limit:
+            break
+    return '\n'.join(out)
+
 
 _previous_run_ai_command = command_ai.run_ai_command
 
