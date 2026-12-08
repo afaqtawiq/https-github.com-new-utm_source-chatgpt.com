@@ -125,3 +125,16 @@ async def poll(now=None, deliver=None):
             except Exception as exc:
                 print('OWNER_TOUCH_NOTICE', type(exc).__name__, flush=True)
     return notices
+
+
+async def step_back(conversation_id, phone, human):
+    """Called by the send path when it finds the owner's own message in the conversation. Never raises."""
+    try:
+        from starlette.concurrency import run_in_threadpool
+        from app import zernio_whatsapp as z
+        note = await run_in_threadpool(apply, conversation_id, phone, human['id'], human['via'], z.account_id())
+        if note:
+            from app.owner_briefing import deliver
+            await deliver(note)
+    except Exception as exc:
+        print('OWNER_TOUCH_STEP_BACK', type(exc).__name__, str(exc)[:120], flush=True)

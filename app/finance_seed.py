@@ -590,6 +590,32 @@ def apply_sales_eval(bundle):
     return {'cases': len(got), 'answered': sum(got)}
 
 
+def apply_conv_diag(bundle):
+    """Read-only: the last messages of one conversation (direction, sentVia, time, 20 chars) to see how messages typed
+    in the WhatsApp Business app are marked (owner, 8 Dec 2026)."""
+    import httpx
+    from app import zernio_whatsapp as z
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
+    want = re.sub(r'\D', '', bundle['conv_diag'])[-9:]
+    h = {'Authorization': 'Bearer ' + os.getenv('ZERNIO_API_KEY', '')}
+    with httpx.Client(timeout=30, headers=h) as cl:
+        convs = cl.get(z.BASE + '/inbox/conversations', params={'accountId': z.account_id(), 'platform': 'whatsapp', 'limit': 50}).json().get('data') or []
+        conv = next((x for x in convs if re.sub(r'\D', '', str(x.get('participantId')))[-9:] == want), None)
+        if not conv:
+            return {'found': False, 'scanned': len(convs)}
+        msgs = cl.get(z.BASE + '/inbox/conversations/' + str(conv['id']) + '/messages',
+                      params={'accountId': z.account_id(), 'sortOrder': 'desc', 'limit': 20}).json().get('messages') or []
+        for m in msgs:
+            print('CONV_DIAG', json.dumps({'dir': m.get('direction'), 'via': m.get('sentVia'), 'meta': m.get('metadata'),
+                                           'at': m.get('sentAt') or m.get('createdAt'), 'sender': m.get('senderName'),
+                                           't': str(m.get('message') or m.get('text') or '')[:20]}, ensure_ascii=False), flush=True)
+        return {'found': True, 'messages': len(msgs), 'lastMessageAt': conv.get('lastMessageAt'), 'updatedAt': conv.get('updatedAt')}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -616,6 +642,7 @@ def run_all():
                       else apply_zernio_diag(bundle) if 'zernio_diag' in bundle
                       else apply_staff_consult(bundle) if 'staff_consult' in bundle
                       else apply_sales_eval(bundle) if 'sales_eval' in bundle
+                      else apply_conv_diag(bundle) if 'conv_diag' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
