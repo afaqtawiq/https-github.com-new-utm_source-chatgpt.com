@@ -409,6 +409,11 @@ async def tick(now=None, deliver=None):
         await owner_touch.poll(now, deliver)
     except Exception as exc:
         print('OWNER_TOUCH_TICK', type(exc).__name__, str(exc)[:160], flush=True)
+    try:  # specialist questions waiting for the approved template (8 Dec 2026)
+        from app import staff_consult
+        await staff_consult.resend_unsent()
+    except Exception as exc:
+        print('STAFF_CONSULT_TICK', type(exc).__name__, str(exc)[:160], flush=True)
     if _quiet(now):
         try:  # quiet hours silence the alerts, not the work: group messages and their documents are still read
             from app import group_watch
