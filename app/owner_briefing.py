@@ -270,6 +270,14 @@ async def send_now(text):
     if owner:
         try:
             await z.send(owner, text)
+            try:  # urgent notices are part of the manager conversation too (owner, 8 Dec 2026: «لا يربط الكلام»)
+                def log():
+                    with db() as c:
+                        _outbox(c)
+                        c.execute('INSERT INTO owner_outbox(body, sent_at) VALUES(%s, NOW())', (str(text)[:6000],))
+                await run_in_threadpool(log)
+            except Exception as exc:
+                print('OWNER_SENT_LOG', type(exc).__name__, flush=True)
             return 'whatsapp'
         except Exception as exc:
             print('OWNER_ALERT_WHATSAPP_FAILED', type(exc).__name__, str(exc)[:120], flush=True)
