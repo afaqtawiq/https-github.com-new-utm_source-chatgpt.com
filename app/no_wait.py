@@ -404,6 +404,11 @@ async def tick(now=None, deliver=None):
         from app.owner_briefing import deliver
     now = now or utcnow()
     await run_in_threadpool(collect, now)
+    try:  # owner, 8 Dec 2026: the owner wrote to a contact from his phone → the agent steps back from that contact
+        from app import owner_touch
+        await owner_touch.poll(now, deliver)
+    except Exception as exc:
+        print('OWNER_TOUCH_TICK', type(exc).__name__, str(exc)[:160], flush=True)
     if _quiet(now):
         try:  # quiet hours silence the alerts, not the work: group messages and their documents are still read
             from app import group_watch
