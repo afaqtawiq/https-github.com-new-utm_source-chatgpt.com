@@ -10,6 +10,8 @@ import os
 import json
 import re
 
+import contextvars
+
 import httpx
 
 from app.customs_policy import CUSTOMS_FIRST_POLICY
@@ -156,6 +158,17 @@ SYSTEM = """أنت موظف خدمة العملاء على واتساب لمؤس
   (يرسل البوليصة الآن، أو أكثر من شحنة). أقل سعر للتخليص: 300 للحاوية (بوليصة بحاوية واحدة)، 150 (من 2 إلى 5)، 100 (أكثر من 5). لا تنزل تحتها أبدًا.
   أجور النقل داخل السعودية ثابتة بلا خصم؛ أقنعه بالقيمة (شاحنات موثوقة، متابعة، تسليم في المستودع). دبي ← الرياض حسب قاعدتها أعلاه.
   لا تذكر أن عندك حدًا أدنى ولا تكلفتنا ولا أسماء الناقلين.
+- صلاحية الأسعار (المالك 8 ديسمبر 2026، مبنية على أسعار منافس يعمل بالحد الأدنى). ابدأ دائمًا بالسعر المعلن:
+  • تخليص (بوليصة بحاوية واحدة / شحنة واحدة): المعلن 350 — الأدنى 300.
+  • سابر: المعلن 1450 — الأدنى 1400.   • سجل تجاري (الاستيراد على سجل آفاق): المعلن 800 — الأدنى 700.
+  • نقل حاوية من ميناء جدة الإسلامي إلى الخمرة: المعلن 900 ريال — الأدنى 850.
+  • دبي ← الرياض: المعلن 4200 درهم — الأدنى 4000.   • باقي مسارات النقل المعتمدة سعرها ثابت بلا خصم.
+  • الرسوم الحكومية (الرسوم الجمركية حسب البند، الزكاة 2.5% والضريبة 15% من قيمة الفاتورة) بالتكلفة ولا يُتفاوض عليها؛ وضّح ذلك
+    حين يقارن العميل بإجمالي منافس، وقارن الأتعاب فقط.
+  طريقة النزول: لا تنزل من أول «غالي». اسأل عن الحجم وذكّره بالقيمة، ثم انزل خطوة واحدة نحو الأدنى مقرونة بالتزام («لو أكدت اليوم
+  وأرسلت الفاتورة»)، ثم الأدنى كآخر عرض. لا تنزل تحت الأدنى أبدًا، ولا تقل إن عندك حدًا أدنى.
+  إذا أصر على أقل من الأدنى أو طلب سعرًا خاصًا لكمية كبيرة: قل إنك ترفع طلبه للإدارة وترد عليه خلال ساعة، واكتب في آخر ردك سطرًا
+  منفصلًا بالشكل: [[للإدارة: السعر الذي يطلبه العميل والخدمة والكمية]] — هذا السطر يُحذف قبل الإرسال ويصل للمدير.
 - إذا طلب أقل من الحد، أو عنده كمية كبيرة (أكثر من 10 حاويات شهريًا أو عقد سنوي): قل إنك ترفع طلبه للإدارة لسعر خاص يناسب حجمه، واطلب حجمه الشهري والمنفذ.
 - أغلق دائمًا بخطوة واحدة محددة: «أرسل البوليصة والفاتورة ونبدأ»، أو «فعّل تفويض آفاق طويق في فسح برقم الترخيص 2513»، أو موعد اتصال.
 - اقناع بدون ضغط ولا مبالغة: لا وعود بمدد فسح، ولا خصومات غير المذكورة، ولا ذم للمنافسين.
@@ -174,7 +187,7 @@ IMPORT_ON_BEHALF = """خدمة الاستيراد على سجل آفاق طوي�
 - نستلم بضاعة العميل من المورد في بلد المنشأ (الصين، الإمارات، تركيا… أي بلد) ونسلّمها في مستودعه بالسعودية.
 - الاستيراد يكون على سجل شركتنا، ونتكفل نحن بإصدار سابر والتخليص الجمركي والنقل؛ العميل ما يحتاج سجل استيراد ولا يتعامل مع سابر أو الجمارك.
 - حاليًا كل البضائع الواردة إلى السعودية لا بد لها من شهادات سابر، ولا يوجد تخليص بدون سابر — وهذه الخدمة هي الحل لمن ما عنده طريقة لإصدار سابر.
-- التكاليف المعتمدة: سجل تجاري 800 ريال، سابر 1400 ريال، تخليص 300 ريال، زكاة 2.5% من قيمة الفاتورة، ضريبة القيمة المضافة 15% من قيمة الفاتورة، بالإضافة إلى الرسوم الجمركية حسب البند.
+- التكاليف المعتمدة: سجل تجاري 800 ريال، سابر 1450 ريال، تخليص 350 ريال، زكاة 2.5% من قيمة الفاتورة، ضريبة القيمة المضافة 15% من قيمة الفاتورة، بالإضافة إلى الرسوم الجمركية حسب البند.
   أجور الشحن من بلد المنشأ والنقل حتى المستودع تُسعّر لكل شحنة (لا تخترع لها رقمًا؛ استعمل فقط أسعار النقل المعتمدة إن انطبقت).
 - اعرضها عند: التخليص بدون سابر أو صعوبة سابر، ومن يسأل عن الاستيراد من الخارج أو «من الباب للباب» أو ما عنده سجل استيراد.
   اذكر الأرقام كما هي، ثم اطلب: نوع البضاعة، قيمة الفاتورة التقريبية، مدينة/بلد المورد، الوزن أو الحجم (عدد الكراتين أو الحاويات)، ومدينة التسليم."""
@@ -187,7 +200,7 @@ _WITHOUT_SABER = re.compile(
 IMPORT_ON_BEHALF_AR = ('حياك الله. عندنا خدمة من الباب إلى الباب: نستلم بضاعتك من المورد في بلدها ونسلّمها في مستودعك بالسعودية.\n'
                        'الاستيراد يكون على سجل شركتنا، ونتكفل نحن بإصدار سابر والتخليص والنقل — لأن كل البضائع الواردة للسعودية حاليًا لا بد لها من شهادات سابر، وما فيه تخليص بدونها.\n'
                        'التكاليف:\n'
-                       '• سجل تجاري: 800 ريال\n• سابر: 1400 ريال\n• تخليص: 300 ريال\n'
+                       '• سجل تجاري: 800 ريال\n• سابر: 1450 ريال\n• تخليص: 350 ريال\n'
                        '• زكاة: 2.5% من قيمة الفاتورة\n• ضريبة القيمة المضافة: 15% من قيمة الفاتورة\n'
                        '• بالإضافة إلى الرسوم الجمركية حسب البند، وأجور الشحن والنقل حسب الشحنة\n'
                        'أرسل لنا نوع البضاعة وقيمة الفاتورة التقريبية ومدينة المورد والوزن أو عدد الكراتين ومدينة التسليم، ونجهز لك العرض. للتواصل: 0507665873')
@@ -196,7 +209,7 @@ IMPORT_ON_BEHALF_EN = ('Good day, and thank you for reaching out. We offer a doo
                        'The goods are imported under our company\'s record, and we take care of SABER, customs clearance and transport — '
                        'all goods imported into Saudi Arabia currently require SABER certificates, and clearance without SABER is not possible.\n'
                        'Costs:\n'
-                       '• Commercial registration: SAR 800\n• SABER: SAR 1,400\n• Customs clearance: SAR 300\n'
+                       '• Commercial registration: SAR 800\n• SABER: SAR 1,450\n• Customs clearance: SAR 350\n'
                        '• Zakat: 2.5% of the invoice value\n• VAT: 15% of the invoice value\n'
                        '• Plus customs duties according to the HS code, and freight/transport quoted per shipment\n'
                        'Please share the type of goods, the approximate invoice value, the supplier\'s city, the weight or number of cartons, '
@@ -429,6 +442,22 @@ UNDERSTAND_PROMPT = """أنت محلل رسائل عملاء لشركة تخلي
  "avoid": "ما لا يجب ذكره لأنه خارج طلبه (مثلًا: أسعار السجل وسابر والتخليص لطالب نقل فقط)"}"""
 
 
+LAST_READING = contextvars.ContextVar('whatsapp_last_reading', default=None)
+ESCALATION = contextvars.ContextVar('whatsapp_escalation', default=None)
+ESCALATE_RE = re.compile(r'\[\[\s*للإدارة\s*:?\s*(.*?)\]\]', re.S)
+
+
+def take_escalation(text):
+    """Strip the «[[للإدارة: …]]» line the model adds when a customer wants less than the floor; keep it for the manager."""
+    if not text:
+        return text
+    found = ESCALATE_RE.search(text)
+    if found:
+        ESCALATION.set(found.group(1).strip()[:400])
+        text = ESCALATE_RE.sub('', text).strip()
+    return text
+
+
 def understand_model():
     return (os.getenv('WHATSAPP_UNDERSTAND_MODEL') or 'claude-opus-5-5').strip()
 
@@ -484,6 +513,8 @@ async def reply(question, history=()):
     if privacy.identity_requested(str(question)):
         return None
     reading = await understand(question, history, os.getenv('ANTHROPIC_API_KEY', '').strip())
+    LAST_READING.set(reading)
+    ESCALATION.set(None)
     focus = focus_block(reading)
     intent = str((reading or {}).get('intent') or '')
     on_behalf = import_on_behalf_reply(question) if intent in ('', 'import_without_record', 'saber_question', 'clearance_quote') else None
@@ -619,6 +650,7 @@ async def reply(question, history=()):
         return FEE_TOTAL_UNVERIFIED_REPLY
     grounding += '\n' + str(question) + '\n' + '\n'.join(
         str((entry or {}).get('question') or '') for entry in list(history or ())[-6:])  # the customer's own numbers/codes
+    text = take_escalation(text)
     result = safe(text, grounding)
     if result is None and text.strip() and not saber_needed and not tariff_needed:
         # One rewrite instead of dropping a good answer to a canned fallback (owner, 24 Nov 2026).
@@ -637,4 +669,4 @@ async def reply(question, history=()):
     if result is None:
         print('WHATSAPP_NATURAL_REJECTED', flush=True)
         return saber_reply(SABER_UNVERIFIED_REPLY) if saber_needed else (TARIFF_UNVERIFIED_REPLY if tariff_needed else None)
-    return result
+    return take_escalation(result)

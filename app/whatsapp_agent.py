@@ -704,6 +704,9 @@ async def processing(job):
                                     diagnostics={'model_success': bool(natural), 'model_attempted': True,
                                                  'model_reason': 'natural_conversation', 'gate': data.get('question_reason') or data.get('question_kind')})
             await run_in_threadpool(store.prepare_reply, jid, lease)
+            if natural:
+                from app import sales_alerts
+                await sales_alerts.after_reply(job['sender'], natural)
         return
     if not data.get('question_allowed'):
         if data.get('question_reason') == 'broker_execution_request':
@@ -760,6 +763,8 @@ async def processing(job):
                     await run_in_threadpool(store.save_model,jid,lease,reply_text=natural,
                                             diagnostics={'model_success':True,'model_attempted':True,'model_reason':'natural_answer'})
                     await run_in_threadpool(store.prepare_reply,jid,lease)
+                    from app import sales_alerts
+                    await sales_alerts.after_reply(job['sender'], natural)
                     return
             result = await privacy.understand(data['question'],text,history=(),document_sha256=digest,
                                              approved_hashes=model_hashes,before_request=model_guard,reviewed_excerpt=bool(review_id),

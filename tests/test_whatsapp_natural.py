@@ -23,9 +23,9 @@ def test_clearance_without_saber_gets_import_on_behalf_offer():
     q = ('This is Mohammed from Domkoly Shipping LLC. We have regular shipments from Dubai to Saudi Arabia, and I would like '
          'to inquire whether you can arrange customs clearance at the Batha border without requiring a SABER certificate.')
     en = wn.import_on_behalf_reply(q)
-    assert 'SAR 800' in en and 'SAR 1,400' in en and 'SAR 300' in en and '2.5%' in en and '15%' in en and 'customs duties' in en
+    assert 'SAR 800' in en and 'SAR 1,450' in en and 'SAR 350' in en and '2.5%' in en and '15%' in en and 'customs duties' in en
     ar = wn.import_on_behalf_reply('ابغى اخلص شحنة بدون سابر')
-    assert '800 ريال' in ar and '1400 ريال' in ar and '300 ريال' in ar and '2.5%' in ar and '15%' in ar
+    assert '800 ريال' in ar and '1450 ريال' in ar and '350 ريال' in ar and '2.5%' in ar and '15%' in ar
     assert wn.import_on_behalf_reply('كم سعر شهادة سابر؟') is None
     # Owner, 25 Nov 2026: importing on our record IS the door-to-door service — collected abroad, delivered to the warehouse.
     assert 'من الباب إلى الباب' in ar and 'من المورد في بلدها' in ar and 'مستودعك' in ar
