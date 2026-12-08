@@ -396,14 +396,80 @@ def safe(text, knowledge):
 
 
 def messages(question, history):
+    """The conversation as real turns. A customer message the agent did not answer is kept (merged with the next
+    customer message) — dropping it lost what the customer had already said (owner, 8 Dec 2026)."""
     out = []
-    for entry in list(history or ())[-6:]:
+
+    def add(role, text):
+        if out and out[-1]['role'] == role:
+            out[-1]['content'] = (out[-1]['content'] + '\n' + text)[-3000:]
+        else:
+            out.append({'role': role, 'content': text})
+    for entry in list(history or ())[-10:]:
         q = str((entry or {}).get('question') or '').strip()
         a = str((entry or {}).get('reply') or (entry or {}).get('reply_text') or '').strip()
-        if q and a:
-            out += [{'role': 'user', 'content': q[:1500]}, {'role': 'assistant', 'content': a[:1500]}]
-    out.append({'role': 'user', 'content': str(question)[:2000]})
+        if q:
+            add('user', q[:1500])
+        if a and out:
+            add('assistant', a[:1500])
+    add('user', str(question)[:2000])
     return out
+
+
+# ---------- understand first, then answer (owner, 8 Dec 2026: «لازم يفهم صياغة الكلام ويرد في صياغ الكلام») ----------
+UNDERSTAND_PROMPT = """أنت محلل رسائل عملاء لشركة تخليص جمركي ونقل سعودية (آفاق طويق). اقرأ المحادثة كاملة ثم الرسالة الأخيرة للعميل،
+وافهم ماذا يريد فعلًا في سياق المحادثة (الرسالة القصيرة مثل «كم؟» «طيب والنقل؟» «تمام» تعود لآخر موضوع).
+أعد JSON فقط بهذه المفاتيح:
+{"intent": واحد من ["transport_quote","clearance_quote","import_without_record","saber_question","tariff_question","tracking",
+ "documents","carrier_partner","driver","price_objection","greeting","complaint","other"],
+ "wants": "جملة عربية واحدة: ماذا يطلب العميل بالضبط الآن",
+ "given": "ما أعطاه العميل من معلومات في المحادثة (المسار، البضاعة، الأبعاد، الوزن، النوع، الموعد…) باختصار",
+ "missing": "المعلومات الناقصة فعلًا لخدمة طلبه، أو فارغ",
+ "language": "ar أو en أو ur أو zh — لغة رسالة العميل الأخيرة",
+ "avoid": "ما لا يجب ذكره لأنه خارج طلبه (مثلًا: أسعار السجل وسابر والتخليص لطالب نقل فقط)"}"""
+
+
+def understand_model():
+    return (os.getenv('WHATSAPP_UNDERSTAND_MODEL') or 'claude-opus-5-5').strip()
+
+
+async def understand(question, history, key):
+    """A short structured reading of what the customer wants; None on any failure (the answer still goes ahead)."""
+    name = understand_model()
+    if os.getenv('WHATSAPP_UNDERSTAND', '1') != '1' or not key or not re.fullmatch(r'claude-[a-zA-Z0-9._-]{1,100}', name):
+        return None
+    convo = []
+    for m in messages(question, history):
+        convo.append(('العميل: ' if m['role'] == 'user' else 'آفاق: ') + m['content'])
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.post('https://api.anthropic.com/v1/messages',
+                                  headers={'x-api-key': key, 'anthropic-version': '2023-06-01'},
+                                  json={'model': name, 'max_tokens': 500, 'system': UNDERSTAND_PROMPT,
+                                        'messages': [{'role': 'user', 'content': '\n\n'.join(convo)[-8000:]}]})
+        if r.status_code != 200:
+            print('WHATSAPP_UNDERSTAND', r.status_code, r.text[:160], flush=True)
+            return None
+        raw = ''.join(p.get('text', '') for p in r.json().get('content', []) if isinstance(p, dict))
+        found = re.search(r'\{.*\}', raw, re.S)
+        data = json.loads(found.group(0)) if found else None
+        return data if isinstance(data, dict) and data.get('wants') else None
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        print('WHATSAPP_UNDERSTAND', type(exc).__name__, str(exc)[:120], flush=True)
+        return None
+
+
+def focus_block(reading):
+    if not reading:
+        return ''
+    lang = {'en': 'الإنجليزية', 'ur': 'الأردو', 'zh': 'الصينية'}.get(str(reading.get('language')), 'العربية')
+    return ('\n\nفهم رسالة العميل الحالية (التزم به حرفيًا):'
+            f"\n- المطلوب: {str(reading.get('wants'))[:300]}"
+            f"\n- ما أعطاه: {str(reading.get('given') or '—')[:400]}"
+            f"\n- الناقص فعلًا: {str(reading.get('missing') or '—')[:300]}"
+            f"\n- لا تذكر: {str(reading.get('avoid') or '—')[:300]}"
+            f'\nأجب على المطلوب بالضبط وبنفس صياغته وبـ{lang}، ابدأ بما يخص طلبه مباشرة، لا تعِد سؤالًا عن معلومة أعطاها، '
+            'ولا تعرض خدمات أو أسعار خارج طلبه. اسأل فقط عن الناقص فعلًا.')
 
 
 async def reply(question, history=()):
@@ -417,7 +483,10 @@ async def reply(question, history=()):
     from app import whatsapp_agent_privacy as privacy
     if privacy.identity_requested(str(question)):
         return None
-    on_behalf = import_on_behalf_reply(question)
+    reading = await understand(question, history, os.getenv('ANTHROPIC_API_KEY', '').strip())
+    focus = focus_block(reading)
+    intent = str((reading or {}).get('intent') or '')
+    on_behalf = import_on_behalf_reply(question) if intent in ('', 'import_without_record', 'saber_question', 'clearance_quote') else None
     if on_behalf:
         return on_behalf
     saber_needed = needs_saber_search(question)
@@ -472,7 +541,7 @@ async def reply(question, history=()):
     try:
         async with httpx.AsyncClient(timeout=40) as client:
             for _ in range(3):
-                body = {'model': name, 'max_tokens': 900, 'system': SYSTEM + IMPORT_ON_BEHALF + '\n' + TARIFF_RULES + KNOWLEDGE + SABER_RULES + CUSTOMS_FIRST_POLICY + case_guidance + learned,
+                body = {'model': name, 'max_tokens': 900, 'system': SYSTEM + IMPORT_ON_BEHALF + '\n' + TARIFF_RULES + KNOWLEDGE + SABER_RULES + CUSTOMS_FIRST_POLICY + case_guidance + learned + focus,
                         'messages': msgs, 'tools': [TARIFF_TOOL, SABER_TOOL]}
                 if saber_needed and not saber_checked:
                     body['tool_choice'] = {'type': 'tool', 'name': 'saber_search'}
@@ -556,7 +625,7 @@ async def reply(question, history=()):
         try:
             async with httpx.AsyncClient(timeout=40) as client:
                 fix = await client.post('https://api.anthropic.com/v1/messages', headers={'x-api-key': key, 'anthropic-version': '2023-06-01'},
-                    json={'model': name, 'max_tokens': 900, 'system': SYSTEM + IMPORT_ON_BEHALF + KNOWLEDGE + CUSTOMS_FIRST_POLICY + case_guidance + learned,
+                    json={'model': name, 'max_tokens': 900, 'system': SYSTEM + IMPORT_ON_BEHALF + KNOWLEDGE + CUSTOMS_FIRST_POLICY + case_guidance + learned + focus,
                           'messages': msgs + [{'role': 'assistant', 'content': text},
                                               {'role': 'user', 'content': REWRITE_NOTE}]})
             if fix.status_code == 200:
