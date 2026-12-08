@@ -564,6 +564,32 @@ def apply_staff_consult(bundle):
     return {'consult': cid}
 
 
+def apply_sales_eval(bundle):
+    """Read-only rehearsal (owner, 8 Dec 2026: close deals, talk naturally): run the live customer reply on fixed scenarios
+    and print the answers. Nothing is sent to anyone."""
+    import asyncio
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS system_migrations(key TEXT PRIMARY KEY,applied_at TIMESTAMPTZ NOT NULL)")
+        if c.execute('SELECT 1 FROM system_migrations WHERE key=%s', (bundle['key'],)).fetchone():
+            return {'already_applied': True}
+        c.execute('INSERT INTO system_migrations(key,applied_at) VALUES(%s,%s)', (bundle['key'], utcnow()))
+    from app import whatsapp_natural as n
+
+    async def run():
+        out = []
+        for i, case in enumerate(bundle['sales_eval']):
+            try:
+                ans = await n.reply(case['q'], case.get('history', []))
+            except Exception as exc:
+                ans = f'ERROR {type(exc).__name__}: {str(exc)[:120]}'
+            extra = {'reading': n.LAST_READING.get(), 'escalation': n.ESCALATION.get(), 'consult': n.CONSULT.get()}
+            print('SALES_EVAL', i + 1, json.dumps({'q': case['q'], 'a': ans, **extra}, ensure_ascii=False), flush=True)
+            out.append(bool(ans))
+        return out
+    got = asyncio.run(run())
+    return {'cases': len(got), 'answered': sum(got)}
+
+
 def run_all():
     key = _key()
     if not key or not ROOT.is_dir():
@@ -589,6 +615,7 @@ def run_all():
                       else apply_segment_diag(bundle) if 'segment_diag' in bundle
                       else apply_zernio_diag(bundle) if 'zernio_diag' in bundle
                       else apply_staff_consult(bundle) if 'staff_consult' in bundle
+                      else apply_sales_eval(bundle) if 'sales_eval' in bundle
                       else apply_print_declaration(bundle) if 'print_declaration' in bundle else apply(bundle, actor))
             print('FINANCE_SEED', path.name, json.dumps(result, ensure_ascii=False, default=str), flush=True)
         except Exception as exc:
