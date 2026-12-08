@@ -40,3 +40,26 @@ def test_consult_flow(monkeypatch):
     assert 'استلمت' in reply
     assert any(to == '+966573943569' and 'وزارة البيئة' in t for to, t in sent)
     assert 'وزارة البيئة' in sc.knowledge()
+
+
+def test_unavailable_saber_retries_without_lookup(monkeypatch):
+    calls = []
+
+    async def fake(question, history=(), no_saber=False):
+        calls.append(no_saber)
+        return n._RETRY_WITHOUT_SABER if not no_saber else 'مستحضرات التجميل تحتاج تسجيل في هيئة الغذاء والدواء.'
+    monkeypatch.setattr(n, '_reply', fake)
+    import asyncio
+    assert 'الغذاء والدواء' in asyncio.run(n.reply('عندي حاوية منتجات تجميل من الصين ما المطلوب'))
+    assert calls == [False, True]
+
+
+def test_consult_only_when_second_pass_fails(monkeypatch):
+    async def fake(question, history=(), no_saber=False):
+        return n._RETRY_WITHOUT_SABER
+    monkeypatch.setattr(n, '_reply', fake)
+    import asyncio
+    async def run():
+        n.CONSULT.set(None)
+        return await n.reply('حطب'), n.CONSULT.get()
+    assert asyncio.run(run()) == (sc.CUSTOMER_AR, 'حطب')

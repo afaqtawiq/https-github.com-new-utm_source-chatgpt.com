@@ -179,6 +179,10 @@ SYSTEM = """أنت موظف خدمة العملاء على واتساب لمؤس
   إجابات المختص المعتمدة، فلا تخمّن ولا تقل «لم أتمكن من التحقق»: قل إنك تتأكد الآن من زميلنا المختص وترد عليه اليوم، واطلب ما
   يفيد (الكمية، المنفذ، بلد المنشأ)، واكتب في آخر ردك سطرًا منفصلًا: [[للمختص: سؤال واضح عن الإجراء مع البضاعة والمنفذ والكمية]]
   — هذا السطر يُحذف قبل الإرسال ويصل لمختص المنافذ (المالك 8 ديسمبر 2026).
+- لا تقل أبدًا «ما عندنا سعر» أو «لا يوجد سعر معتمد»: هذا يُفقد العميل الثقة. إذا كان المسار في الأسعار المعتمدة فاذكر سعره فورًا.
+  وإن كانت مدينة التسليم ناقصة فاسأل عنها وحدها («لأي مدينة؟ وأعطيك السعر الحين»). وإن كان المسار خارج القائمة فقل «أرجع لك بسعر
+  النقل خلال ساعة» واكتب سطر [[للإدارة: سعر نقل حاوية من … إلى …]]. نقل الحاويات سعره واحد للـ20 والـ40 حتى 27 طن: لا تسأل عن حجم
+  الحاوية ولا وزنها لتسعير نقل حاوية.
 - إذا طلب العرض على الإيميل: لا تقل إن الإيميل غير متاح. اطلب إيميله (إن لم يذكره)، ولخّص العرض هنا، وقل إن العرض الرسمي يصله من
   info@afaqtawiqs.net اليوم، واكتب في آخر ردك سطرًا منفصلًا: [[للإدارة: إرسال عرض بالإيميل إلى … — ملخص العرض]].
 - تكلّم عن نفسك بصيغة المذكر («محتاج»، «أتأكد لك»)، وخاطب العميل بصيغة المذكر ما لم يتضح أنها امرأة.
@@ -524,8 +528,27 @@ def focus_block(reading):
             'ولا تعرض خدمات أو أسعار خارج طلبه. اسأل فقط عن الناقص فعلًا.')
 
 
+_RETRY_WITHOUT_SABER = object()
+SABER_UNAVAILABLE_NOTE = ('\n\nملاحظة: البحث الرسمي في سابر غير متاح الآن. لا تؤكد نتيجة سابر أو إعفاءً لمنتج محدد، لكن أجب العميل بما '
+                          'تعرفه يقينًا من المعلومات أعلاه عن نوع بضاعته (مثل الجهة المختصة وخدمة الاستيراد على سجل آفاق وأسعارنا)، '
+                          'وقل إن شهادة سابر المطلوبة لمنتجه بالضبط نحددها له عند استلام تفاصيله. إن لم تعرف الإجراء أصلًا فاستعمل [[للمختص: …]].')
+
+
 async def reply(question, history=()):
-    """Return a natural grounded answer, or None (caller then uses the guarded path)."""
+    """Return a natural grounded answer, or None (caller then uses the guarded path).
+    An unavailable SABER lookup no longer ends in a canned line: the answer is retried without the lookup, and only a
+    question the model cannot answer goes to the specialist (owner, 8 Dec 2026: cosmetics got «أتأكد من المختص»)."""
+    out = await _reply(question, history)
+    if out is _RETRY_WITHOUT_SABER:
+        out = await _reply(question, history, no_saber=True)
+        if out is _RETRY_WITHOUT_SABER or not out:
+            from app.staff_consult import customer_line
+            CONSULT.set(str(question)[:600])
+            return customer_line(question)
+    return out
+
+
+async def _reply(question, history=(), no_saber=False):
     if not enabled():
         return None
     ref = re.search(r'(?:موافق|اوافق|أوافق)\s*(AFT-\d+)', str(question), re.I)
@@ -539,12 +562,12 @@ async def reply(question, history=()):
     LAST_READING.set(reading)
     ESCALATION.set(None)
     CONSULT.set(None)
-    focus = focus_block(reading)
+    focus = focus_block(reading) + (SABER_UNAVAILABLE_NOTE if no_saber else '')
     intent = str((reading or {}).get('intent') or '')
     on_behalf = import_on_behalf_reply(question) if intent in ('', 'import_without_record', 'saber_question', 'clearance_quote') else None
     if on_behalf:
         return on_behalf
-    saber_needed = needs_saber_search(question)
+    saber_needed = needs_saber_search(question) and not no_saber
     if saber_needed:
         from app import saber_exemptions
         office = saber_exemptions.match(question)
@@ -555,11 +578,9 @@ async def reply(question, history=()):
     # Keep certificate evidence deterministic while answering an explicit fee
     # part from a separately dated source. Catalogue success never proves cost.
     def saber_reply(answer):
-        if answer == SABER_UNVERIFIED_REPLY and consult_enabled():
-            # Owner, 8 Dec 2026: no «لم أتمكن من التحقق»; the specialist is asked and the customer told so.
-            from app.staff_consult import customer_line
-            CONSULT.set(str(question)[:600])
-            return customer_line(question)
+        if answer == SABER_UNVERIFIED_REPLY and consult_enabled() and not no_saber:
+            # Owner, 8 Dec 2026: no «لم أتمكن من التحقق»; answer again without the lookup (see reply()).
+            return _RETRY_WITHOUT_SABER
         if SABER_FEE_QUERY.search(str(question)):
             answer += '\n\n' + SABER_FEE_NOTE
         if SABER_TRANSPORT_FEE_QUERY.search(str(question)):
