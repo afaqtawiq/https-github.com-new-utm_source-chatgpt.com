@@ -175,6 +175,10 @@ SYSTEM = """أنت موظف خدمة العملاء على واتساب لمؤس
 - شركات الشحن البري (خاصة الإماراتية عبر البطحاء) شركاء نستهدفهم بميزة «الاستيراد على سجلنا التجاري»: عملاؤهم بلا سجل استيراد أو سابر
   نستورد بضاعتهم على سجلنا ونصدر سابر ونخلص وننقل (بأسعار خدمة الاستيراد على سجل آفاق أعلاه)، ونتابع كل شحنة في قروب واتساب مشترك
   (البيان وطلب السداد). اعرض عليهم تجربة شحنة واحدة، واطلب: نوع البضاعة المعتاد، عدد الشحنات الشهرية، واسم المسؤول لفتح القروب.
+- إذا لم تعرف يقينًا الإجراء أو المتطلبات النظامية لبضاعة معينة (الجهة المختصة، التصاريح، سابر، الفسح) وليست في المعلومات أو في
+  إجابات المختص المعتمدة، فلا تخمّن ولا تقل «لم أتمكن من التحقق»: قل إنك تتأكد الآن من زميلنا المختص وترد عليه اليوم، واطلب ما
+  يفيد (الكمية، المنفذ، بلد المنشأ)، واكتب في آخر ردك سطرًا منفصلًا: [[للمختص: سؤال واضح عن الإجراء مع البضاعة والمنفذ والكمية]]
+  — هذا السطر يُحذف قبل الإرسال ويصل لمختص المنافذ (المالك 8 ديسمبر 2026).
 - الردود الآلية من شركات أخرى (بوتات، رسائل ترحيب بأزرار) لا ترد عليها.
 اكتب نصًا عاديًا مناسبًا لواتساب (بدون عناوين Markdown)، ويمكن استخدام نقاط قصيرة عند الحاجة، والرد القصير للأسئلة القصيرة؛ أما الاستفسار التفصيلي (شحنة كاملة بمسار وبضاعة وبنود) فرد عليه ردًا مرتبًا كاملًا يلخص ما فهمته من الشحنة، ويوضح المتطلبات النظامية (مثل سابر للبضاعة)، ويطلب المعلومات الناقصة في قائمة مرقمة، ويختم بأن الفريق يجهز العرض؛ وبحد أقصى نحو 18 سطرًا.
 
@@ -444,6 +448,14 @@ UNDERSTAND_PROMPT = """أنت محلل رسائل عملاء لشركة تخلي
 
 LAST_READING = contextvars.ContextVar('whatsapp_last_reading', default=None)
 ESCALATION = contextvars.ContextVar('whatsapp_escalation', default=None)
+CONSULT = contextvars.ContextVar('whatsapp_consult', default=None)
+CONSULT_RE = re.compile(r'\[\[\s*للمختص\s*:?\s*(.*?)\]\]', re.S)
+
+
+def consult_enabled():
+    return os.getenv('STAFF_CONSULT', '1') == '1'
+
+
 ESCALATE_RE = re.compile(r'\[\[\s*للإدارة\s*:?\s*(.*?)\]\]', re.S)
 
 
@@ -451,6 +463,10 @@ def take_escalation(text):
     """Strip the «[[للإدارة: …]]» line the model adds when a customer wants less than the floor; keep it for the manager."""
     if not text:
         return text
+    asked = CONSULT_RE.search(text)
+    if asked:
+        CONSULT.set(asked.group(1).strip()[:600])
+        text = CONSULT_RE.sub('', text).strip()
     found = ESCALATE_RE.search(text)
     if found:
         ESCALATION.set(found.group(1).strip()[:400])
@@ -515,6 +531,7 @@ async def reply(question, history=()):
     reading = await understand(question, history, os.getenv('ANTHROPIC_API_KEY', '').strip())
     LAST_READING.set(reading)
     ESCALATION.set(None)
+    CONSULT.set(None)
     focus = focus_block(reading)
     intent = str((reading or {}).get('intent') or '')
     on_behalf = import_on_behalf_reply(question) if intent in ('', 'import_without_record', 'saber_question', 'clearance_quote') else None
@@ -531,6 +548,11 @@ async def reply(question, history=()):
     # Keep certificate evidence deterministic while answering an explicit fee
     # part from a separately dated source. Catalogue success never proves cost.
     def saber_reply(answer):
+        if answer == SABER_UNVERIFIED_REPLY and consult_enabled():
+            # Owner, 8 Dec 2026: no «لم أتمكن من التحقق»; the specialist is asked and the customer told so.
+            from app.staff_consult import customer_line
+            CONSULT.set(str(question)[:600])
+            return customer_line(question)
         if SABER_FEE_QUERY.search(str(question)):
             answer += '\n\n' + SABER_FEE_NOTE
         if SABER_TRANSPORT_FEE_QUERY.search(str(question)):
@@ -551,6 +573,11 @@ async def reply(question, history=()):
     from app.customs_knowledge import KNOWLEDGE
     from app.port_terminals import KNOWLEDGE as _PORT
     KNOWLEDGE = KNOWLEDGE + _PORT
+    try:
+        from app.staff_consult import knowledge as consult_knowledge
+        KNOWLEDGE = KNOWLEDGE + consult_knowledge()
+    except Exception:
+        pass
     try:
         from app.rate_card import approved_text
         KNOWLEDGE = KNOWLEDGE + approved_text()

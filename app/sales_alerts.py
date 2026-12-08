@@ -44,6 +44,11 @@ async def after_reply(sender, answer):
         from app import whatsapp_natural as n
         from app.owner_briefing import deliver
         reading, escalation = n.LAST_READING.get(), n.ESCALATION.get()
+        asked = n.CONSULT.get()
+        if asked:
+            from app import staff_consult
+            given = str((reading or {}).get('given') or '')
+            await staff_consult.open_consult(sender, asked, given)
         text = notice(sender, reading, escalation, answer)
         if not text:
             return None
