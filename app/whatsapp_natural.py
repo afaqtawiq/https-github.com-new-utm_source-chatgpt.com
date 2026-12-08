@@ -148,6 +148,9 @@ SYSTEM = """أنت موظف خدمة العملاء على واتساب لمؤس
   نخلص في كل المنافذ السعودية البحرية والجوية والبرية؛ مكاتب في الرياض وجدة ومنفذ البطحاء؛ نعمل 24 ساعة كل الأيام؛
   نتابع البيان مرحلة بمرحلة ونرسل له البيان وطلب السداد على واتساب؛ نتابع الحاوية حتى إرجاعها فارغة لتجنب غرامات التأخير؛
   ومن ما عنده سجل أو سابر نستورد على سجلنا ونصدر سابر.
+- طلب نقل (شاحنة، مسار من مدينة إلى مدينة، POL/POD، أبعاد البضاعة): ركّز على النقل فقط. لا تذكر خدمة الاستيراد على سجل آفاق
+  ولا أسعار السجل أو سابر أو التخليص إلا إذا سأل عنها صراحة. لخّص ما أعطاه (المسار، نوع الشاحنة، الأبعاد، الوزن) ولا تسأله عن
+  شيء ذكره في رسالته؛ اطلب الناقص فقط (الوزن، الموعد، وهل البضاعة مخلّصة)، وقل إن فريق النقل يجهز العرض شاملًا الضريبة إن طلبها.
 - اعتراض السعر («غالي» «فيه أرخص» «عطني أقل»): لا تنزل فورًا. اسأل عن عدد الحاويات أو الشحنات الشهرية والمنفذ، وذكّره بما يشمله سعرنا وما يوفره عليه.
   إن أصر: يجوز خصم في أجور التخليص فقط، على درجتين: 50 ريال للحاوية أولًا، ثم حتى 100 ريال كحد أقصى مقابل التزام واضح
   (يرسل البوليصة الآن، أو أكثر من شحنة). أقل سعر للتخليص: 300 للحاوية (بوليصة بحاوية واحدة)، 150 (من 2 إلى 5)، 100 (أكثر من 5). لا تنزل تحتها أبدًا.
@@ -200,10 +203,21 @@ IMPORT_ON_BEHALF_EN = ('Good day, and thank you for reaching out. We offer a doo
                        'and the delivery city, and we will prepare your quotation. Contact: +966 50 766 5873')
 
 
+# A transport quote (route, truck, POL/POD) is answered as transport, never with the import-on-record price list
+# (owner, 8 Dec 2026: «هذا يسأل عن النقل والوكيل يرسل له أسعار التخليص والسجل»).
+TRANSPORT_ASK = re.compile(r'\b(?:truck|trucking|trailer|flatbed|lowbed|box\s*truck|open\s*truck|transport(?:ation)?|POL|POD|'
+                           r'pick\s*-?\s*up|delivery\s+to|freight\s+rate|cargo\s+dimensions?|dimensions?)\b|'
+                           r'شاحن[ةه]|تريل[اه]|سطح[ةه]|لوبد|دينا|براد|نقل\s+من|من\s+\S+\s+(?:الى|إلى)\s+\S+|حمول[ةه]', re.I)
+
+
+def transport_request(question):
+    return bool(TRANSPORT_ASK.search(str(question or '')))
+
+
 def import_on_behalf_reply(question):
     """Fixed answer for «clearance without SABER» questions, in Arabic or English."""
     text = str(question or '')
-    if not _WITHOUT_SABER.search(text):
+    if not _WITHOUT_SABER.search(text) or transport_request(text):
         return None
     latin = len(re.findall(r'[A-Za-z]', text))
     arabic = len(re.findall(r'[\u0600-\u06FF]', text))
