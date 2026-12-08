@@ -9,6 +9,8 @@ permissions:
 jobs:
   acceptance:
     runs-on: ubuntu-latest
+    env:
+      WHATSAPP_UNDERSTAND: '0'
     services:
       postgres:
         image: postgres:16
