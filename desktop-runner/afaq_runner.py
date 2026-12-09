@@ -271,7 +271,7 @@ class Task:
             return getattr(self, 'do_' + self.kind)()
         finally:
             for p in list(self.context.pages)[1:]:
-                if p in self.keep:
+                if p in self.keep or 'web.whatsapp.com' in (p.url or ''):  # WhatsApp Web stays open for the next post
                     continue
                 try:
                     p.close()
@@ -325,6 +325,53 @@ class Task:
                 except Exception:
                     continue
         return None
+
+    def do_wa_group_post(self):
+        """Write the office's message in the management group from WhatsApp Web (owner, 9 Dec 2026). The WhatsApp Web
+        session is the one the owner signed in by scanning the QR code in this Chrome window; nothing else is touched."""
+        group, text = str(self.params.get('group') or 'المحاسبة'), str(self.params.get('text') or '').strip()
+        if not text:
+            raise ValueError('لا يوجد نص للإرسال.')
+        page = next((p for p in self.context.pages if 'web.whatsapp.com' in (p.url or '')), None)
+        if page is None:
+            page = self.open('https://web.whatsapp.com/')
+        else:
+            page.bring_to_front()
+        for _ in range(40):
+            self.poll()
+            if page.locator('#pane-side').count():
+                break
+            self.wait(page, 1.5)
+        else:
+            raise ValueError('واتساب ويب غير مسجّل الدخول على جهاز العمل: امسح رمز QR من جوال رقم الوكيل في نافذة كروم الخاصة بالبرنامج.')
+        title = page.locator('#pane-side span[title*="' + group + '"]')
+        if not title.count():
+            search = page.locator('#side div[contenteditable="true"]').first
+            search.click(timeout=8000)
+            page.keyboard.insert_text(group)
+            self.wait(page, 2.5)
+            title = page.locator('#pane-side span[title*="' + group + '"]')
+        if not title.count():
+            raise ValueError('ما لقيت قروب «' + group + '» في واتساب ويب.')
+        title.first.click(timeout=8000)
+        self.wait(page, 2)
+        box = page.locator('#main footer div[contenteditable="true"]').last
+        box.click(timeout=8000)
+        lines = text.split('\n')
+        for i, line in enumerate(lines):
+            if line:
+                page.keyboard.insert_text(line)
+            if i < len(lines) - 1:
+                page.keyboard.press('Shift+Enter')
+        self.wait(page, 0.8)
+        page.keyboard.press('Enter')
+        self.wait(page, 2.5)
+        probe = next((l.strip() for l in reversed(lines) if len(l.strip()) >= 6), lines[-1].strip())[:40]
+        body = page.locator('#main').inner_text() if page.locator('#main').count() else ''
+        if probe and probe not in body:
+            raise ValueError('كتبت الرسالة لكن ما ظهرت في القروب؛ أعيد المحاولة بالخاص.')
+        self.step('✍️ كتبت رسالة المكتب في القروب')
+        return True
 
     def do_read_page(self):
         page = self.open(self.params['url'])

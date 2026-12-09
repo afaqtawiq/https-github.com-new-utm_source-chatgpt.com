@@ -120,6 +120,10 @@ async def process(limit=3):
         if not answer:
             await run_in_threadpool(mark, 'no_answer')
             continue
+        if await run_in_threadpool(post, f'↩️ رد على: «{row["text"][:80]}»\n\n{answer}', 'reply'):
+            await run_in_threadpool(mark, 'posted_in_group', answer)
+            done += 1
+            continue
         try:
             await z.send('+' + row['sender'], answer)
             await run_in_threadpool(mark, 'sent', answer)
@@ -132,8 +136,43 @@ async def process(limit=3):
     return done
 
 
-async def notify(text):
-    """Send a manager notice to the members privately (owner excluded). True if at least one member got it."""
+def runner_online(seconds=45):
+    try:
+        from app import agent_runner
+        agent_runner.init()
+        with db() as c:
+            seen = c.execute('SELECT MAX(last_seen) s FROM runner_devices WHERE enabled').fetchone()['s']
+        return bool(seen) and (utcnow() - seen).total_seconds() < seconds
+    except Exception:
+        return False
+
+
+def post(text, kind='notice'):
+    """Write in the group itself through WhatsApp Web on the work computer (owner, 9 Dec 2026: «الوكيل أدمن القروب —
+    خلّه يكتب في القروب»). Coexistence cannot post in groups through the API, the logged-in WhatsApp Web can.
+    Returns the task id, or None when the work computer is not connected."""
+    if os.getenv('MGMT_GROUP_POST', '1') != '1' or not runner_online():
+        return None
+    from app import agent_runner
+    tid, _ = agent_runner.create_task('wa_group_post', {'group': 'المحاسبة', 'text': str(text)[:3800], 'kind': kind}, 'تلقائي')
+    return tid
+
+
+def fallback(params):
+    """A group post failed: send the same text privately (thread context)."""
+    try:
+        asyncio.run(notify(str((params or {}).get('text') or ''), allow_group=False))
+    except Exception as exc:
+        print('MGMT_GROUP_FALLBACK', type(exc).__name__, str(exc)[:120], flush=True)
+
+
+async def notify(text, allow_group=True):
+    """A manager notice: in the group through WhatsApp Web when the work computer is on; otherwise to the members
+    privately (owner excluded). True if it was handed over."""
+    if allow_group and members():
+        from starlette.concurrency import run_in_threadpool
+        if await run_in_threadpool(post, text):
+            return True
     from app import zernio_whatsapp as z
     owner = _digits(os.getenv('WHATSAPP_COMMAND_OWNER', ''))[-9:]
     reached = False

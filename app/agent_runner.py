@@ -46,6 +46,7 @@ KINDS = {
     'inspect_form': 'وصف شاشة فسح المفتوحة (الخانات وأنواعها والأزرار) — قراءة فقط بدون تعبئة أو ضغط',
     'fasah_fill': 'إدخال بيانات البيان في شاشة فسح المفتوحة — بدون ضغط أي زر وبدون تقديم البيان',
     'platform_signup': 'تعبئة نموذج التسجيل في منصة نقل ورفع مستندات المؤسسة — بدون كلمة مرور وبدون إرسال',
+    'wa_group_post': 'كتابة رسالة المكتب في قروب «آفاق طويق الإدارة والمحاسبة» من واتساب ويب (بطلب المالك)',
 }
 FILE_TYPES = {'application/pdf', 'text/csv', 'text/plain', 'image/png', 'image/jpeg',
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
@@ -229,6 +230,10 @@ def create_task(kind, params, actor=''):
                 return None, 'لا أكتب كلمات المرور أو رموز التحقق أو بيانات البطاقات والحسابات البنكية.'
         params['documents'] = [d for d in (params.get('documents') or []) if isinstance(d, dict)
                                and re.fullmatch(r'[0-9a-f-]{36}', str(d.get('doc_id') or ''))][:6]
+    if kind == 'wa_group_post':
+        params = {'group': str(params.get('group') or 'المحاسبة')[:60], 'text': str(params.get('text') or '')[:3800]}
+        if not params['text'].strip():
+            return None, 'لا يوجد نص للإرسال.'
     if kind == 'fasah_authorizations':
         params['pages'] = max(1, min(int(re.sub(r'\D', '', str(params.get('pages') or '10')) or 10), 30))
     if kind in ('fasah_declarations', 'fasah_details', 'fasah_release_notice'):
@@ -339,7 +344,8 @@ def claim(request: Request):
     if 'url' in params and not domain_allowed(params['url']):
         stop_task(task['id'], 'رابط غير مسموح')
         return {'task': None}
-    return {'task': {'id': task['id'], 'kind': task['kind'], 'params': params}, 'allowed_domains': allowed_domains(),
+    domains = allowed_domains() + (['web.whatsapp.com'] if task['kind'] == 'wa_group_post' else [])
+    return {'task': {'id': task['id'], 'kind': task['kind'], 'params': params}, 'allowed_domains': domains,
             'allow_http_loopback': os.getenv('RUNNER_ALLOW_HTTP_LOOPBACK') == '1'}
 
 
@@ -518,6 +524,11 @@ async def finish(tid: int, request: Request):
     if status == 'done' and task['kind'] in ('fasah_declarations', 'fasah_details', 'fasah_release_notice'):
         import threading
         threading.Thread(target=after_fasah, args=(tid,), daemon=True).start()
+    if task['kind'] == 'wa_group_post' and status != 'done':
+        # The group post failed (WhatsApp Web closed/logged out): the members still get it privately.
+        import threading
+        from app import mgmt_group
+        threading.Thread(target=mgmt_group.fallback, args=(json.loads(task['params_json'] or '{}'),), daemon=True).start()
     if task['kind'] == 'platform_signup':
         try:
             from app import transport_platforms
