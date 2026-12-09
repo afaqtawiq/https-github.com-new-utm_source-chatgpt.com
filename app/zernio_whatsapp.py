@@ -457,7 +457,11 @@ async def open_conversation(c, target):
                 messages = await read(c, '/inbox/conversations/' + quote(str(cid), safe='') + '/messages',
                                       {'accountId': account_id(), 'sortOrder': 'desc', 'limit': 100})
                 now = datetime.now(timezone.utc)
-                human = None if _manual_dispatch.get() else _human_outgoing(messages.get('messages', []), now)
+                human = None
+                if not _manual_dispatch.get():
+                    from app import owner_touch
+                    if not owner_touch.internal(target):  # the owner and the team are never «a customer the owner took over»
+                        human = _human_outgoing(messages.get('messages', []), now)
                 if human is not None:
                     # Owner, 8 Dec 2026: «قلنا لك في حالة تدخلنا أوقف الوكيل». A person wrote to this contact from the
                     # WhatsApp Business app or the inbox in the last 12 hours: no automated message goes out.

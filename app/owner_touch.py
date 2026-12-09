@@ -43,6 +43,23 @@ def init(c):
         phone TEXT NOT NULL, sent_via TEXT NOT NULL, paused BOOLEAN NOT NULL, prospects INTEGER NOT NULL, created_at TIMESTAMPTZ NOT NULL)''')
 
 
+def internal(phone):
+    """True for the owner and every team / management-group number: a person writing to a colleague from the agent's
+    phone is not «the owner took over a customer» (9 Dec 2026: the owner's own chat was paused, so his «نفذ» and every
+    alert to him were silently dropped)."""
+    digits = _digits(phone)[-9:]
+    if not digits:
+        return False
+    if _digits(os.getenv('WHATSAPP_COMMAND_OWNER', ''))[-9:] == digits:
+        return True
+    try:
+        from app import team
+        return any(_digits(n)[-9:] == digits for n in team.team())
+    except Exception as exc:
+        print('OWNER_TOUCH_TEAM', type(exc).__name__, flush=True)
+        return False
+
+
 def apply(conversation_id, phone, message_id, via, account_id):
     """Pause one conversation and its prospect rows. Returns a notice for the owner, or None if already handled."""
     from app import whatsapp_takeover as takeover
@@ -99,7 +116,7 @@ async def poll(now=None, deliver=None):
                 except ValueError:
                     pass
                 phone = z.phone(conv.get('participantId'))
-                if not phone or _digits(phone) == owner:
+                if not phone or _digits(phone) == owner or internal(phone):
                     continue
                 m = await cl.get(z.BASE + '/inbox/conversations/' + str(conv.get('id')) + '/messages',
                                  params={'accountId': z.account_id(), 'sortOrder': 'desc', 'limit': 10})
