@@ -314,7 +314,9 @@ def run():
         with patch.dict(os.environ, {'SHIPMENT_TRACKING_AUTO': '0'}):
             assert 'تتبع البوليصة SHZ3333333' in asyncio.run(st.after_document({'bill_no': 'SHZ3333333'}))
 
-        # 7) List and bad token.
+        # 7) List and bad token. (The list keeps arrivals for 5 days from today: pin the fixed test ETA to today.)
+        with db() as c:
+            c.execute("UPDATE shipment_tracks SET eta=NOW() WHERE ref='SHZ8739334'")
         assert 'SHZ8739334' in st.list_text()
         STATE['status'] = 401
         assert 'رمز ربط ShipsGo' in asyncio.run(st.track('SHZ4444444'))
