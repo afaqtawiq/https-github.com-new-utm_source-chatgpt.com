@@ -753,10 +753,14 @@ def owner_chat():
         with db() as c:
             if not c.execute("SELECT to_regclass('whatsapp_admin_audit') t").fetchone()['t']:
                 return None
+            cols = {r['column_name'] for r in c.execute('''SELECT column_name FROM information_schema.columns
+                WHERE table_name='whatsapp_admin_audit' AND table_schema=current_schema()''').fetchall()}
+            order = 'created_at DESC NULLS LAST' if 'created_at' in cols else ('id DESC' if 'id' in cols else 'ctid DESC')
             row = c.execute('''SELECT sender, conversation_id FROM whatsapp_admin_audit
-                WHERE regexp_replace(sender, '\\D', '', 'g') = %s AND conversation_id IS NOT NULL ORDER BY id DESC LIMIT 1''',
-                            (owner,)).fetchone()
-    except Exception:
+                WHERE right(regexp_replace(sender, '\\D', '', 'g'), 9) = %s AND conversation_id IS NOT NULL ORDER BY ''' + order + ' LIMIT 1',
+                            (owner[-9:],)).fetchone()  # «05…» and «9665…» are the same number (9 Dec 2026)
+    except Exception as exc:
+        print('OFFICE_OWNER_CHAT', type(exc).__name__, str(exc)[:160], flush=True)
         return None
     return (row['sender'], row['conversation_id']) if row else None
 
@@ -764,11 +768,14 @@ def owner_chat():
 def confirm(c, code, chat):
     """«نفذ CODE» typed in the office: run the same prepared action as on WhatsApp (one use, not expired)."""
     from app import command_agent
+    if not chat or tuple(chat) == tuple(command_agent.OFFICE_CHAT):
+        from app import transport_desk
+        chat = transport_desk.manager_chat(c) or chat  # the manager's WhatsApp chat holds the codes prepared for him
     if not chat:
         return 'لا أستطيع تنفيذ الرمز من هنا؛ اكتب «نفذ ' + code + '» على واتساب.'
     # The same number written as «+9665…» or «9665…» is one sender (9 Dec 2026: an office video code was refused).
     row = c.execute('''UPDATE whatsapp_voice_pending SET consumed=TRUE WHERE token=%s
-        AND regexp_replace(sender,'\\D','','g')=regexp_replace(%s,'\\D','','g') AND NOT consumed
+        AND right(regexp_replace(sender,'\\D','','g'),9)=right(regexp_replace(%s,'\\D','','g'),9) AND NOT consumed
         AND expires_at>NOW() RETURNING command''', (code.upper(), str(chat[0]))).fetchone()
     if not row:
         return 'الرمز غير صحيح أو انتهت صلاحيته أو نُفذ من قبل.'
