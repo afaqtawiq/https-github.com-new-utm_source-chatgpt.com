@@ -4,3 +4,4 @@ import os
 os.environ.setdefault('WHATSAPP_UNDERSTAND', '0')
 
 os.environ.setdefault('STAFF_CONSULT', '0')
+os.environ.setdefault('MGMT_GROUP_ENABLED', '0')

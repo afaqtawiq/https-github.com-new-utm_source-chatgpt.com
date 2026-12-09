@@ -52,6 +52,15 @@ def team():
     owner = phone(os.getenv('WHATSAPP_COMMAND_OWNER', ''))
     if owner:
         out.setdefault(owner, {'name': 'المدير', 'short': '', 'role': 'المدير', 'manager': True})['manager'] = True
+    try:  # owner, 9 Dec 2026: every member of «آفاق طويق الإدارة والمحاسبة» has the manager's rights
+        from app import mgmt_group
+        for m in mgmt_group.members():
+            number = phone('+' + m['phone'])
+            if number:
+                out.setdefault(number, {'name': m.get('name') or '', 'short': m.get('name') or '', 'role': 'الإدارة والمحاسبة',
+                                        'manager': True})['manager'] = True
+    except Exception as exc:
+        print('MGMT_GROUP_TEAM', type(exc).__name__, flush=True)
     return out
 
 

@@ -409,6 +409,11 @@ async def tick(now=None, deliver=None):
         await owner_touch.poll(now, deliver)
     except Exception as exc:
         print('OWNER_TOUCH_TICK', type(exc).__name__, str(exc)[:160], flush=True)
+    try:  # commands written in the management group (9 Dec 2026)
+        from app import mgmt_group
+        await mgmt_group.process()
+    except Exception as exc:
+        print('MGMT_GROUP_TICK', type(exc).__name__, str(exc)[:160], flush=True)
     try:  # specialist questions waiting for the approved template (8 Dec 2026)
         from app import staff_consult
         await staff_consult.resend_unsent()

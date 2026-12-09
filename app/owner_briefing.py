@@ -267,6 +267,17 @@ async def flush_outbox(force=False):
 async def send_now(text):
     from app import zernio_whatsapp as z
     owner = os.getenv('WHATSAPP_COMMAND_OWNER', '').strip()
+    try:  # owner, 9 Dec 2026: notices go to the management group's members instead of him personally
+        from app import mgmt_group
+        if await mgmt_group.notify(text):
+            def log_group():
+                with db() as c:
+                    _outbox(c)
+                    c.execute('INSERT INTO owner_outbox(body, sent_at) VALUES(%s, NOW())', (str(text)[:6000],))
+            await run_in_threadpool(log_group)
+            return 'group'
+    except Exception as exc:
+        print('MGMT_GROUP_SEND', type(exc).__name__, str(exc)[:120], flush=True)
     if owner:
         try:
             await z.send(owner, text)

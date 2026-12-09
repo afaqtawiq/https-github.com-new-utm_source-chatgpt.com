@@ -101,6 +101,8 @@ def store(account, cid, name, mid, direction, sender, sender_name, text, media, 
             c.execute('''UPDATE whatsapp_group_messages SET answered_at=%s WHERE conversation_id=%s AND important
                 AND answered_at IS NULL AND received_at <= %s''', (at, cid, at))
     if row:
+        from app import mgmt_group  # the management group's members command the office (owner, 9 Dec 2026)
+        mgmt_group.note(cid, name, mid, direction, sender, sender_name, text)
         try:  # declarations posted in the Abid Fast Cargo group are Abid shipments (owner, 3 Dec 2026)
             from app import billing_rules
             billing_rules.mark_from_group(name, text)
