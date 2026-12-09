@@ -466,11 +466,11 @@ document.getElementById('photofile').onchange = async e => {
   catch (err) { alert(err.message || 'تعذر رفع الصورة'); }
 };
 const fileInput = document.getElementById('file'), chip = document.getElementById('chip');
-const KINDS = /\.(pdf|xlsx|csv|docx|jpe?g|png|webp|gif)$/i;
+const KINDS = /\.(pdf|xlsx|csv|docx|jpe?g|png|webp|gif|mp4|mov)$/i;
 fileInput.onchange = () => {
   const f = fileInput.files[0]; if (!f) { chip.hidden = true; return; }
-  if (!KINDS.test(f.name)) { alert('المسموح: PDF، إكسل (xlsx/csv)، وورد (docx)، صور.'); fileInput.value = ''; chip.hidden = true; return; }
-  if (f.size > (/^video\//.test(f.type) ? 60 : 15) * 1024 * 1024) { alert('الملف أكبر من المسموح (15 ميجابايت، والفيديو 60).'); fileInput.value = ''; chip.hidden = true; return; }
+  if (!KINDS.test(f.name)) { alert('المسموح: PDF، إكسل (xlsx/csv)، وورد (docx)، صور، فيديو (mp4/mov).'); fileInput.value = ''; chip.hidden = true; return; }
+  if (f.size > (/\.(mp4|mov)$/i.test(f.name) ? 60 : 15) * 1024 * 1024) { alert('الملف أكبر من المسموح (15 ميجابايت، والفيديو 60).'); fileInput.value = ''; chip.hidden = true; return; }
   document.getElementById('chipname').textContent = '📎 ' + f.name + ' (' + Math.max(1, Math.round(f.size / 1024)) + ' KB)'; chip.hidden = false;
 };
 document.getElementById('chipx').onclick = () => { fileInput.value = ''; chip.hidden = true; };
