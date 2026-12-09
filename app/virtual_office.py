@@ -523,11 +523,11 @@ def prepare_video(data, text, actor):
     with db() as c:
         caption = c.execute('SELECT caption FROM team_videos WHERE id=%s', (vid,)).fetchone()['caption']
         transport_desk.init()
-        chat = transport_desk.manager_chat(c)
+        chat = owner_chat() or transport_desk.manager_chat(c)  # the same chat the office «نفذ» checks
         code = transport_desk.pending(c, chat[0], chat[1], {'tool': 'publish_video', 'video_id': vid}, 24 * 60) if chat else None
     lines = [f'🎬 استلمت الفيديو #{vid} وجهزته للنشر على كل المنصات المربوطة (فيسبوك، إنستغرام، يوتيوب، تيك توك، '
              'لينكدإن، إكس، سناب…) مع نص مناسب لكل منصة.', 'معاينة: ' + video_publish.url(vid), '', 'النص:', caption, '']
-    lines.append(f'للنشر اكتب على واتساب الوكيل: نفذ {code}' if code else
+    lines.append(f'للنشر اكتب هنا أو على واتساب الوكيل: نفذ {code}' if code else
                  'للنشر أرسل أي رسالة لرقم الوكيل من جوالك ثم ارفع الفيديو مرة ثانية ليصلك رمز «نفذ».')
     return '\n'.join(lines)
 
@@ -766,8 +766,10 @@ def confirm(c, code, chat):
     from app import command_agent
     if not chat:
         return 'لا أستطيع تنفيذ الرمز من هنا؛ اكتب «نفذ ' + code + '» على واتساب.'
-    row = c.execute('''UPDATE whatsapp_voice_pending SET consumed=TRUE WHERE token=%s AND sender=%s AND NOT consumed
-        AND expires_at>NOW() RETURNING command''', (code.upper(), chat[0])).fetchone()
+    # The same number written as «+9665…» or «9665…» is one sender (9 Dec 2026: an office video code was refused).
+    row = c.execute('''UPDATE whatsapp_voice_pending SET consumed=TRUE WHERE token=%s
+        AND regexp_replace(sender,'\\D','','g')=regexp_replace(%s,'\\D','','g') AND NOT consumed
+        AND expires_at>NOW() RETURNING command''', (code.upper(), str(chat[0]))).fetchone()
     if not row:
         return 'الرمز غير صحيح أو انتهت صلاحيته أو نُفذ من قبل.'
     command = row['command']
