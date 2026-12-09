@@ -419,6 +419,16 @@ def template_parameters(template, message):
     return [match.group('p' + i) for i in seen] if match else None
 
 
+def _internal(target):
+    """The owner or a team number (no storage import here: the send path is tested without a database)."""
+    try:
+        from app import owner_touch
+        return owner_touch.internal(target)
+    except Exception as exc:
+        print('INTERNAL_CHECK', type(exc).__name__, flush=True)
+        return False
+
+
 def _human_outgoing(messages, now, hours=12):
     """The newest outgoing message a person sent (sentVia other than api) within `hours`, or None."""
     import os as _os
@@ -459,8 +469,7 @@ async def open_conversation(c, target):
                 now = datetime.now(timezone.utc)
                 human = None
                 if not _manual_dispatch.get():
-                    from app import owner_touch
-                    if not owner_touch.internal(target):  # the owner and the team are never «a customer the owner took over»
+                    if not _internal(target):  # the owner and the team are never «a customer the owner took over»
                         human = _human_outgoing(messages.get('messages', []), now)
                 if human is not None:
                     # Owner, 8 Dec 2026: «قلنا لك في حالة تدخلنا أوقف الوكيل». A person wrote to this contact from the
