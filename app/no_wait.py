@@ -433,6 +433,11 @@ async def tick(now=None, deliver=None):
         await driver_app_invite.round_()
     except Exception as exc:
         print('DRIVER_APP_INVITE_TICK', type(exc).__name__, str(exc)[:160], flush=True)
+    try:  # owner, 9 Dec 2026: follow up quotes the customer went quiet on (inside the 24h window only)
+        from app import quote_chase
+        await quote_chase.round_(now)
+    except Exception as exc:
+        print('QUOTE_CHASE_TICK', type(exc).__name__, str(exc)[:160], flush=True)
     sent, reads = [], 0
     for e in await run_in_threadpool(_pending_upsets, now):
         text = upset_text(e, await run_in_threadpool(_handoff_summary, e, now))
