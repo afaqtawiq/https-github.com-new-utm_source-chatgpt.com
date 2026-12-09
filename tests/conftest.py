@@ -5,3 +5,4 @@ os.environ.setdefault('WHATSAPP_UNDERSTAND', '0')
 
 os.environ.setdefault('STAFF_CONSULT', '0')
 os.environ.setdefault('MGMT_GROUP_ENABLED', '0')
+os.environ.setdefault('QUOTE_CHASE', '0')
