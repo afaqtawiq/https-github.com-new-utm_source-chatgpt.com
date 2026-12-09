@@ -753,10 +753,14 @@ def owner_chat():
         with db() as c:
             if not c.execute("SELECT to_regclass('whatsapp_admin_audit') t").fetchone()['t']:
                 return None
+            cols = {r['column_name'] for r in c.execute('''SELECT column_name FROM information_schema.columns
+                WHERE table_name='whatsapp_admin_audit' AND table_schema=current_schema()''').fetchall()}
+            order = 'created_at DESC NULLS LAST' if 'created_at' in cols else ('id DESC' if 'id' in cols else 'ctid DESC')
             row = c.execute('''SELECT sender, conversation_id FROM whatsapp_admin_audit
-                WHERE right(regexp_replace(sender, '\\D', '', 'g'), 9) = %s AND conversation_id IS NOT NULL ORDER BY created_at DESC NULLS LAST LIMIT 1''',
+                WHERE right(regexp_replace(sender, '\\D', '', 'g'), 9) = %s AND conversation_id IS NOT NULL ORDER BY ''' + order + ' LIMIT 1',
                             (owner[-9:],)).fetchone()  # «05…» and «9665…» are the same number (9 Dec 2026)
-    except Exception:
+    except Exception as exc:
+        print('OFFICE_OWNER_CHAT', type(exc).__name__, str(exc)[:160], flush=True)
         return None
     return (row['sender'], row['conversation_id']) if row else None
 
