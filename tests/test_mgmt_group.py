@@ -48,3 +48,23 @@ def test_notify_skips_owner(monkeypatch):
     mg.note('g1', 'آفاق طويق الإدارة والمحاسبة', 'm9', 'incoming', '+966500003333', 'سعد', 'السلام')
     assert asyncio.run(mg.notify('تحديث'))
     assert '+966500001111' not in sent and '+966500003333' in sent
+
+
+def test_notice_goes_in_group_when_work_computer_is_on(monkeypatch):
+    monkeypatch.setenv('WHATSAPP_COMMAND_OWNER', '+966500001111')
+    mg.note('g1', 'آفاق طويق الإدارة والمحاسبة', 'm10', 'incoming', '+966500004444', 'خالد', 'السلام')
+    monkeypatch.setattr(mg, 'runner_online', lambda seconds=45: True)
+    sent = []
+
+    async def fake(to, text, **k):
+        sent.append(to)
+    from app import zernio_whatsapp
+    monkeypatch.setattr(zernio_whatsapp, 'send', fake)
+    assert asyncio.run(mg.notify('تحديث الشحنات'))
+    assert sent == []
+    from app.storage import db
+    with db() as c:
+        row = c.execute("SELECT kind, params_json FROM runner_tasks ORDER BY id DESC LIMIT 1").fetchone()
+    assert row['kind'] == 'wa_group_post' and 'تحديث الشحنات' in row['params_json']
+    mg.fallback({'text': 'تحديث الشحنات'})
+    assert sent == ['+966500004444']
