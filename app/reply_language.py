@@ -49,8 +49,9 @@ def customer_language(job):
     A message with no readable text (edited/unsupported WhatsApp message, sticker, voice) never changes it."""
     payload = job.get('payload') or {}
     lang = payload.get('lang') or ''
+    weak = ''
     if lang and payload.get('question') is not None and not decisive(payload.get('question'), lang):
-        lang = ''
+        weak, lang = lang, ''  # «Hi» does not switch a known conversation, but it does set a NEW one (owner, 9 Dec 2026)
     try:
         from app.storage import db
         with db() as c:
@@ -61,7 +62,13 @@ def customer_language(job):
                     ON CONFLICT(conversation_id) DO UPDATE SET lang=EXCLUDED.lang,updated_at=NOW()''', (job['conversation_id'], lang))
                 return lang
             row = c.execute('SELECT lang FROM conversation_languages WHERE conversation_id=%s', (job['conversation_id'],)).fetchone()
-            return row['lang'] if row else 'ar'
+            if row:
+                return row['lang']
+            if weak:  # first message of the conversation: its own language, even a one-word «Hi»
+                c.execute('''INSERT INTO conversation_languages(conversation_id,lang) VALUES(%s,%s) ON CONFLICT DO NOTHING''',
+                          (job['conversation_id'], weak))
+                return weak
+            return 'ar'
     except Exception as exc:
         print('WA_AGENT_LANGUAGE', type(exc).__name__, str(exc)[:120], flush=True)
         return lang or 'ar'
