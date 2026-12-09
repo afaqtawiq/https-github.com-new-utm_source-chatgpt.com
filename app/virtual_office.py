@@ -507,6 +507,29 @@ async def office_tts(request: Request):
 
 
 MAX_UPLOAD = 15 * 1024 * 1024
+MAX_VIDEO = 60 * 1024 * 1024
+
+
+def is_video(data):
+    """MP4 / MOV / 3GP: an ISO media file starts with a box whose type is «ftyp»."""
+    return len(data) > 12 and data[4:8] == b'ftyp'
+
+
+def prepare_video(data, text, actor):
+    """Store the video at its public URL and open a «نفذ» code on the manager's WhatsApp chat (publish to every platform)."""
+    from app import transport_desk, video_publish
+    from app.storage import db
+    vid = video_publish.save(data, 'video/mp4', text, actor)
+    with db() as c:
+        caption = c.execute('SELECT caption FROM team_videos WHERE id=%s', (vid,)).fetchone()['caption']
+        transport_desk.init()
+        chat = transport_desk.manager_chat(c)
+        code = transport_desk.pending(c, chat[0], chat[1], {'tool': 'publish_video', 'video_id': vid}, 24 * 60) if chat else None
+    lines = [f'🎬 استلمت الفيديو #{vid} وجهزته للنشر على كل المنصات المربوطة (فيسبوك، إنستغرام، يوتيوب، تيك توك، '
+             'لينكدإن، إكس، سناب…) مع نص مناسب لكل منصة.', 'معاينة: ' + video_publish.url(vid), '', 'النص:', caption, '']
+    lines.append(f'للنشر اكتب على واتساب الوكيل: نفذ {code}' if code else
+                 'للنشر أرسل أي رسالة لرقم الوكيل من جوالك ثم ارفع الفيديو مرة ثانية ليصلك رمز «نفذ».')
+    return '\n'.join(lines)
 
 
 # ---------- real staff photos (owner, 22 Nov 2026): kept in the DB (the repo is public), shown only inside the office ----------
@@ -615,15 +638,23 @@ async def office_upload(key: str, request: Request):
     expected = session.get('csrf') or ''
     if not expected or not _secrets.compare_digest(request.headers.get('x-csrf-token', ''), expected):
         raise HTTPException(403, 'أعد فتح الصفحة ثم حاول مجددًا.')
-    if int(request.headers.get('content-length') or 0) > MAX_UPLOAD + 200_000:
-        raise HTTPException(413, 'الملف أكبر من 15 ميجابايت.')
+    if int(request.headers.get('content-length') or 0) > MAX_VIDEO + 200_000:
+        raise HTTPException(413, 'الملف أكبر من المسموح.')
     form = await request.form()
     item = form.get('file')
     if not isinstance(item, UploadFile):
         raise HTTPException(400, 'اختر ملفًا.')
-    data = await item.read(MAX_UPLOAD + 1)
+    data = await item.read(MAX_VIDEO + 1)
     if not data:
         raise HTTPException(400, 'الملف فارغ.')
+    if is_video(data):
+        # Owner, 9 Dec 2026: «برفعها لقسم المبيعات والتسويق تنشرها على كل منصات التواصل» — a video uploaded in the office
+        # is prepared for publishing exactly like one sent on WhatsApp: nothing goes out before «نفذ» on WhatsApp.
+        if len(data) > MAX_VIDEO:
+            raise HTTPException(413, 'الفيديو أكبر من 60 ميجابايت.')
+        text = str(form.get('text') or '').strip()[:2000]
+        reply = await run_in_threadpool(prepare_video, data, text, session.get('name') or session.get('email') or 'المدير')
+        return {'reply': reply, 'file': str(item.filename or 'فيديو')[:160], 'kind': 'فيديو'}
     if len(data) > MAX_UPLOAD:
         raise HTTPException(413, 'الملف أكبر من 15 ميجابايت.')
     name = re.sub(r'[\x00-\x1f]', '', str(item.filename or 'ملف'))[:160]
