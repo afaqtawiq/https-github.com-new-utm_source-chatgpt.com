@@ -56,7 +56,7 @@ button.primary{background:var(--accent);color:#04130a;border:0;font-weight:bold}
   <div id="kpis"></div><div id="actions"></div><div id="msgs"></div>
   <div id="chip" hidden><span id="chipname"></span><button type="button" id="chipx" title="إزالة">✕</button></div>
   <form id="form"><label id="attach" title="إرفاق ملف: PDF، إكسل، وورد، صور">📎<input id="file" type="file" hidden
-    accept=".pdf,.xlsx,.csv,.docx,.jpg,.jpeg,.png,.webp,.gif,application/pdf,image/*"></label>
+    accept=".pdf,.xlsx,.csv,.docx,.jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,application/pdf,image/*,video/mp4,video/quicktime"></label>
     <textarea id="text" placeholder="اكتب لمدير القسم… أو اضغط 🎙 وتكلّم"></textarea><button type="button" id="mic" title="تكلّم مع الموظف">🎙</button><button class="primary">إرسال</button></form>
 </div>
 <script id="config" type="application/json">__CONFIG__</script>
@@ -470,7 +470,7 @@ const KINDS = /\.(pdf|xlsx|csv|docx|jpe?g|png|webp|gif)$/i;
 fileInput.onchange = () => {
   const f = fileInput.files[0]; if (!f) { chip.hidden = true; return; }
   if (!KINDS.test(f.name)) { alert('المسموح: PDF، إكسل (xlsx/csv)، وورد (docx)، صور.'); fileInput.value = ''; chip.hidden = true; return; }
-  if (f.size > 15 * 1024 * 1024) { alert('الملف أكبر من 15 ميجابايت.'); fileInput.value = ''; chip.hidden = true; return; }
+  if (f.size > (/^video\//.test(f.type) ? 60 : 15) * 1024 * 1024) { alert('الملف أكبر من المسموح (15 ميجابايت، والفيديو 60).'); fileInput.value = ''; chip.hidden = true; return; }
   document.getElementById('chipname').textContent = '📎 ' + f.name + ' (' + Math.max(1, Math.round(f.size / 1024)) + ' KB)'; chip.hidden = false;
 };
 document.getElementById('chipx').onclick = () => { fileInput.value = ''; chip.hidden = true; };
