@@ -788,3 +788,36 @@ def test_customer_takeover_still_blocks(monkeypatch):
     _fake_inbox(monkeypatch, z, '966511111112')
     with pytest.raises(z.WhatsAppBlocked):
         asyncio.run(z.open_conversation(None, z.phone('+966511111112')))
+
+
+def test_stale_pause_on_owner_chat_does_not_block_his_alerts(monkeypatch):
+    """10 Dec 2026 05:33Z: OWNER_ALERT_WHATSAPP_FAILED «الرد الآلي موقوف لهذه المحادثة» after #446 — the owner's own
+    conversation still carried a takeover pause. The pause guard never applies to the owner; a customer stays guarded."""
+    import asyncio
+    import pytest
+    from contextlib import asynccontextmanager
+    from app import zernio_whatsapp as z
+    monkeypatch.setenv('WHATSAPP_COMMAND_OWNER', '+966500000001')
+    calls = []
+
+    async def snap(account, target):
+        calls.append(('snap', target))
+        return {'generation': 3, 'paused': True}
+
+    @asynccontextmanager
+    async def paused_guard(account, cid, target, state):
+        calls.append(('guard', target))
+        raise z.WhatsAppBlocked('الرد الآلي موقوف لهذه المحادثة أو تغير نطاقه')
+        yield
+    monkeypatch.setattr(z, 'automation_snapshot', snap)
+    monkeypatch.setattr(z, 'automation_guard', paused_guard)
+
+    async def run(target):
+        state = await z.automated_snapshot('acc', target)
+        async with z.automated_send('acc', 'cid', target, state):
+            return 'sent'
+    assert asyncio.run(run('+966500000001')) == 'sent'
+    assert asyncio.run(run('966500000001')) == 'sent'
+    assert calls == []
+    with pytest.raises(z.WhatsAppBlocked):
+        asyncio.run(run('+966511111112'))
