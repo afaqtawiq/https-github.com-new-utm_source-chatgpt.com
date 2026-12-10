@@ -58,7 +58,7 @@ def automation_origin(account, recipient, generation):
 
 
 async def automated_snapshot(account, target):
-    if _manual_dispatch.get() or automation_snapshot is None:
+    if _manual_dispatch.get() or automation_snapshot is None or _internal_recipient(target):
         return None
     state = await automation_snapshot(account, target)
     origin = _automation_origin.get()
@@ -69,7 +69,9 @@ async def automated_snapshot(account, target):
 
 @asynccontextmanager
 async def automated_send(account, cid, target, snapshot):
-    if _manual_dispatch.get() or automation_guard is None:
+    # 10 Dec 2026: the owner's own chat kept a stale «owner took over» pause, so every alert to him was refused
+    # («الرد الآلي موقوف لهذه المحادثة») even after #446. A pause protects a customer; it never applies to the owner.
+    if _manual_dispatch.get() or automation_guard is None or _internal_recipient(target):
         yield
     else:
         async with automation_guard(account, cid, target, snapshot):

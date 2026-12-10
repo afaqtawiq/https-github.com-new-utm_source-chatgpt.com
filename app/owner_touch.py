@@ -99,7 +99,7 @@ async def poll(now=None, deliver=None):
                 except ValueError:
                     pass
                 phone = z.phone(conv.get('participantId'))
-                if not phone or _digits(phone) == owner:
+                if not phone or (owner and _digits(phone)[-9:] == owner[-9:]):
                     continue
                 m = await cl.get(z.BASE + '/inbox/conversations/' + str(conv.get('id')) + '/messages',
                                  params={'accountId': z.account_id(), 'sortOrder': 'desc', 'limit': 10})
