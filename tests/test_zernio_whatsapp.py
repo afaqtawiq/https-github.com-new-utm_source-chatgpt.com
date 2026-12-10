@@ -749,3 +749,42 @@ def test_account_and_template_checks_are_cached_only_when_enabled(monkeypatch):
     _asyncio.run(zw.validate_account(None))
     assert calls[-1] == '/accounts' and len(calls) == 3
     zw._ACCOUNT_OK.clear(); zw._TEMPLATES.clear()
+
+
+
+def _fake_inbox(monkeypatch, z, owner_digits):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    typed = {'direction': 'outgoing', 'metadata': {'source': 'whatsapp_business_app'}, 'id': 'w1',
+             'sentAt': (now - timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')}
+    incoming = {'direction': 'incoming', 'senderId': '+' + owner_digits, 'id': 'i1',
+                'createdAt': (now - timedelta(minutes=3)).isoformat().replace('+00:00', 'Z')}
+
+    async def read(c, path, params):
+        if path == '/inbox/conversations':
+            return {'data': [{'id': 'conv1', 'accountId': 'acc', 'platform': 'whatsapp', 'participantId': '+' + owner_digits}]}
+        return {'messages': [incoming, typed]}
+    monkeypatch.setattr(z, 'read', read)
+    monkeypatch.setattr(z, 'account_id', lambda: 'acc')
+    monkeypatch.setattr(z, '_state_for', lambda c: type('S', (), {'windows': {}})())
+
+
+def test_owner_alerts_are_not_blocked_by_office_typing_in_his_chat(monkeypatch):
+    """9 Dec 2026: ~30 OWNER_ALERT_WHATSAPP_FAILED «المدير يتواصل مع هذا العميل بنفسه» — the owner's own chat was
+    treated as a customer takeover, so his alerts fell back to email."""
+    import asyncio
+    from app import zernio_whatsapp as z
+    monkeypatch.setenv('WHATSAPP_COMMAND_OWNER', '+966500000001')
+    _fake_inbox(monkeypatch, z, '966500000001')
+    assert asyncio.run(z.open_conversation(None, z.phone('+966500000001'))) == 'conv1'
+
+
+def test_customer_takeover_still_blocks(monkeypatch):
+    import asyncio
+    import pytest
+    from app import zernio_whatsapp as z
+    monkeypatch.setenv('WHATSAPP_COMMAND_OWNER', '+966500000001')
+    monkeypatch.setenv('OWNER_TOUCH_PAUSE', '1')
+    _fake_inbox(monkeypatch, z, '966511111112')
+    with pytest.raises(z.WhatsAppBlocked):
+        asyncio.run(z.open_conversation(None, z.phone('+966511111112')))

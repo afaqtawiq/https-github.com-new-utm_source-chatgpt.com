@@ -442,6 +442,13 @@ def _human_outgoing(messages, now, hours=12):
     return None
 
 
+def _internal_recipient(target):
+    """The owner's own number (WHATSAPP_COMMAND_OWNER). Staff messages typed in his chat from the office/WhatsApp Web
+    are not a customer takeover: seen 9 Dec 2026, ~30 owner alerts blocked by the 12-hour pause and sent by email."""
+    owner = re.sub(r'\D', '', os.getenv('WHATSAPP_COMMAND_OWNER', ''))[-9:]
+    return bool(owner) and len(owner) == 9 and re.sub(r'\D', '', str(target or ''))[-9:] == owner
+
+
 async def open_conversation(c, target):
     cursor, visited = None, set()
     for _ in range(50):
@@ -457,7 +464,7 @@ async def open_conversation(c, target):
                 messages = await read(c, '/inbox/conversations/' + quote(str(cid), safe='') + '/messages',
                                       {'accountId': account_id(), 'sortOrder': 'desc', 'limit': 100})
                 now = datetime.now(timezone.utc)
-                human = None if _manual_dispatch.get() else _human_outgoing(messages.get('messages', []), now)
+                human = None if (_manual_dispatch.get() or _internal_recipient(target)) else _human_outgoing(messages.get('messages', []), now)
                 if human is not None:
                     # Owner, 8 Dec 2026: «قلنا لك في حالة تدخلنا أوقف الوكيل». A person wrote to this contact from the
                     # WhatsApp Business app or the inbox in the last 12 hours: no automated message goes out.
