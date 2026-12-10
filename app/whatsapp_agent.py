@@ -400,11 +400,43 @@ def customer_declaration_status(sender):
     return '\n'.join(lines)
 
 
+BURST_REPLIES, BURST_MINUTES = 4, 10
+
+
+def reply_burst(job):
+    """True when this number already got BURST_REPLIES sent replies in the last BURST_MINUTES (a bot-to-bot loop)."""
+    import os
+    if os.getenv('WA_BURST_GUARD', '1') != '1':
+        return False
+    try:  # the owner and the team may talk to the agent as fast as they like
+        from app import team, zernio_whatsapp as z
+        digits = re.sub(r'\D', '', str(job.get('sender') or ''))[-9:]
+        if z._internal_recipient(job.get('sender')) or any(re.sub(r'\D', '', n)[-9:] == digits for n in team.team()):
+            return False
+    except Exception as exc:
+        print('WA_AGENT_BURST_TEAM', type(exc).__name__, flush=True)
+    try:
+        with store.database() as c:
+            row = c.execute("""SELECT COUNT(*) AS n FROM whatsapp_agent_jobs WHERE account_id=%s AND sender=%s AND id<>%s
+                AND status='sent' AND completed_at > NOW() - make_interval(mins => %s)""",
+                            (job['account_id'], job['sender'], job['id'], BURST_MINUTES)).fetchone()
+        return int(row['n'] if isinstance(row, dict) else row[0]) >= BURST_REPLIES
+    except Exception as exc:
+        print('WA_AGENT_BURST_CHECK', type(exc).__name__, str(exc)[:120], flush=True)
+        return False
+
+
 async def processing(job):
     jid, lease, data = job['id'], job['lease_token'], job['payload']
     settings = await run_in_threadpool(store.get_settings,job['account_id'])
     if job['account_id'] != z.account_id() or not enabled(settings,job['sender']):
         await run_in_threadpool(store.prepare_reply,jid,lease,terminal_status='blocked',diagnostics={'reason':'scope_changed'})
+        return
+    if await run_in_threadpool(reply_burst, job):
+        # 9 Dec 2026: another company's bot and ours answered each other every minute («Load details… your price?»).
+        # After 4 replies to one number in 10 minutes the agent stays quiet until the burst ends.
+        print('WA_AGENT_BURST', job['sender'][-4:], flush=True)
+        await run_in_threadpool(store.prepare_reply,jid,lease,terminal_status='blocked',diagnostics={'reason':'reply_burst'})
         return
     if data.get('platform_invite'):
         try:  # recorded once per platform; the manager decides whether to register (nothing is sent to the sender)
