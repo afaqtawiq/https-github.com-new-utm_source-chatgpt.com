@@ -175,6 +175,18 @@ DEPARTMENTS = {
         'role': 'تستلم إيميلات البريد الرسمي وتفرزها وتنبه للعاجل، وتجهز الردود والمراسلات مع الوكلاء الملاحيين والعملاء والجهات؛ لا يخرج إيميل إلا بعد «نفذ».',
         'tools': ('mail_inbox', 'mail_open', 'mail_reply', 'mail_sent', 'send_email', 'ask_eta_by_email', 'free_time_extension'),
         'actions': (('📌 تحتاج انتباه', 'وش الإيميلات اللي تحتاج انتباه أو رد؟'), ('📥 بريد اليوم', 'وش وصل على الإيميل اليوم؟'))},
+    'exchange': {
+        'person': 'أمجد', 'model': 'casual_male',
+        'name': 'حسابات الشدريسي (الصرافة والتحاويل)', 'manager': 'محاسب الشدريسي', 'icon': '💱',
+        'aliases': ('الشدريسي', 'حسابات الشدريسي', 'تحاويل شدرة', 'الصرافة', 'التحاويل'),
+        'role': ('أنت أمجد، محاسب حسابات الشدريسي (قرار المالك 13 ديسمبر 2026). مهمتك: من قروب «حسابات الشدريسي» تسجل سعر بيع الريال '
+                 'مقابل الجنيه السوداني، والمبلغ المباع، والمسدد منه، والباقي؛ ومن قروب «تحاويل شدرة» تسجل اسم المحول والمحول إليه '
+                 'والمبلغ وسعر البيع وسعر الشراء، والربح = سعر البيع − سعر الشراء (× المبلغ إذا مكتوب). الرسائل تُقرأ تلقائيًا من القروبين '
+                 'بأداة shadrisi؛ لا تخترع رقمًا غير مكتوب في الرسالة، والقيد الناقص تذكره بالاسم. وترسل كشف الحساب PDF إلى قروب '
+                 '«حسابات تحاويل الشدريسي» بأداة shadrisi (action=send) ويُرسل بعد «نفذ» من المدير فقط. انقل الأرقام كما هي.'),
+        'tools': ('shadrisi',),
+        'actions': (('📒 كشف الشدريسي لهذا الشهر', 'كشف الشدريسي لهذا الشهر'),
+                    ('📤 أرسل الكشف لقروب حسابات تحاويل الشدريسي', 'ارسل كشف الشدريسي لقروب حسابات تحاويل الشدريسي'))},
     'admin': {
         'person': 'هند', 'model': 'classy_female',
         'name': 'الإدارة والموظفين', 'manager': 'مدير الإدارة', 'icon': '🗂️',
@@ -333,6 +345,10 @@ def snapshot(key):
             ('تنتظر رد', "SELECT COUNT(*) FROM mail_agent_items WHERE action IN ('draft','preview','send_failed')"),
             ('عاجلة (3 أيام)', "SELECT COUNT(*) FROM mail_agent_items WHERE urgency='high' AND created_at > NOW() - INTERVAL '3 days'"),
             ('ردود أُرسلت (7 أيام)', "SELECT COUNT(*) FROM mail_agent_items WHERE action IN ('approved_sent','auto_sent') AND updated_at >= %s", (week,)),
+        ],
+        'exchange': [
+            ('قيود بيع هذا الشهر', "SELECT COUNT(*) FROM shadrisi_entries WHERE kind='sale' AND entry_date >= %s", (month,)),
+            ('تحاويل هذا الشهر', "SELECT COUNT(*) FROM shadrisi_entries WHERE kind='transfer' AND entry_date >= %s", (month,)),
         ],
         'admin': [
             ('موظفون مسجلون', 'SELECT COUNT(*) FROM team_employees'),
