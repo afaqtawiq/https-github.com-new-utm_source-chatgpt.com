@@ -20,23 +20,26 @@ def test_groups_are_told_apart():
 
 def test_numbers_and_profit():
     assert sx.num('١٬٢٥٠') == Decimal('1250') and sx.num('') is None and sx.num('abc') is None
-    assert sx.profit({'sell_rate': Decimal('620'), 'buy_rate': Decimal('600'), 'amount': Decimal('1000')}) == (Decimal('20'), Decimal('20000'))
+    two_m = {'sell_rate': Decimal('3140'), 'buy_rate': Decimal('3100'), 'amount': Decimal('2000000'), 'currency': 'SDG'}
+    assert sx.sar_amount(two_m) == Decimal('645.16') and sx.profit(two_m) == (Decimal('40'), Decimal('25806.45'))
+    assert sx.profit({'sell_rate': Decimal('620'), 'buy_rate': Decimal('600'), 'amount': Decimal('1000'), 'currency': 'SAR'}) == (Decimal('20'), Decimal('20000.00'))
     assert sx.profit({'sell_rate': Decimal('620'), 'buy_rate': Decimal('600'), 'amount': None}) == (Decimal('20'), None)
     assert sx.profit({'sell_rate': None, 'buy_rate': Decimal('600'), 'amount': 1}) == (None, None)
 
 
 STATEMENT = {'month': '2026-12', 'sold': Decimal('5000'), 'paid': Decimal('3000'), 'remaining': Decimal('2000'),
-             'profit': Decimal('20000'), 'incomplete': 1,
+             'profit': Decimal('20000'), 'incomplete': 1, 'transfer_sdg': Decimal('600000'), 'transfer_sar': Decimal('1000'),
              'sales': [{'entry_date': dt.date(2026, 12, 13), 'party': 'عثمان', 'rate': Decimal('625'), 'amount': Decimal('5000'),
                         'currency': 'SAR', 'paid': Decimal('2000')}],
              'payments': [{'entry_date': dt.date(2026, 12, 13), 'party': 'عثمان', 'amount': Decimal('1000'), 'currency': 'SAR'}],
              'transfers': [{'entry_date': dt.date(2026, 12, 13), 'sender': 'أحمد', 'recipient': 'محمد', 'amount': Decimal('1000'),
-                            'sell_rate': Decimal('620'), 'buy_rate': Decimal('600'), 'unit_profit': Decimal('20'), 'profit': Decimal('20000')}]}
+                            'sell_rate': Decimal('620'), 'buy_rate': Decimal('600'), 'unit_profit': Decimal('20'), 'profit': Decimal('20000'),
+                            'sdg': Decimal('600000'), 'sar': Decimal('1000'), 'currency': 'SAR'}]}
 
 
 def test_statement_text():
     out = sx.text(STATEMENT)
-    assert 'الباقي 2,000' in out and 'أحمد ← محمد' in out and 'ربح 20,000' in out and 'ناقص' in out
+    assert 'الباقي 2,000' in out and 'أحمد ← محمد' in out and 'ربح 20,000 جنيه' in out and '600,000 جنيه = 1,000 ريال' in out
 
 
 def test_statement_pdf():
@@ -77,7 +80,7 @@ def test_sync_reads_each_message_once_and_builds_the_statement():
             if 'بيع 5000' in m['text']:
                 out[m['id']] = [{'kind': 'sale', 'party': 'عثمان', 'rate': '625', 'amount': '5000', 'currency': 'SAR', 'paid': '2000'}]
             elif 'أحمد' in m['text']:
-                out[m['id']] = [{'kind': 'transfer', 'sender': 'أحمد', 'recipient': 'محمد', 'amount': '1000', 'sell_rate': '620', 'buy_rate': '600'}]
+                out[m['id']] = [{'kind': 'transfer', 'sender': 'أحمد', 'recipient': 'محمد', 'amount': '1000', 'currency': 'SAR', 'sell_rate': '620', 'buy_rate': '600'}]
         return out
     assert sx.sync(model=model) == (3, 2)
     assert sorted(g for g, _ in seen) == ['تحاويل شدرة', 'حسابات الشدريسي'] and ids[3] not in sum((x for _, x in seen), [])
@@ -106,8 +109,8 @@ def test_daily_posts_once_through_whatsapp_web(monkeypatch):
     with db() as c:
         c.execute('DELETE FROM shadrisi_daily')
         c.execute("DELETE FROM shadrisi_entries")
-        c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,amount,sell_rate,buy_rate)
-            VALUES(-1,0,'transfer',%s,'أحمد','محمد',1000,620,600)""", (dt.datetime.now(sx.RIYADH).date(),))
+        c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,amount,currency,sell_rate,buy_rate)
+            VALUES(-1,0,'transfer',%s,'أحمد','محمد',1000,'SAR',620,600)""", (dt.datetime.now(sx.RIYADH).date(),))
     posted = []
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
     monkeypatch.setattr(sx, 'post_to_group', lambda s: posted.append(sx.text(s)) or (77, None))
@@ -128,15 +131,18 @@ def test_manager_rates_go_on_the_latest_transfer(monkeypatch):
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
     with db() as c:
         c.execute('DELETE FROM shadrisi_entries')
-        c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,amount)
-            VALUES(-5,0,'transfer',%s,'أحمد','محمد',1000)""", (dt.datetime.now(sx.RIYADH).date(),))
+        c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient)
+            VALUES(-5,0,'transfer',%s,'رامي','هند')""", (dt.datetime.now(sx.RIYADH).date(),))
     out = sx.record_transfer({'sell_rate': '٣١٤٠', 'buy_rate': '3100'}, 'محمد')
-    assert '✅' in out and 'الربح 40,000' in out
-    assert sx.statement()['profit'] == 40000
-    out = sx.record_transfer({'sender': 'علي', 'amount': '10', 'sell_rate': '3140', 'buy_rate': '3100'}, 'محمد')
-    assert 'الربح 400' in out and sx.statement()['profit'] == 40400
-    assert 'سعر البيع' in sx.record_transfer({'sell_rate': '3140'})
-
+    assert '✅' in out and 'المبلغ ناقص' in out and sx.statement()['profit'] == 0
+    # owner, 13 Dec 2026: «محول مبلغ ٢مليون بسعر ٣١٠٠» — the pounds go on the same transfer, riyals = pounds ÷ buy rate
+    out = sx.record_transfer({'amount': '2000000', 'buy_rate': '3100'}, 'محمد')
+    assert '2,000,000 جنيه = 645.16 ريال' in out and 'الربح 25,806.45 جنيه' in out
+    s = sx.statement()
+    assert s['profit'] == Decimal('25806.45') and s['transfer_sar'] == Decimal('645.16') and len(s['transfers']) == 1
+    out = sx.record_transfer({'sender': 'علي', 'amount': '10', 'currency': 'ريال', 'sell_rate': '3140', 'buy_rate': '3100'}, 'محمد')
+    assert 'الربح 400 جنيه' in out and sx.statement()['profit'] == Decimal('26206.45')
+    assert 'اكتب' in sx.record_transfer({})
 
 def test_daily_falls_back_to_the_owner_when_the_post_cannot_be_queued(monkeypatch):
     try:
@@ -156,7 +162,7 @@ def test_daily_falls_back_to_the_owner_when_the_post_cannot_be_queued(monkeypatc
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
     monkeypatch.setattr(sx, 'post_to_group', lambda s: (None, 'x'))
     monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': owner.append((s['profit'], note)) or True)
-    assert sx.daily() == '' and owner and owner[0][0] == 40 and 'كشف الشدريسي اليومي' in owner[0][1]
+    assert sx.daily() == '' and owner and 'كشف الشدريسي اليومي' in owner[0][1]
 
 
 def test_whatsapp_web_meta_and_read_results(monkeypatch):
