@@ -216,3 +216,20 @@ def test_amjad_is_reached_without_a_colon():
     assert vo.route('امجد ارسل لي الكشف') == ('exchange', 'ارسل لي الكشف')
     assert vo.route('أمجد: كشف') == ('exchange', 'كشف')
     assert vo.route('نورة كلمت العميل') is None and vo.route('امجد') is None
+
+
+def test_whatsapp_command_without_colon_reaches_amjad(monkeypatch):
+    """Owner, 13 Dec 2026: «امجد ارسل لي كشف الحساب» from WhatsApp got no answer — run_agent only routed «اسم:»."""
+    from app import command_agent as ca, virtual_office as vo
+    seen = {}
+    real = ca.run_agent
+
+    def fake(c, raw):
+        if ca.OFFICE.get():
+            seen['key'], seen['raw'] = ca.OFFICE.get()['key'], raw
+            return 'تم'
+        return real(c, raw)
+    monkeypatch.setattr(ca, 'run_agent', fake)
+    monkeypatch.setattr(vo, 'log', lambda *a, **k: None)
+    out = real(None, 'امجد ارسل لي كشف الحساب')
+    assert seen == {'key': 'exchange', 'raw': 'ارسل لي كشف الحساب'} and 'تم' in out

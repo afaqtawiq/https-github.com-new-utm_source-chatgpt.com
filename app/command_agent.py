@@ -1931,8 +1931,10 @@ def run_agent(c, raw):
     attached = '[أرفق' in str(raw or '') or '[هذه شهادة سابر' in str(raw or '')
     if not OFFICE.get() and not dept_prefixed and not attached and command_ai.is_saber_information_question(raw):
         return command_ai.answer_saber_question(raw)
-    if not OFFICE.get() and re.match(r'^\s*(?:يا\s+)?(?:(?:مدير|مديرة|قسم|إدارة|ادارة|اداره)\s|[^:：\n]{2,30}[:：])', str(raw or '')):
+    if not OFFICE.get():
         # Virtual office: «مدير المالية: …» goes to that department manager (its tools, its role, its memory).
+        # Owner (13 Dec 2026): «امجد ارسل لي كشف الحساب» on WhatsApp never reached أمجد — the colon-only gate here
+        # skipped route(), which also accepts «اسم + فعل طلب». route() itself stays conservative.
         from app import virtual_office
         routed = virtual_office.route(raw)
         if routed:
