@@ -12,8 +12,12 @@ text message of the two source groups is read once by the model and turned into 
 Messages without such figures are marked «لا شيء» so they are never read twice. Nothing is invented: a figure the
 message does not state stays empty and the entry is flagged «ناقص».
 
-The statement (PDF) goes to «حسابات تحاويل الشدريسي» only after the manager's «نفذ CODE» — same rule as every send.
+The statement (PDF) goes to «حسابات تحاويل الشدريسي» on request after the manager's «نفذ CODE», and by itself every
+day at 22:00 Riyadh (owner, 13 Dec 2026: «يرسل كشف الحساب يومي الساعة ١٠ مساء بتوقيت الرياض»), once per day.
+
+Profit split (owner, 13 Dec 2026): half to محمد عبدالعزيز, the other half equally to أمل عبدالعزيز، فهد عبدالعزيز، آية محمد عوض.
 """
+import asyncio
 import datetime as dt
 import json
 import os
@@ -25,6 +29,9 @@ RIYADH = dt.timezone(dt.timedelta(hours=3))
 MODEL = os.getenv('COMMAND_AI_MODEL', 'claude-sonnet-5')
 SOURCE = re.compile(r'شدري|شدره|شدرة|shad', re.I)
 _READY = False
+DAILY_HOUR = int(os.getenv('SHADRISI_DAILY_HOUR', '22'))
+OWNER_SHARE = ('محمد عبدالعزيز', Decimal('0.5'))
+OTHERS = ('أمل عبدالعزيز', 'فهد عبدالعزيز', 'آية محمد عوض')
 
 
 def _fold(text):
@@ -60,6 +67,7 @@ def init():
             paid NUMERIC, note TEXT NOT NULL DEFAULT '', source_text TEXT NOT NULL DEFAULT '',
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(group_message_id, seq))''')
         c.execute('CREATE INDEX IF NOT EXISTS shadrisi_entries_date ON shadrisi_entries(entry_date)')
+        c.execute('CREATE TABLE IF NOT EXISTS shadrisi_daily(day DATE PRIMARY KEY, outcome TEXT NOT NULL, sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW())')
     _READY = True
 
 
@@ -165,6 +173,16 @@ def profit(e):
     return unit, (unit * Decimal(e['amount']) if e.get('amount') is not None else None)
 
 
+def split(total):
+    """[(name, amount)]: half to محمد عبدالعزيز, the rest equally to the three others; cents add up to the total."""
+    total = Decimal(total or 0).quantize(Decimal('0.01'))
+    owner = (total * OWNER_SHARE[1]).quantize(Decimal('0.01'))
+    each = ((total - owner) / len(OTHERS)).quantize(Decimal('0.01'))
+    out = [(OWNER_SHARE[0], owner)] + [(n, each) for n in OTHERS]
+    out[-1] = (out[-1][0], total - owner - each * (len(OTHERS) - 1))
+    return out
+
+
 def statement(month_text=''):
     from app.storage import db
     init()
@@ -203,6 +221,7 @@ def text(s):
     for t in s['transfers'][-10:]:
         lines.append(f"• {t['entry_date']} {t['sender'] or '-'} ← {t['recipient'] or '-'}: {_m(t['amount']) or '؟'} — بيع "
                      f"{_m(t['sell_rate']) or '؟'} شراء {_m(t['buy_rate']) or '؟'} — ربح {_m(t['profit'] if t['profit'] is not None else t['unit_profit']) or '؟'}")
+    lines.append('توزيع الأرباح: ' + '، '.join(f'{n} {_m(v)}' for n, v in split(s['profit'])))
     if s['incomplete']:
         lines.append(f"⚠️ {s['incomplete']} قيد ناقص رقم (السعر أو المبلغ غير مكتوب في الرسالة).")
     return '\n'.join(lines)
@@ -292,6 +311,8 @@ def pdf(s):
             _m(t['profit'] if t['profit'] is not None else t['unit_profit'])] for i, t in enumerate(s['transfers'], 1)],
           [0.5, 1.3, 2, 2, 1.4, 1.2, 1.2, 1.4])
     say(f"إجمالي ربح التحاويل: {_m(s['profit'])}")
+    table(['الشريك', 'النسبة', 'نصيبه من الربح'],
+          [[n, '50%' if i == 0 else 'ثلث النصف الباقي', _m(v)] for i, (n, v) in enumerate(split(s['profit']))], [2.5, 2, 1.8])
     if s['incomplete']:
         say(f"تنبيه: {s['incomplete']} قيد ناقص رقم في الرسالة الأصلية.", font)
     doc.save()
@@ -332,16 +353,82 @@ def prepare_send(month_text, make_code):
     return body + f"\n\n📤 جاهز إرسال الكشف (PDF) إلى قروب «{hits[0][1]}».\nللإرسال اكتب: نفذ {code}"
 
 
+def _caption(s):
+    return (f"كشف حسابات الشدريسي {s['month']} — المباع {_m(s['sold'])}، المسدد {_m(s['paid'])}، الباقي {_m(s['remaining'])} — "
+            f"ربح التحاويل {_m(s['profit'])} (" + '، '.join(f'{n} {_m(v)}' for n, v in split(s['profit'])) + ')')
+
+
 def execute(action):
     from app import statement_groups
     from app.transport_desk import run_async
     s = statement(action['month'])
     content = pdf(s)
-    caption = (f"كشف حسابات الشدريسي {s['month']} — المباع {_m(s['sold'])}، المسدد {_m(s['paid'])}، "
-               f"الباقي {_m(s['remaining'])} — ربح التحاويل {_m(s['profit'])}")
+    caption = _caption(s)
     try:
         run_async(lambda: statement_groups.send_pdf(action['conversation'], content, f"Shadrisi-{s['month']}.pdf", caption),
                   timeout=90)
     except Exception as exc:
         return f"⚠️ لم يُرسل الكشف إلى قروب «{action['group']}»: {str(exc)[:200] or type(exc).__name__}"
     return f"✅ أرسل أمجد كشف الشدريسي لشهر {s['month']} (PDF) إلى قروب «{action['group']}»."
+
+
+def daily():
+    """22:00 Riyadh: sync, then post this month's statement to «حسابات تحاويل الشدريسي» once per day.
+    Returns a note for the owner when something stopped the send, else ''."""
+    from app import statement_groups
+    from app.storage import db
+    from app.transport_desk import run_async
+    init()
+    today = dt.datetime.now(RIYADH).date()
+    with db() as c:
+        if not c.execute("INSERT INTO shadrisi_daily(day,outcome) VALUES(%s,'started') ON CONFLICT(day) DO NOTHING RETURNING day",
+                         (today,)).fetchone():
+            return ''                                   # already done today (restart or second replica)
+    try:
+        sync()
+    except Exception as exc:
+        print('SHADRISI_SYNC', type(exc).__name__, str(exc)[:160], flush=True)
+    s = statement(today.strftime('%Y-%m'))
+
+    def done(outcome, note=''):
+        with db() as c:
+            c.execute('UPDATE shadrisi_daily SET outcome=%s, sent_at=NOW() WHERE day=%s', (outcome[:200], today))
+        return note
+    if not (s['sales'] or s['payments'] or s['transfers']):
+        return done('empty')
+    try:
+        found = run_async(statement_groups.groups, timeout=60)
+    except Exception as exc:
+        return done('groups failed', f'⚠️ أمجد: تعذر الوصول لقروبات واتساب ({type(exc).__name__})، فما أُرسل كشف الشدريسي اليوم.')
+    hits = [(cid, n) for cid, n in found if group_kind(n) == 'statement']
+    if len(hits) != 1:
+        return done('no group', '⚠️ أمجد: ما لقيت قروب «حسابات تحاويل الشدريسي» في محادثات رقم الوكيل، فما أُرسل الكشف اليومي. '
+                    'أضف رقم الوكيل للقروب ويكتب فيه أحد الأعضاء رسالة.')
+    try:
+        run_async(lambda: statement_groups.send_pdf(hits[0][0], pdf(s), f"Shadrisi-{today.isoformat()}.pdf", _caption(s)), timeout=90)
+    except Exception as exc:
+        return done('send failed', f"⚠️ أمجد: لم يُرسل كشف الشدريسي اليومي: {str(exc)[:160] or type(exc).__name__}")
+    return done('sent')
+
+
+def register_worker(app):
+    async def loop():
+        from starlette.concurrency import run_in_threadpool
+        await asyncio.sleep(150)
+        while True:
+            try:
+                now = dt.datetime.now(RIYADH)
+                if now.hour == DAILY_HOUR:
+                    note = await run_in_threadpool(daily)
+                    if note:
+                        from app.owner_briefing import deliver
+                        await deliver(note)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print('SHADRISI_DAILY', type(exc).__name__, str(exc)[:160], flush=True)
+            await asyncio.sleep(300)
+
+    @app.on_event('startup')
+    async def start():
+        app.state.shadrisi_worker = asyncio.create_task(loop())

@@ -58,6 +58,7 @@ def test_sync_reads_each_message_once_and_builds_the_statement():
     now = dt.datetime.now(dt.timezone.utc)
     with db() as c:
         c.execute("DELETE FROM shadrisi_entries")
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'shadrisi-test-%%'")
         ids = []
         for i, (group, text) in enumerate((('حسابات الشدريسي', 'بيع 5000 ريال لعثمان بسعر 625 استلمنا 2000'),
                                            ('تحاويل شدرة', 'من أحمد إلى محمد 1000 ريال بيع 620 شراء 600'),
@@ -82,3 +83,42 @@ def test_sync_reads_each_message_once_and_builds_the_statement():
     assert sx.sync(model=model) == (0, 0)          # nothing is read twice
     s = sx.statement()
     assert s['sold'] == 5000 and s['paid'] == 2000 and s['remaining'] == 3000 and s['profit'] == 20000
+
+
+def test_profit_split_half_then_thirds():
+    parts = dict(sx.split(Decimal('1000')))
+    assert parts == {'محمد عبدالعزيز': Decimal('500.00'), 'أمل عبدالعزيز': Decimal('166.67'), 'فهد عبدالعزيز': Decimal('166.67'),
+                     'آية محمد عوض': Decimal('166.66')}
+    assert sum(v for _, v in sx.split(Decimal('20000'))) == Decimal('20000')
+    assert 'محمد عبدالعزيز 10,000' in sx.text(STATEMENT)
+
+
+def test_daily_sends_once_to_the_statement_group(monkeypatch):
+    try:
+        from app.storage import db
+        from app import group_watch, statement_groups
+        group_watch.init()
+    except Exception as exc:
+        pytest.skip(f'database unavailable: {type(exc).__name__}')
+    pytest.importorskip('reportlab')
+    sx._READY = False
+    sx.init()
+    with db() as c:
+        c.execute('DELETE FROM shadrisi_daily')
+        c.execute("DELETE FROM shadrisi_entries")
+        c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,amount,sell_rate,buy_rate)
+            VALUES(-1,0,'transfer',%s,'أحمد','محمد',1000,620,600)""", (dt.datetime.now(sx.RIYADH).date(),))
+    sent = []
+
+    async def groups():
+        return [('g1', 'حسابات تحاويل الشدريسي'), ('g2', 'حسابات الشدريسي'), ('g3', 'تحاويل شدرة')]
+
+    async def send_pdf(cid, content, name, caption):
+        sent.append((cid, content[:5], caption))
+        return 'm1'
+    monkeypatch.setattr(statement_groups, 'groups', groups)
+    monkeypatch.setattr(statement_groups, 'send_pdf', send_pdf)
+    monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
+    assert sx.daily() == '' and len(sent) == 1
+    assert sent[0][0] == 'g1' and sent[0][1] == b'%PDF-' and 'محمد عبدالعزيز 10,000' in sent[0][2]
+    assert sx.daily() == '' and len(sent) == 1        # once per day
