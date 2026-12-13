@@ -92,8 +92,9 @@ PROMPT = """أنت أمجد، محاسب صرافة. تقرأ رسائل قرو�
 - إذا القروب «حسابات الشدريسي»: كل عملية بيع ريال سعودي مقابل جنيه سوداني = {{"kind":"sale","party":اسم المشتري إن ذُكر,
   "rate":سعر البيع (جنيه لكل ريال),"amount":المبلغ المباع,"currency":"SAR" أو "SDG" حسب المكتوب,"paid":المسدد منه إن ذُكر}}.
   سداد لاحق على مبيعات سابقة = {{"kind":"payment","party":..,"amount":المبلغ المسدد,"currency":..}}.
-- إذا القروب «تحاويل شدرة»: كل تحويل = {{"kind":"transfer","sender":اسم المحول,"recipient":اسم المحول إليه,"amount":المبلغ,
-  "currency":..,"sell_rate":سعر البيع,"buy_rate":سعر الشراء}}.
+- إذا القروب «تحاويل شدرة»: كل تحويل أو إشعار تحويل (إشعار بنكي/بنكك/فوري بمبلغ محوّل بالجنيه السوداني) =
+  {{"kind":"transfer","sender":اسم المحول,"recipient":اسم المحول إليه,"amount":المبلغ المحوّل,"currency":"SDG" للجنيه (الافتراضي في
+  الإشعارات) أو "SAR" إذا مكتوب ريال,"sell_rate":سعر البيع إن ذُكر,"buy_rate":سعر الشراء إن ذُكر}}.
 أي رقم غير مكتوب في الرسالة اتركه null. الأرقام كما هي (1.250 بالآلاف = 1250 إذا السياق مبلغ). رسالة بلا قيد = [].
 أعد JSON فقط: {{"items":[{{"id":رقم الرسالة,"entries":[...]}}]}}"""
 
@@ -170,12 +171,25 @@ def _period(text):
     return start, end
 
 
+def sar_amount(e, exact=False):
+    """Riyals of a transfer: the SDG amount ÷ the buy rate (owner, 13 Dec 2026), or the amount itself when it is in SAR."""
+    if e.get('amount') is None:
+        return None
+    if str(e.get('currency') or '').upper() == 'SAR':
+        return Decimal(e['amount'])
+    if not e.get('buy_rate'):
+        return None
+    sar = Decimal(e['amount']) / Decimal(e['buy_rate'])
+    return sar if exact else sar.quantize(Decimal('0.01'))
+
+
 def profit(e):
-    """(per unit, total): sell − buy, × amount when the amount is known."""
+    """(per riyal, total) in Sudanese pounds: sell − buy, × the riyals of the transfer when they are known."""
     if e.get('sell_rate') is None or e.get('buy_rate') is None:
         return None, None
     unit = Decimal(e['sell_rate']) - Decimal(e['buy_rate'])
-    return unit, (unit * Decimal(e['amount']) if e.get('amount') is not None else None)
+    sar = sar_amount(e, exact=True)
+    return unit, ((unit * sar).quantize(Decimal('0.01')) if sar is not None else None)
 
 
 def record_transfer(a, actor=''):
@@ -185,18 +199,23 @@ def record_transfer(a, actor=''):
     from app.storage import db
     init()
     sell, buy = num(a.get('sell_rate')), num(a.get('buy_rate'))
-    if sell is None or buy is None:
-        return 'اكتب سعر البيع وسعر الشراء، مثل: «سجل التحويل سعر البيع 3140 وسعر الشراء 3100».'
     today = dt.datetime.now(RIYADH).date()
     amount = num(a.get('amount'))
-    if a.get('sender') or amount is not None:
+    currency = 'SAR' if re.search(r'sar|ريال|ر\.?س', str(a.get('currency') or ''), re.I) else 'SDG'
+    if a.get('sender'):
+        if sell is None or buy is None:
+            return 'اكتب سعر البيع وسعر الشراء للتحويل الجديد.'
+    elif sell is None and buy is None and amount is None:
+        return 'اكتب المبلغ أو سعر البيع وسعر الشراء، مثل: «التحويل 2 مليون جنيه بسعر شراء 3100».'
+    if a.get('sender'):
         mid = -int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
         with db() as c:
             c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,amount,currency,
                 sell_rate,buy_rate,note) VALUES(%s,0,'transfer',%s,%s,%s,%s,%s,%s,%s,%s)""",
                       (mid, today, str(a.get('sender') or '')[:120], str(a.get('recipient') or '')[:120], amount,
-                       str(a.get('currency') or '')[:8], sell, buy, ('سجله ' + actor)[:120]))
-        e = {'sender': a.get('sender'), 'recipient': a.get('recipient'), 'amount': amount, 'sell_rate': sell, 'buy_rate': buy}
+                       currency, sell, buy, ('سجله ' + actor)[:120]))
+        e = {'sender': a.get('sender'), 'recipient': a.get('recipient'), 'amount': amount, 'currency': currency,
+             'sell_rate': sell, 'buy_rate': buy}
     else:
         try:
             sync()
@@ -204,18 +223,33 @@ def record_transfer(a, actor=''):
             print('SHADRISI_SYNC', type(exc).__name__, str(exc)[:160], flush=True)
         with db() as c:
             row = c.execute("""SELECT * FROM shadrisi_entries WHERE kind='transfer'
-                ORDER BY (entry_date=%s) DESC, (sell_rate IS NULL OR buy_rate IS NULL) DESC, group_message_id DESC, seq DESC
+                ORDER BY (entry_date=%s) DESC, (sell_rate IS NULL OR buy_rate IS NULL OR amount IS NULL) DESC, group_message_id DESC, seq DESC
                 LIMIT 1""", (today,)).fetchone()
-            if not row or (row['entry_date'] != today and row['sell_rate'] is not None):
+            if not row or (row['entry_date'] != today and row['sell_rate'] is not None and row['amount'] is not None):
                 return ('ما لقيت تحويلًا جديدًا من قروب «تحاويل شدرة» عند رقم الوكيل. تأكد أن رقم الوكيل عضو في القروب، '
                         'أو اكتب التحويل كاملًا: المحول والمحول إليه والمبلغ وسعر البيع وسعر الشراء.')
-            c.execute('UPDATE shadrisi_entries SET sell_rate=%s, buy_rate=%s, note=%s WHERE id=%s',
-                      (sell, buy, ('الأسعار من ' + actor)[:120], row['id']))
-            e = dict(row, sell_rate=sell, buy_rate=buy)
+            e = dict(row)
+            if sell is not None:
+                e['sell_rate'] = sell
+            if buy is not None:
+                e['buy_rate'] = buy
+            if amount is not None:
+                e['amount'], e['currency'] = amount, currency
+            c.execute('UPDATE shadrisi_entries SET sell_rate=%s, buy_rate=%s, amount=%s, currency=%s, note=%s WHERE id=%s',
+                      (e['sell_rate'], e['buy_rate'], e['amount'], e['currency'] or '', ('عدّله ' + actor)[:120], row['id']))
     unit, total = profit(e)
-    return (f"✅ سجلت التحويل: {e.get('sender') or '-'} ← {e.get('recipient') or '-'}، المبلغ {_m(e.get('amount')) or 'غير مكتوب'}، "
-            f"سعر البيع {_m(sell)}، سعر الشراء {_m(buy)}، الربح {_m(total if total is not None else unit)}"
-            + ('' if total is not None else ' للوحدة (المبلغ غير مكتوب في الرسالة)') + '.')
+    return (f"✅ سجلت التحويل: {e.get('sender') or '-'} ← {e.get('recipient') or '-'}، {_amounts(e)}، "
+            f"سعر البيع {_m(e.get('sell_rate')) or '؟'}، سعر الشراء {_m(e.get('buy_rate')) or '؟'}، "
+            + (f"الربح {_m(total)} جنيه" if total is not None else f"الربح {_m(unit) or '؟'} جنيه للريال (المبلغ ناقص)") + '.')
+
+
+def _amounts(e):
+    sar = sar_amount(e)
+    if e.get('amount') is None:
+        return 'المبلغ غير مكتوب'
+    if str(e.get('currency') or '').upper() == 'SAR':
+        return f"المبلغ {_m(e['amount'])} ريال"
+    return f"المبلغ {_m(e['amount'])} جنيه = {_m(sar) or '؟'} ريال"
 
 
 def split(total):
@@ -242,11 +276,15 @@ def statement(month_text=''):
     paid = sum((r['paid'] or 0) for r in sales) + sum((r['amount'] or 0) for r in payments)
     for t in transfers:
         t['unit_profit'], t['profit'] = profit(t)
+        t['sar'] = sar_amount(t)
+        t['sdg'] = t['amount'] if str(t.get('currency') or '').upper() != 'SAR' else (
+            t['amount'] * t['buy_rate'] if t.get('amount') is not None and t.get('buy_rate') else None)
     return {'month': start.strftime('%Y-%m'), 'sales': sales, 'payments': payments, 'transfers': transfers,
             'sold': Decimal(sold), 'paid': Decimal(paid), 'remaining': Decimal(sold) - Decimal(paid),
-            'profit': sum((t['profit'] if t['profit'] is not None else (t['unit_profit'] or 0)) for t in transfers),
+            'profit': sum((t['profit'] or 0) for t in transfers),
+            'transfer_sdg': sum((t['sdg'] or 0) for t in transfers), 'transfer_sar': sum((t['sar'] or 0) for t in transfers),
             'incomplete': sum(1 for r in sales if r['rate'] is None or r['amount'] is None)
-                          + sum(1 for t in transfers if t['unit_profit'] is None)}
+                          + sum(1 for t in transfers if t['profit'] is None)}
 
 
 def _m(v):
@@ -262,13 +300,15 @@ def text(s):
                      f"{r['currency']} — مسدد {_m(r['paid']) or 0} — باقي {_m(rest) or '؟'}")
     if s['payments']:
         lines.append(f"سدادات لاحقة: {len(s['payments'])} بمجموع {_m(sum((p['amount'] or 0) for p in s['payments']))}")
-    lines.append(f"التحاويل: {len(s['transfers'])} — الربح {_m(s['profit'])}")
+    lines.append(f"التحاويل: {len(s['transfers'])} — المحوّل {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — "
+                 f"الربح {_m(s['profit'])} جنيه")
     for t in s['transfers'][-10:]:
-        lines.append(f"• {t['entry_date']} {t['sender'] or '-'} ← {t['recipient'] or '-'}: {_m(t['amount']) or '؟'} — بيع "
-                     f"{_m(t['sell_rate']) or '؟'} شراء {_m(t['buy_rate']) or '؟'} — ربح {_m(t['profit'] if t['profit'] is not None else t['unit_profit']) or '؟'}")
-    lines.append('توزيع الأرباح: ' + '، '.join(f'{n} {_m(v)}' for n, v in split(s['profit'])))
+        lines.append(f"• {t['entry_date']} {t['sender'] or '-'} ← {t['recipient'] or '-'}: {_m(t['sdg']) or '؟'} جنيه = "
+                     f"{_m(t['sar']) or '؟'} ريال — بيع {_m(t['sell_rate']) or '؟'} شراء {_m(t['buy_rate']) or '؟'} — "
+                     f"ربح {_m(t['profit']) or '؟'} جنيه")
+    lines.append('توزيع الأرباح (جنيه): ' + '، '.join(f'{n} {_m(v)}' for n, v in split(s['profit'])))
     if s['incomplete']:
-        lines.append(f"⚠️ {s['incomplete']} قيد ناقص رقم (السعر أو المبلغ غير مكتوب في الرسالة).")
+        lines.append(f"⚠️ {s['incomplete']} قيد ناقص رقم (السعر أو المبلغ غير مكتوب)؛ ربحه غير محسوب في الإجمالي.")
     return '\n'.join(lines)
 
 
@@ -350,13 +390,13 @@ def pdf(s):
               [0.5, 1.3, 2.5, 1.5, 0.8])
     say(f"إجمالي المباع {_m(s['sold'])} — المسدد {_m(s['paid'])} — الباقي {_m(s['remaining'])}")
     state['y'] -= 8
-    say('التحاويل (قروب تحاويل شدرة) — الربح = سعر البيع − سعر الشراء')
-    table(['#', 'التاريخ', 'المحول', 'المحول إليه', 'المبلغ', 'سعر البيع', 'سعر الشراء', 'الربح'],
-          [[i, t['entry_date'], t['sender'] or '-', t['recipient'] or '-', _m(t['amount']), _m(t['sell_rate']), _m(t['buy_rate']),
-            _m(t['profit'] if t['profit'] is not None else t['unit_profit'])] for i, t in enumerate(s['transfers'], 1)],
-          [0.5, 1.3, 2, 2, 1.4, 1.2, 1.2, 1.4])
-    say(f"إجمالي ربح التحاويل: {_m(s['profit'])}")
-    table(['الشريك', 'النسبة', 'نصيبه من الربح'],
+    say('التحاويل (قروب تحاويل شدرة) — الريال = الجنيه ÷ سعر الشراء، والربح = (سعر البيع − سعر الشراء) × الريال')
+    table(['#', 'التاريخ', 'المحول', 'المحول إليه', 'المبلغ جنيه', 'المبلغ ريال', 'سعر البيع', 'سعر الشراء', 'الربح جنيه'],
+          [[i, t['entry_date'], t['sender'] or '-', t['recipient'] or '-', _m(t['sdg']), _m(t['sar']), _m(t['sell_rate']),
+            _m(t['buy_rate']), _m(t['profit'])] for i, t in enumerate(s['transfers'], 1)],
+          [0.5, 1.2, 1.8, 1.8, 1.6, 1.3, 1.1, 1.1, 1.4])
+    say(f"إجمالي المحوّل: {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — إجمالي الربح: {_m(s['profit'])} جنيه")
+    table(['الشريك', 'النسبة', 'نصيبه من الربح (جنيه)'],
           [[n, '50%' if i == 0 else 'ثلث النصف الباقي', _m(v)] for i, (n, v) in enumerate(split(s['profit']))], [2.5, 2, 1.8])
     if s['incomplete']:
         say(f"تنبيه: {s['incomplete']} قيد ناقص رقم في الرسالة الأصلية.", font)
@@ -428,7 +468,8 @@ def prepare_send(month_text, make_code):
 
 def _caption(s):
     return (f"كشف حسابات الشدريسي {s['month']} — المباع {_m(s['sold'])}، المسدد {_m(s['paid'])}، الباقي {_m(s['remaining'])} — "
-            f"ربح التحاويل {_m(s['profit'])} (" + '، '.join(f'{n} {_m(v)}' for n, v in split(s['profit'])) + ')')
+            f"تحاويل {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — الربح {_m(s['profit'])} جنيه ("
+            + '، '.join(f'{n} {_m(v)}' for n, v in split(s['profit'])) + ')')
 
 
 def to_owner(month_text=''):
