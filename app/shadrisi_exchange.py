@@ -173,6 +173,46 @@ def profit(e):
     return unit, (unit * Decimal(e['amount']) if e.get('amount') is not None else None)
 
 
+def record_transfer(a, actor=''):
+    """Manager's own transfer rates (owner, 13 Dec 2026: «سجل التحويل الجا الآن سعر البيع ٣١٤٠ وسعر الشراء ٣١٠٠»).
+    With sender/amount: a new entry. Without them: the rates go on the latest transfer read from «تحاويل شدرة»
+    (after reading the new messages) — first one still without rates, today's first."""
+    from app.storage import db
+    init()
+    sell, buy = num(a.get('sell_rate')), num(a.get('buy_rate'))
+    if sell is None or buy is None:
+        return 'اكتب سعر البيع وسعر الشراء، مثل: «سجل التحويل سعر البيع 3140 وسعر الشراء 3100».'
+    today = dt.datetime.now(RIYADH).date()
+    amount = num(a.get('amount'))
+    if a.get('sender') or amount is not None:
+        mid = -int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+        with db() as c:
+            c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,amount,currency,
+                sell_rate,buy_rate,note) VALUES(%s,0,'transfer',%s,%s,%s,%s,%s,%s,%s,%s)""",
+                      (mid, today, str(a.get('sender') or '')[:120], str(a.get('recipient') or '')[:120], amount,
+                       str(a.get('currency') or '')[:8], sell, buy, ('سجله ' + actor)[:120]))
+        e = {'sender': a.get('sender'), 'recipient': a.get('recipient'), 'amount': amount, 'sell_rate': sell, 'buy_rate': buy}
+    else:
+        try:
+            sync()
+        except Exception as exc:
+            print('SHADRISI_SYNC', type(exc).__name__, str(exc)[:160], flush=True)
+        with db() as c:
+            row = c.execute("""SELECT * FROM shadrisi_entries WHERE kind='transfer'
+                ORDER BY (entry_date=%s) DESC, (sell_rate IS NULL OR buy_rate IS NULL) DESC, group_message_id DESC, seq DESC
+                LIMIT 1""", (today,)).fetchone()
+            if not row or (row['entry_date'] != today and row['sell_rate'] is not None):
+                return ('ما لقيت تحويلًا جديدًا من قروب «تحاويل شدرة» عند رقم الوكيل. تأكد أن رقم الوكيل عضو في القروب، '
+                        'أو اكتب التحويل كاملًا: المحول والمحول إليه والمبلغ وسعر البيع وسعر الشراء.')
+            c.execute('UPDATE shadrisi_entries SET sell_rate=%s, buy_rate=%s, note=%s WHERE id=%s',
+                      (sell, buy, ('الأسعار من ' + actor)[:120], row['id']))
+            e = dict(row, sell_rate=sell, buy_rate=buy)
+    unit, total = profit(e)
+    return (f"✅ سجلت التحويل: {e.get('sender') or '-'} ← {e.get('recipient') or '-'}، المبلغ {_m(e.get('amount')) or 'غير مكتوب'}، "
+            f"سعر البيع {_m(sell)}، سعر الشراء {_m(buy)}، الربح {_m(total if total is not None else unit)}"
+            + ('' if total is not None else ' للوحدة (المبلغ غير مكتوب في الرسالة)') + '.')
+
+
 def split(total):
     """[(name, amount)]: half to محمد عبدالعزيز, the rest equally to the three others; cents add up to the total."""
     total = Decimal(total or 0).quantize(Decimal('0.01'))

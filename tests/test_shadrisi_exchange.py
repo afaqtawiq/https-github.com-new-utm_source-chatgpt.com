@@ -122,3 +122,25 @@ def test_daily_sends_once_to_the_statement_group(monkeypatch):
     assert sx.daily() == '' and len(sent) == 1
     assert sent[0][0] == 'g1' and sent[0][1] == b'%PDF-' and 'محمد عبدالعزيز 10,000' in sent[0][2]
     assert sx.daily() == '' and len(sent) == 1        # once per day
+
+
+def test_manager_rates_go_on_the_latest_transfer(monkeypatch):
+    try:
+        from app.storage import db
+        from app import group_watch
+        group_watch.init()
+    except Exception as exc:
+        pytest.skip(f'database unavailable: {type(exc).__name__}')
+    sx._READY = False
+    sx.init()
+    monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
+    with db() as c:
+        c.execute('DELETE FROM shadrisi_entries')
+        c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,amount)
+            VALUES(-5,0,'transfer',%s,'أحمد','محمد',1000)""", (dt.datetime.now(sx.RIYADH).date(),))
+    out = sx.record_transfer({'sell_rate': '٣١٤٠', 'buy_rate': '3100'}, 'محمد')
+    assert '✅' in out and 'الربح 40,000' in out
+    assert sx.statement()['profit'] == 40000
+    out = sx.record_transfer({'sender': 'علي', 'amount': '10', 'sell_rate': '3140', 'buy_rate': '3100'}, 'محمد')
+    assert 'الربح 400' in out and sx.statement()['profit'] == 40400
+    assert 'سعر البيع' in sx.record_transfer({'sell_rate': '3140'})
