@@ -431,6 +431,17 @@ def _caption(s):
             f"ربح التحاويل {_m(s['profit'])} (" + '، '.join(f'{n} {_m(v)}' for n, v in split(s['profit'])) + ')')
 
 
+def to_owner(month_text=''):
+    """«ارسل لي الكشف»: the statement PDF straight to the owner's chat with the agent (internal, no code)."""
+    body = report(month_text)
+    s = statement(month_text)
+    if not (s['sales'] or s['payments'] or s['transfers']):
+        return body
+    if send_to_owner(s, '📒 أمجد — كشف الشدريسي'):
+        return body + '\n\n📎 أرسلت لك الكشف PDF في محادثتك مع الوكيل على الواتساب.'
+    return body + '\n\n⚠️ ما قدرت أرسل PDF لمحادثتك مع الوكيل (المحادثة غير معروفة أو نافذة الـ24 ساعة مقفلة). أرسل أي رسالة للوكيل ثم اطلب مرة ثانية.'
+
+
 def post_to_group(s):
     """Queue the statement text in «حسابات تحاويل الشدريسي» through WhatsApp Web on the work computer (the agent's
     number). Returns (task id or None, error). A failed post sends the PDF to the owner (post_failed)."""

@@ -189,3 +189,13 @@ def test_whatsapp_web_meta_and_read_results(monkeypatch):
         rows = c.execute("SELECT * FROM whatsapp_group_messages WHERE message_id LIKE 'waweb:%%'").fetchall()
     assert len(rows) == 1 and rows[0]['group_name'] == 'تحاويل شدرة' and rows[0]['sender_name'] == 'رامي' and len(synced) == 2
     assert sx.group_kind(rows[0]['group_name']) == 'transfers'
+
+
+def test_to_owner_sends_the_pdf(monkeypatch):
+    monkeypatch.setattr(sx, 'report', lambda m='': 'نص')
+    monkeypatch.setattr(sx, 'statement', lambda m='': STATEMENT)
+    got = []
+    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': got.append(note) or True)
+    assert 'أرسلت لك الكشف PDF' in sx.to_owner() and got
+    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': False)
+    assert 'ما قدرت' in sx.to_owner()
