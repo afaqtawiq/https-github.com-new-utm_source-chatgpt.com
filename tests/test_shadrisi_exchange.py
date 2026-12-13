@@ -233,3 +233,21 @@ def test_whatsapp_command_without_colon_reaches_amjad(monkeypatch):
     monkeypatch.setattr(vo, 'log', lambda *a, **k: None)
     out = real(None, 'امجد ارسل لي كشف الحساب')
     assert seen == {'key': 'exchange', 'raw': 'ارسل لي كشف الحساب'} and 'تم' in out
+
+
+def test_manager_records_a_riyal_sale_with_its_pound_total():
+    """Owner, 13 Dec 2026: «سجل بيع ٥ الف ريال راشد النصري بسعر ٣١٤٠ بتاريخ اليوم ويسجل اجمالي المبلغ جنيه»."""
+    from app.storage import db
+    sx.init()
+    with db() as c:
+        c.execute("DELETE FROM shadrisi_entries WHERE party='راشد النصري (اختبار)'")
+    out = sx.record_sale({'party': 'راشد النصري (اختبار)', 'amount': '٥٠٠٠', 'rate': '٣١٤٠', 'date': 'اليوم'}, 'محمد')
+    assert '15,700,000 جنيه' in out and '5,000 ريال' in out, out
+    s = sx.statement()
+    row = [r for r in s['sales'] if r['party'] == 'راشد النصري (اختبار)'][0]
+    assert row['sdg'] == Decimal('15700000.00') and row['currency'] == 'SAR'
+    assert '15,700,000 جنيه' in sx.text(s) and sx.pdf(s)[:4] == b'%PDF'
+    assert 'اكتب' in sx.record_sale({'party': 'x', 'amount': '100'})
+    assert sx._day('13/12/2026') == dt.date(2026, 12, 13)
+    with db() as c:
+        c.execute("DELETE FROM shadrisi_entries WHERE party='راشد النصري (اختبار)'")
