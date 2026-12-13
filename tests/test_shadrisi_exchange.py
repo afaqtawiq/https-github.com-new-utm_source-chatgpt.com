@@ -15,6 +15,7 @@ def test_groups_are_told_apart():
     assert sx.group_kind('تحاويل شدرة') == 'transfers'
     assert sx.group_kind('حسابات تحاويل الشدريسي') == 'statement'
     assert sx.group_kind('قروب الياسمين') is None
+    assert sx.group_kind('حساب تحويلات الشدريسى') == 'statement' and sx.group_kind('تحويل شدره') == 'transfers'
 
 
 def test_numbers_and_profit():
@@ -106,6 +107,7 @@ def test_daily_sends_once_to_the_statement_group(monkeypatch):
     with db() as c:
         c.execute('DELETE FROM shadrisi_daily')
         c.execute("DELETE FROM shadrisi_entries")
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'shadrisi-test-%%'")
         c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,amount,sell_rate,buy_rate)
             VALUES(-1,0,'transfer',%s,'أحمد','محمد',1000,620,600)""", (dt.datetime.now(sx.RIYADH).date(),))
     sent = []

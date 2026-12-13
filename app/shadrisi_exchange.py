@@ -44,7 +44,8 @@ def group_kind(name):
     n = _fold(name)
     if not SOURCE.search(n):
         return None
-    accounts, transfers = 'حسابات' in n, ('تحاويل' in n or 'تحويلات' in n)
+    accounts = 'حساب' in n
+    transfers = any(w in n for w in ('تحاويل', 'تحويلات', 'تحويل', 'حوالات', 'حواله'))
     if accounts and transfers:
         return 'statement'
     if accounts:
@@ -373,6 +374,40 @@ def report(month_text='', model=None):
     return head + text(s)
 
 
+def statement_group():
+    """(conversation_id, name, note): the «حسابات تحاويل الشدريسي» group from the agent's WhatsApp groups, plus the groups
+    already seen in stored group messages (a group the agent administers is there even if the inbox list misses it)."""
+    from app import statement_groups
+    from app.storage import db
+    from app.transport_desk import run_async
+    found, err = [], ''
+    try:
+        found = list(run_async(statement_groups.groups, timeout=60))
+    except Exception as exc:
+        err = type(exc).__name__
+    try:
+        with db() as c:
+            found += [(r['conversation_id'], r['group_name']) for r in c.execute(
+                """SELECT DISTINCT ON (conversation_id) conversation_id, group_name FROM whatsapp_group_messages
+                   WHERE group_name ~* 'شدري|شدره|شدرة|shad' ORDER BY conversation_id, id DESC""").fetchall()]
+    except Exception as exc:
+        err = err or type(exc).__name__
+    hits = {}
+    for cid, name in found:
+        if cid and group_kind(name) == 'statement':
+            hits[cid] = name
+    if len(hits) == 1:
+        cid, name = next(iter(hits.items()))
+        return cid, name, ''
+    seen = sorted({n for _, n in found if n and SOURCE.search(_fold(n))})
+    if hits:
+        return None, '', 'فيه أكثر من قروب يطابق «حسابات تحاويل الشدريسي»: ' + '، '.join(f'«{n}»' for n in hits.values())
+    return None, '', ('ما لقيت قروب «حسابات تحاويل الشدريسي» عند رقم الوكيل'
+                      + (f' (تعذر قراءة قائمة القروبات: {err})' if err else '') + '. '
+                      + ('قروبات الشدريسي الظاهرة للوكيل: ' + '، '.join(f'«{n}»' for n in seen) + '. ' if seen else '')
+                      + 'القروب يظهر للوكيل بعد ما يكتب فيه أي عضو رسالة بعد إضافة الرقم.')
+
+
 def prepare_send(month_text, make_code):
     """Statement → «حسابات تحاويل الشدريسي» group: returns the «نفذ» text; nothing is sent here."""
     from app import statement_groups
@@ -381,16 +416,11 @@ def prepare_send(month_text, make_code):
     s = statement(month_text)
     if not (s['sales'] or s['payments'] or s['transfers']):
         return body
-    try:
-        found = run_async(statement_groups.groups, timeout=60)
-    except Exception as exc:
-        return f'تعذر الاطلاع على قروبات واتساب الآن ({type(exc).__name__})؛ لم يُرسل شيء.'
-    hits = [(cid, n) for cid, n in found if group_kind(n) == 'statement']
-    if len(hits) != 1:
-        return body + ('\n\nلم أجد قروب «حسابات تحاويل الشدريسي» في محادثات رقم الوكيل. أضف رقم الوكيل للقروب '
-                       'ويكتب فيه أحد الأعضاء رسالة واحدة حتى يظهر.' if not hits else '\n\nفيه أكثر من قروب بنفس الاسم؛ لم أجهز الإرسال.')
-    code = make_code({'tool': 'shadrisi_send', 'month': s['month'], 'conversation': hits[0][0], 'group': hits[0][1][:120]})
-    return body + f"\n\n📤 جاهز إرسال الكشف (PDF) إلى قروب «{hits[0][1]}».\nللإرسال اكتب: نفذ {code}"
+    cid, name, note = statement_group()
+    if not cid:
+        return body + '\n\n⚠️ لم يُجهز الإرسال: ' + note
+    code = make_code({'tool': 'shadrisi_send', 'month': s['month'], 'conversation': cid, 'group': name[:120]})
+    return body + f"\n\n📤 جاهز إرسال الكشف (PDF) إلى قروب «{name}».\nللإرسال اكتب: نفذ {code}"
 
 
 def _caption(s):
@@ -436,16 +466,11 @@ def daily():
         return note
     if not (s['sales'] or s['payments'] or s['transfers']):
         return done('empty')
+    cid, name, note = statement_group()
+    if not cid:
+        return done('no group', '⚠️ أمجد: ما أُرسل كشف الشدريسي اليومي. ' + note)
     try:
-        found = run_async(statement_groups.groups, timeout=60)
-    except Exception as exc:
-        return done('groups failed', f'⚠️ أمجد: تعذر الوصول لقروبات واتساب ({type(exc).__name__})، فما أُرسل كشف الشدريسي اليوم.')
-    hits = [(cid, n) for cid, n in found if group_kind(n) == 'statement']
-    if len(hits) != 1:
-        return done('no group', '⚠️ أمجد: ما لقيت قروب «حسابات تحاويل الشدريسي» في محادثات رقم الوكيل، فما أُرسل الكشف اليومي. '
-                    'أضف رقم الوكيل للقروب ويكتب فيه أحد الأعضاء رسالة.')
-    try:
-        run_async(lambda: statement_groups.send_pdf(hits[0][0], pdf(s), f"Shadrisi-{today.isoformat()}.pdf", _caption(s)), timeout=90)
+        run_async(lambda: statement_groups.send_pdf(cid, pdf(s), f"Shadrisi-{today.isoformat()}.pdf", _caption(s)), timeout=90)
     except Exception as exc:
         return done('send failed', f"⚠️ أمجد: لم يُرسل كشف الشدريسي اليومي: {str(exc)[:160] or type(exc).__name__}")
     return done('sent')
