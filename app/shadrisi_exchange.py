@@ -437,7 +437,9 @@ def to_owner(month_text=''):
     s = statement(month_text)
     if not (s['sales'] or s['payments'] or s['transfers']):
         return body
-    if send_to_owner(s, '📒 أمجد — كشف الشدريسي'):
+    ok = send_to_owner(s, '📒 أمجد — كشف الشدريسي')
+    print('SHADRISI_TO_OWNER', ok, flush=True)
+    if ok:
         return body + '\n\n📎 أرسلت لك الكشف PDF في محادثتك مع الوكيل على الواتساب.'
     return body + '\n\n⚠️ ما قدرت أرسل PDF لمحادثتك مع الوكيل (المحادثة غير معروفة أو نافذة الـ24 ساعة مقفلة). أرسل أي رسالة للوكيل ثم اطلب مرة ثانية.'
 
@@ -483,6 +485,7 @@ def send_to_owner(s, note=''):
     from app.virtual_office import owner_chat
     chat = owner_chat()
     if not chat or not chat[1]:
+        print('SHADRISI_OWNER_PDF', 'no owner chat', flush=True)
         return False
     content = pdf(s)
     caption = (note + '\n' if note else '') + _caption(s)
@@ -497,7 +500,10 @@ def send_to_owner(s, note=''):
     except Exception as exc:
         print('SHADRISI_OWNER_PDF', type(exc).__name__, str(exc)[:160], flush=True)
         return False
-    return isinstance(result, dict) and result.get('status') in ('sent', 'accepted', 'public_link_warning')
+    ok = isinstance(result, dict) and result.get('status') in ('sent', 'accepted', 'public_link_warning')
+    if not ok:
+        print('SHADRISI_OWNER_PDF', 'not accepted', str(result)[:200], flush=True)
+    return ok
 
 
 def daily():
@@ -522,11 +528,12 @@ def daily():
         return note
     if not (s['sales'] or s['payments'] or s['transfers']):
         return done('empty')
+    # Owner (13 Dec 2026): «يرسل لي انا» — the PDF always reaches him; the group post rides on the work computer.
+    sent = send_to_owner(s, '📒 أمجد — كشف الشدريسي اليومي')
     tid, err = post_to_group(s)
-    if tid:
-        return done(f'queued {tid}')
-    sent = send_to_owner(s, '📒 أمجد — كشف الشدريسي اليومي. ما قدرت أنزله في القروب، حوّله لقروب «حسابات تحاويل الشدريسي».')
-    return done('owner' if sent else 'failed', '' if sent else f'⚠️ أمجد: ما أُرسل كشف الشدريسي اليومي ({err}).')
+    print('SHADRISI_DAILY_SENT', 'owner' if sent else 'owner-failed', tid or err, flush=True)
+    return done(('owner ' if sent else 'no-owner ') + str(tid or err),
+                '' if sent else '⚠️ أمجد: ما قدرت أرسل لك كشف الشدريسي اليومي PDF (محادثتك مع الوكيل غير متاحة).\n\n' + text(s))
 
 
 READ_EVERY = dt.timedelta(minutes=int(os.getenv('SHADRISI_READ_MINUTES', '10')))

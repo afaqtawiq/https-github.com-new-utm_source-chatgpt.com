@@ -111,6 +111,7 @@ def test_daily_posts_once_through_whatsapp_web(monkeypatch):
     posted = []
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
     monkeypatch.setattr(sx, 'post_to_group', lambda s: posted.append(sx.text(s)) or (77, None))
+    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': True)
     assert sx.daily() == '' and len(posted) == 1 and 'محمد عبدالعزيز 10,000' in posted[0]
     assert sx.daily() == '' and len(posted) == 1        # once per day
 
