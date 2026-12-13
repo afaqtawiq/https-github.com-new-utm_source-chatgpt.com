@@ -251,3 +251,22 @@ def test_manager_records_a_riyal_sale_with_its_pound_total():
     assert sx._day('13/12/2026') == dt.date(2026, 12, 13)
     with db() as c:
         c.execute("DELETE FROM shadrisi_entries WHERE party='راشد النصري (اختبار)'")
+
+
+def test_transfers_come_out_of_the_pounds_sold(monkeypatch):
+    """Owner, 13 Dec 2026: a second transfer of 4,300,000 pounds with no rates; both transfers are taken from the pounds sold
+    and the pound balance is shown."""
+    from app.storage import db
+    sx.init()
+    tag = 'مرتضى (اختبار)'
+    with db() as c:
+        c.execute("DELETE FROM shadrisi_entries WHERE party=%s OR sender=%s", (tag, tag))
+    before = sx.statement()
+    sx.record_sale({'party': tag, 'amount': '5000', 'rate': '3140'}, 'محمد')
+    out = sx.record_transfer({'sender': tag, 'recipient': tag, 'amount': '4300000', 'currency': 'جنيه'}, 'محمد')
+    assert out.startswith('✅') and '4,300,000 جنيه' in out, out
+    s = sx.statement()
+    assert s['balance_sdg'] - before['balance_sdg'] == Decimal('15700000') - Decimal('4300000')
+    assert 'رصيد الجنيه' in sx.text(s) and sx.pdf(s)[:4] == b'%PDF'
+    with db() as c:
+        c.execute("DELETE FROM shadrisi_entries WHERE party=%s OR sender=%s", (tag, tag))
