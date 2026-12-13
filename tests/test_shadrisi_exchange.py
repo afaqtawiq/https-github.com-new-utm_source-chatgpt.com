@@ -59,7 +59,7 @@ def test_sync_reads_each_message_once_and_builds_the_statement():
     now = dt.datetime.now(dt.timezone.utc)
     with db() as c:
         c.execute("DELETE FROM shadrisi_entries")
-        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'shadrisi-test-%%'")
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'shadrisi-test-%%' OR message_id LIKE 'waweb:%%'")
         ids = []
         for i, (group, text) in enumerate((('حسابات الشدريسي', 'بيع 5000 ريال لعثمان بسعر 625 استلمنا 2000'),
                                            ('تحاويل شدرة', 'من أحمد إلى محمد 1000 ريال بيع 620 شراء 600'),
@@ -94,36 +94,25 @@ def test_profit_split_half_then_thirds():
     assert 'محمد عبدالعزيز 10,000' in sx.text(STATEMENT)
 
 
-def test_daily_sends_once_to_the_statement_group(monkeypatch):
+def test_daily_posts_once_through_whatsapp_web(monkeypatch):
     try:
         from app.storage import db
-        from app import group_watch, statement_groups
+        from app import group_watch
         group_watch.init()
     except Exception as exc:
         pytest.skip(f'database unavailable: {type(exc).__name__}')
-    pytest.importorskip('reportlab')
     sx._READY = False
     sx.init()
     with db() as c:
         c.execute('DELETE FROM shadrisi_daily')
         c.execute("DELETE FROM shadrisi_entries")
-        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'shadrisi-test-%%'")
         c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,amount,sell_rate,buy_rate)
             VALUES(-1,0,'transfer',%s,'أحمد','محمد',1000,620,600)""", (dt.datetime.now(sx.RIYADH).date(),))
-    sent = []
-
-    async def groups():
-        return [('g1', 'حسابات تحاويل الشدريسي'), ('g2', 'حسابات الشدريسي'), ('g3', 'تحاويل شدرة')]
-
-    async def send_pdf(cid, content, name, caption):
-        sent.append((cid, content[:5], caption))
-        return 'm1'
-    monkeypatch.setattr(statement_groups, 'groups', groups)
-    monkeypatch.setattr(statement_groups, 'send_pdf', send_pdf)
+    posted = []
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
-    assert sx.daily() == '' and len(sent) == 1
-    assert sent[0][0] == 'g1' and sent[0][1] == b'%PDF-' and 'محمد عبدالعزيز 10,000' in sent[0][2]
-    assert sx.daily() == '' and len(sent) == 1        # once per day
+    monkeypatch.setattr(sx, 'post_to_group', lambda s: posted.append(sx.text(s)) or (77, None))
+    assert sx.daily() == '' and len(posted) == 1 and 'محمد عبدالعزيز 10,000' in posted[0]
+    assert sx.daily() == '' and len(posted) == 1        # once per day
 
 
 def test_manager_rates_go_on_the_latest_transfer(monkeypatch):
@@ -146,3 +135,67 @@ def test_manager_rates_go_on_the_latest_transfer(monkeypatch):
     out = sx.record_transfer({'sender': 'علي', 'amount': '10', 'sell_rate': '3140', 'buy_rate': '3100'}, 'محمد')
     assert 'الربح 400' in out and sx.statement()['profit'] == 40400
     assert 'سعر البيع' in sx.record_transfer({'sell_rate': '3140'})
+
+
+def test_daily_falls_back_to_the_owner_when_the_post_cannot_be_queued(monkeypatch):
+    try:
+        from app.storage import db
+        from app import group_watch
+        group_watch.init()
+    except Exception as exc:
+        pytest.skip(f'database unavailable: {type(exc).__name__}')
+    sx._READY = False
+    sx.init()
+    with db() as c:
+        c.execute('DELETE FROM shadrisi_daily')
+        c.execute("DELETE FROM shadrisi_entries")
+        c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,sell_rate,buy_rate)
+            VALUES(-2,0,'transfer',%s,'رامي','هند',3140,3100)""", (dt.datetime.now(sx.RIYADH).date(),))
+    owner = []
+    monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
+    monkeypatch.setattr(sx, 'post_to_group', lambda s: (None, 'x'))
+    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': owner.append((s['profit'], note)) or True)
+    assert sx.daily() == '' and owner and owner[0][0] == 40 and 'حوّله' in owner[0][1]
+
+
+def test_whatsapp_web_meta_and_read_results(monkeypatch):
+    now = dt.datetime(2026, 12, 13, 21, 30, tzinfo=sx.RIYADH)
+    at, who = sx.parse_meta('[9:19 م, 13\u200f/12\u200f/2026] ابوالعيال: ', now)
+    assert (at.hour, at.minute, at.day, at.month, who) == (21, 19, 13, 12, 'ابوالعيال')
+    at, who = sx.parse_meta('[٠٩:٠٥, ١٢/١٣/٢٠٢٦] Rami: ', now)
+    assert (at.day, at.month, at.hour, who) == (13, 12, 9, 'Rami')
+    try:
+        from app.storage import db
+        from app import agent_runner, group_watch
+        group_watch.init()
+        agent_runner.init()
+    except Exception as exc:
+        pytest.skip(f'database unavailable: {type(exc).__name__}')
+    import json as _json
+    sx._READY = False
+    sx.init()
+    data = _json.dumps([{'group': 'تحاويل شدرة', 'messages': [{'id': 'true_1@g.us_ABC', 'meta': '[9:19 م, 13/12/2026] رامي: ',
+                                                               'text': 'حوالة 500 لهند', 'media': 0}]}], ensure_ascii=False).encode()
+    with db() as c:
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'waweb:%%'")
+        tid, _ = agent_runner.create_task('wa_group_read', {'groups': ['تحاويل شدر']}, 'test')
+        c.execute("""INSERT INTO runner_files(task_id,name,mime,size,sha256,verified,data,created_at)
+            VALUES(%s,'wa_groups.txt','text/plain',%s,%s,true,%s,NOW())""", (tid, len(data), 'x' * 64, data))
+    synced = []
+    monkeypatch.setattr(sx, 'sync', lambda **k: synced.append(1) or (1, 1))
+    sx.after_read(tid)
+    sx.after_read(tid)
+    with db() as c:
+        rows = c.execute("SELECT * FROM whatsapp_group_messages WHERE message_id LIKE 'waweb:%%'").fetchall()
+    assert len(rows) == 1 and rows[0]['group_name'] == 'تحاويل شدرة' and rows[0]['sender_name'] == 'رامي' and len(synced) == 2
+    assert sx.group_kind(rows[0]['group_name']) == 'transfers'
+
+
+def test_to_owner_sends_the_pdf(monkeypatch):
+    monkeypatch.setattr(sx, 'report', lambda m='': 'نص')
+    monkeypatch.setattr(sx, 'statement', lambda m='': STATEMENT)
+    got = []
+    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': got.append(note) or True)
+    assert 'أرسلت لك الكشف PDF' in sx.to_owner() and got
+    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': False)
+    assert 'ما قدرت' in sx.to_owner()

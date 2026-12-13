@@ -373,6 +373,62 @@ class Task:
         self.step('✍️ كتبت رسالة المكتب في القروب')
         return True
 
+    WA_READ_JS = """() => {
+      const out = [];
+      for (const row of document.querySelectorAll('#main [data-id]')) {
+        const meta = row.querySelector('[data-pre-plain-text]');
+        if (!meta) continue;
+        const text = Array.from(row.querySelectorAll('span.selectable-text')).map(s => s.innerText).join('\\n').trim();
+        const media = row.querySelector('img[src^="blob:"], [data-icon="audio-play"], [data-icon="document"]') ? 1 : 0;
+        if (!text && !media) continue;
+        out.push({id: row.getAttribute('data-id'), meta: meta.getAttribute('data-pre-plain-text'), text, media});
+      }
+      return out;
+    }"""
+
+    def do_wa_group_read(self):
+        """Read the latest messages of named WhatsApp groups from WhatsApp Web, read-only (owner, 13 Dec 2026: أمجد
+        «لازم يقرا القروبات عشان يقدر يجمع المعلومات»). Nothing is typed in a group; only the group is opened."""
+        groups = [str(g)[:60] for g in (self.params.get('groups') or []) if str(g).strip()][:6]
+        if not groups:
+            raise ValueError('لا توجد قروبات للقراءة.')
+        page = next((p for p in self.context.pages if 'web.whatsapp.com' in (p.url or '')), None)
+        if page is None:
+            page = self.open('https://web.whatsapp.com/')
+        else:
+            page.bring_to_front()
+        for _ in range(40):
+            self.poll()
+            if page.locator('#pane-side').count():
+                break
+            self.wait(page, 1.5)
+        else:
+            raise ValueError('واتساب ويب غير مسجّل الدخول على جهاز العمل: امسح رمز QR من جوال رقم الوكيل في نافذة كروم الخاصة بالبرنامج.')
+        result = []
+        for group in groups:
+            title = page.locator('#pane-side span[title*="' + group + '"]')
+            if not title.count():
+                search = page.locator('#side div[contenteditable="true"]').first
+                search.click(timeout=8000)
+                page.keyboard.press('Control+A')
+                page.keyboard.insert_text(group)
+                self.wait(page, 2.5)
+                title = page.locator('#pane-side span[title*="' + group + '"]')
+            if not title.count():
+                self.step('ما لقيت قروب «' + group + '» في واتساب ويب', False)
+                continue
+            name = title.first.get_attribute('title') or group
+            title.first.click(timeout=8000)
+            self.wait(page, 3)
+            msgs = page.evaluate(self.WA_READ_JS) or []
+            result.append({'group': name, 'messages': msgs[-60:]})
+            self.step('📖 قرأت ' + str(len(msgs[-60:])) + ' رسالة من قروب «' + name + '»')
+        if not result:
+            raise ValueError('ما لقيت أي قروب من القروبات المطلوبة في واتساب ويب.')
+        path = self.dir / 'wa_groups.txt'
+        path.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+        return self.upload(path)
+
     def do_read_page(self):
         page = self.open(self.params['url'])
         tracking = self.params.get('purpose') == 'tracking'

@@ -32,6 +32,10 @@ _READY = False
 DAILY_HOUR = int(os.getenv('SHADRISI_DAILY_HOUR', '22'))
 OWNER_SHARE = ('محمد عبدالعزيز', Decimal('0.5'))
 OTHERS = ('أمل عبدالعزيز', 'فهد عبدالعزيز', 'آية محمد عوض')
+# The agent's number is a WhatsApp Business App (coexistence) number: the Zernio API cannot see its groups, so the
+# groups are read and written through WhatsApp Web on the work computer (owner, 13 Dec 2026).
+READ_GROUPS = ('حسابات الشدريسي', 'تحاويل شدر')
+STATEMENT_GROUP = 'حسابات تحاويل الشدريسي'
 
 
 def _fold(text):
@@ -363,14 +367,18 @@ def pdf(s):
 def report(month_text='', model=None):
     """Sync the new group messages, then the statement as text for the manager."""
     try:
+        request_read()
+    except Exception as exc:
+        print('SHADRISI_READ_REQUEST', type(exc).__name__, str(exc)[:120], flush=True)
+    try:
         read, stored = sync(model=model)
         head = f'قرأت {read} رسالة جديدة وسجلت {stored} قيد.\n' if read else ''
     except Exception as exc:
         head = f'⚠️ تعذر قراءة الرسائل الجديدة الآن ({type(exc).__name__})؛ الكشف من القيود المسجلة.\n'
     s = statement(month_text)
     if not (s['sales'] or s['payments'] or s['transfers']):
-        return head + (f"لا توجد قيود للشدريسي في {s['month']}. رقم الوكيل لازم يكون عضوًا في قروب «حسابات الشدريسي» "
-                       'وقروب «تحاويل شدرة» حتى تصله الرسائل.')
+        return head + (f"لا توجد قيود للشدريسي في {s['month']}. أقرأ القروبات من واتساب ويب على جهاز العمل كل 10 دقائق، "
+                       'فلازم برنامج جهاز العمل شغال وواتساب ويب مسجّل برقم الوكيل.')
     return head + text(s)
 
 
@@ -405,22 +413,17 @@ def statement_group():
     return None, '', ('ما لقيت قروب «حسابات تحاويل الشدريسي» عند رقم الوكيل'
                       + (f' (تعذر قراءة قائمة القروبات: {err})' if err else '') + '. '
                       + ('قروبات الشدريسي الظاهرة للوكيل: ' + '، '.join(f'«{n}»' for n in seen) + '. ' if seen else '')
-                      + 'القروب يظهر للوكيل بعد ما يكتب فيه أي عضو رسالة بعد إضافة الرقم.')
+                      + 'مزود واتساب الوكيل (Zernio) ما يعرض حاليًا أي قروب لرقم الوكيل، فالقراءة من القروبات والإرسال لها متوقفان حتى يظهر القروب عنده.')
 
 
 def prepare_send(month_text, make_code):
-    """Statement → «حسابات تحاويل الشدريسي» group: returns the «نفذ» text; nothing is sent here."""
-    from app import statement_groups
-    from app.transport_desk import run_async
+    """Statement → «حسابات تحاويل الشدريسي»: returns the «نفذ» text; nothing is sent here."""
     body = report(month_text)
     s = statement(month_text)
     if not (s['sales'] or s['payments'] or s['transfers']):
         return body
-    cid, name, note = statement_group()
-    if not cid:
-        return body + '\n\n⚠️ لم يُجهز الإرسال: ' + note
-    code = make_code({'tool': 'shadrisi_send', 'month': s['month'], 'conversation': cid, 'group': name[:120]})
-    return body + f"\n\n📤 جاهز إرسال الكشف (PDF) إلى قروب «{name}».\nللإرسال اكتب: نفذ {code}"
+    code = make_code({'tool': 'shadrisi_send', 'month': s['month'], 'group': STATEMENT_GROUP})
+    return body + f"\n\n📤 جاهز إرسال الكشف إلى قروب «{STATEMENT_GROUP}» من واتساب ويب على جهاز العمل.\nللإرسال اكتب: نفذ {code}"
 
 
 def _caption(s):
@@ -428,26 +431,79 @@ def _caption(s):
             f"ربح التحاويل {_m(s['profit'])} (" + '، '.join(f'{n} {_m(v)}' for n, v in split(s['profit'])) + ')')
 
 
+def to_owner(month_text=''):
+    """«ارسل لي الكشف»: the statement PDF straight to the owner's chat with the agent (internal, no code)."""
+    body = report(month_text)
+    s = statement(month_text)
+    if not (s['sales'] or s['payments'] or s['transfers']):
+        return body
+    if send_to_owner(s, '📒 أمجد — كشف الشدريسي'):
+        return body + '\n\n📎 أرسلت لك الكشف PDF في محادثتك مع الوكيل على الواتساب.'
+    return body + '\n\n⚠️ ما قدرت أرسل PDF لمحادثتك مع الوكيل (المحادثة غير معروفة أو نافذة الـ24 ساعة مقفلة). أرسل أي رسالة للوكيل ثم اطلب مرة ثانية.'
+
+
+def post_to_group(s):
+    """Queue the statement text in «حسابات تحاويل الشدريسي» through WhatsApp Web on the work computer (the agent's
+    number). Returns (task id or None, error). A failed post sends the PDF to the owner (post_failed)."""
+    from app import agent_runner
+    tid, err = agent_runner.create_task('wa_group_post', {'group': STATEMENT_GROUP, 'text': text(s)[:3800], 'purpose': 'shadrisi'},
+                                        'تلقائي')
+    return tid, err
+
+
+def post_failed():
+    """WhatsApp Web could not post the statement: the PDF goes to the owner's chat with the agent instead."""
+    s = statement()
+    if not send_to_owner(s, '📒 أمجد — ما قدرت أنزل كشف الشدريسي في القروب (جهاز العمل أو واتساب ويب غير جاهز). حوّله للقروب.'):
+        try:
+            from app.owner_briefing import deliver
+            from app.transport_desk import run_async
+            run_async(lambda: deliver('⚠️ أمجد: ما أُرسل كشف الشدريسي — جهاز العمل/واتساب ويب غير جاهز، ومحادثتك مع الوكيل غير متاحة لإرسال PDF.\n\n'
+                                      + text(s)), timeout=60)
+        except Exception as exc:
+            print('SHADRISI_POST_FAILED', type(exc).__name__, str(exc)[:160], flush=True)
+
+
 def execute(action):
-    from app import statement_groups
-    from app.transport_desk import run_async
     s = statement(action['month'])
+    tid, err = post_to_group(s)
+    if not tid:
+        sent = send_to_owner(s, '📒 أمجد — كشف الشدريسي. حوّله للقروب.')
+        return f"⚠️ ما قدرت أجهز الكتابة في القروب ({err})." + (' أرسلت لك الكشف PDF في محادثتك مع الوكيل.' if sent else '')
+    return (f"✅ أمجد بيكتب كشف الشدريسي لشهر {s['month']} في قروب «{STATEMENT_GROUP}» من واتساب ويب على جهاز العمل (مهمة {tid}). "
+            'إذا ما قدر، يوصلك الكشف PDF في محادثتك مع الوكيل.')
+
+
+def send_to_owner(s, note=''):
+    """The statement PDF to the owner's own chat with the agent, to forward to the group himself. True when accepted."""
+    import hashlib
+    import secrets
+    from app import zernio_whatsapp as z
+    from app.transport_desk import run_async
+    from app.virtual_office import owner_chat
+    chat = owner_chat()
+    if not chat or not chat[1]:
+        return False
     content = pdf(s)
-    caption = _caption(s)
+    caption = (note + '\n' if note else '') + _caption(s)
+    key = 'wa-document-' + hashlib.sha256(content + str(chat[1]).encode() + secrets.token_bytes(8)).hexdigest()
+
+    async def go():
+        with z.dispatch_guard(lambda: None):
+            return await z.send_document(chat[0], content, f"Shadrisi-{s['month']}.pdf", caption[:1000],
+                                         expected_account=z.account_id(), expected_conversation=str(chat[1]), idempotency_key=key)
     try:
-        run_async(lambda: statement_groups.send_pdf(action['conversation'], content, f"Shadrisi-{s['month']}.pdf", caption),
-                  timeout=90)
+        result = run_async(go, timeout=90)
     except Exception as exc:
-        return f"⚠️ لم يُرسل الكشف إلى قروب «{action['group']}»: {str(exc)[:200] or type(exc).__name__}"
-    return f"✅ أرسل أمجد كشف الشدريسي لشهر {s['month']} (PDF) إلى قروب «{action['group']}»."
+        print('SHADRISI_OWNER_PDF', type(exc).__name__, str(exc)[:160], flush=True)
+        return False
+    return isinstance(result, dict) and result.get('status') in ('sent', 'accepted', 'public_link_warning')
 
 
 def daily():
-    """22:00 Riyadh: sync, then post this month's statement to «حسابات تحاويل الشدريسي» once per day.
-    Returns a note for the owner when something stopped the send, else ''."""
-    from app import statement_groups
+    """22:00 Riyadh: this month's statement to «حسابات تحاويل الشدريسي» once per day (WhatsApp Web on the work
+    computer; the owner gets the PDF when that fails). Returns a note for the owner, else ''."""
     from app.storage import db
-    from app.transport_desk import run_async
     init()
     today = dt.datetime.now(RIYADH).date()
     with db() as c:
@@ -466,14 +522,77 @@ def daily():
         return note
     if not (s['sales'] or s['payments'] or s['transfers']):
         return done('empty')
-    cid, name, note = statement_group()
-    if not cid:
-        return done('no group', '⚠️ أمجد: ما أُرسل كشف الشدريسي اليومي. ' + note)
+    tid, err = post_to_group(s)
+    if tid:
+        return done(f'queued {tid}')
+    sent = send_to_owner(s, '📒 أمجد — كشف الشدريسي اليومي. ما قدرت أنزله في القروب، حوّله لقروب «حسابات تحاويل الشدريسي».')
+    return done('owner' if sent else 'failed', '' if sent else f'⚠️ أمجد: ما أُرسل كشف الشدريسي اليومي ({err}).')
+
+
+READ_EVERY = dt.timedelta(minutes=int(os.getenv('SHADRISI_READ_MINUTES', '10')))
+
+
+def request_read(force=False):
+    """Queue one read-only WhatsApp Web read of the two source groups, unless one is pending or ran recently."""
+    from app import agent_runner
+    from app.storage import db
+    with db() as c:
+        busy = c.execute("""SELECT 1 FROM runner_tasks WHERE kind='wa_group_read' AND (status IN ('queued','running')
+            OR (%s = FALSE AND created_at > NOW() - %s)) LIMIT 1""", (force, READ_EVERY)).fetchone()
+    if busy:
+        return None
+    tid, _ = agent_runner.create_task('wa_group_read', {'groups': list(READ_GROUPS)}, 'تلقائي')
+    return tid
+
+
+META = re.compile(r'\[(\d{1,2}):(\d{2})\s*(ص|م|AM|PM|am|pm)?\s*,\s*(\d{1,2})/(\d{1,2})/(\d{4})\]\s*(.*?):\s*$')
+
+
+def parse_meta(meta, now=None):
+    """WhatsApp Web «[9:19 م, 13/12/2026] ابوالعيال: » → (aware datetime, sender name)."""
+    now = now or dt.datetime.now(RIYADH)
+    t = str(meta or '').translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
+    t = re.sub(r'[\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', t)
+    m = META.search(t)
+    if not m:
+        return now, ''
+    hour, minute, ap, a, b, year = int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), int(m.group(5)), int(m.group(6))
+    if ap in ('م', 'PM', 'pm') and hour < 12:
+        hour += 12
+    if ap in ('ص', 'AM', 'am') and hour == 12:
+        hour = 0
+    for day, month in ((a, b), (b, a)):
+        try:
+            at = dt.datetime(year, month, day, hour, minute, tzinfo=RIYADH)
+        except ValueError:
+            continue
+        if at <= now + dt.timedelta(days=1):
+            return at, m.group(7).strip()
+    return now, m.group(7).strip()
+
+
+def after_read(tid):
+    """A finished WhatsApp Web read: store the messages as group messages (once each), then record the entries."""
+    from app import group_watch
+    from app.storage import db
     try:
-        run_async(lambda: statement_groups.send_pdf(cid, pdf(s), f"Shadrisi-{today.isoformat()}.pdf", _caption(s)), timeout=90)
+        with db() as c:
+            row = c.execute("""SELECT data FROM runner_files WHERE task_id=%s AND mime='text/plain' ORDER BY id DESC LIMIT 1""",
+                            (tid,)).fetchone()
+        groups = json.loads(bytes(row['data']).decode('utf-8')) if row else []
+        new = 0
+        for g in groups if isinstance(groups, list) else []:
+            name = str(g.get('group') or '')[:200]
+            for m in g.get('messages') or []:
+                if not isinstance(m, dict) or not m.get('id'):
+                    continue
+                at, who = parse_meta(m.get('meta'))
+                new += bool(group_watch.store('waweb', 'waweb:' + name, name, 'waweb:' + str(m['id'])[:200], 'incoming', '',
+                                              who, str(m.get('text') or ''), int(m.get('media') or 0), at))
+        read, stored = sync()
+        print('SHADRISI_READ', tid, new, read, stored, flush=True)
     except Exception as exc:
-        return done('send failed', f"⚠️ أمجد: لم يُرسل كشف الشدريسي اليومي: {str(exc)[:160] or type(exc).__name__}")
-    return done('sent')
+        print('SHADRISI_READ', tid, type(exc).__name__, str(exc)[:160], flush=True)
 
 
 def register_worker(app):
@@ -483,6 +602,7 @@ def register_worker(app):
         while True:
             try:
                 now = dt.datetime.now(RIYADH)
+                await run_in_threadpool(request_read)
                 if now.hour == DAILY_HOUR:
                     note = await run_in_threadpool(daily)
                     if note:

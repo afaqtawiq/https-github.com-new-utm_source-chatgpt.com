@@ -131,8 +131,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'container': {'type': 'string'}, 'amount': {'type': 'string'}, 'days': {'type': 'string'}, 'returned_on': {'type': 'string'}}, 'required': ['container', 'amount']}},
     {'name': 'statement_to_group', 'description': 'Send a party monthly account statement as a PDF to that party WhatsApp GROUP (e.g. قروب الياسمين). Finds the group among the agent number WhatsApp conversations, prepares the statement and returns a «نفذ» code; it is sent only after the manager confirms. party = الياسمين / عمران / سلة الرحائب; month YYYY-MM (default current); group = part of the group name if the manager names it. e.g. «أرسل كشف الياسمين لقروب الياسمين», «ارسلي كشف عمران للقروب».',
      'input_schema': {'type': 'object', 'properties': {'party': {'type': 'string'}, 'month': {'type': 'string'}, 'group': {'type': 'string'}}, 'required': ['party']}},
-    {'name': 'shadrisi', 'description': 'أمجد — حسابات الشدريسي: reads the WhatsApp groups «حسابات الشدريسي» (SAR sold for Sudanese pound: sale rate, amount sold, amount paid, remaining) and «تحاويل شدرة» (sender, recipient, amount, sell rate, buy rate; profit = sell − buy, × amount), records every new message once, and returns the month statement. action = report (default) | send (prepare the statement PDF for the group «حسابات تحاويل الشدريسي» with a «نفذ» code — manager only) | record (manager gives a transfer sell_rate and buy_rate: with sender/recipient/amount a new transfer is recorded; without them the rates go on the latest transfer read from «تحاويل شدرة»). For «سجل التحويل … وارسل الكشف» call record first, then send. month YYYY-MM (default current). e.g. «كشف الشدريسي», «ارسل كشف الشدريسي للقروب», «سجل التحويل الجا الآن سعر البيع 3140 وسعر الشراء 3100».',
-     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['report', 'send', 'record']}, 'month': {'type': 'string'},
+    {'name': 'shadrisi', 'description': 'أمجد — حسابات الشدريسي: reads the WhatsApp groups «حسابات الشدريسي» (SAR sold for Sudanese pound: sale rate, amount sold, amount paid, remaining) and «تحاويل شدرة» (sender, recipient, amount, sell rate, buy rate; profit = sell − buy, × amount), records every new message once, and returns the month statement. action = report (default) | send (prepare the statement PDF for the group «حسابات تحاويل الشدريسي» with a «نفذ» code — manager only) | record (manager gives a transfer sell_rate and buy_rate: with sender/recipient/amount a new transfer is recorded; without them the rates go on the latest transfer read from «تحاويل شدرة»). to_me (the statement PDF straight to the manager in his own WhatsApp chat with the agent, no code: «ارسل لي الكشف»). For «سجل التحويل … وارسل الكشف» call record first, then send. month YYYY-MM (default current). e.g. «كشف الشدريسي», «ارسل كشف الشدريسي للقروب», «سجل التحويل الجا الآن سعر البيع 3140 وسعر الشراء 3100».',
+     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['report', 'send', 'record', 'to_me']}, 'month': {'type': 'string'},
                                                        'sender': {'type': 'string'}, 'recipient': {'type': 'string'}, 'amount': {'type': 'string'},
                                                        'currency': {'type': 'string'}, 'sell_rate': {'type': 'string'}, 'buy_rate': {'type': 'string'}}}},
     {'name': 'office_report', 'description': 'Virtual office: live numbers of every department (clearance, transport, containers & shipping lines, finance, sales & marketing, customer service, administration) or of one department. Use for «تقرير الأقسام», «وضع المكتب», «أرقام قسم النقل». To talk to a department manager the owner writes «مدير المالية: …».',
@@ -1297,6 +1297,10 @@ def tool_shadrisi(c, a):
         if not _member().get('manager'):
             return 'تسجيل أسعار التحويل للمدير فقط.'
         return shadrisi_exchange.record_transfer(a, _member().get('name') or '')
+    if a.get('action') == 'to_me':
+        if not _member().get('manager'):
+            return 'إرسال الكشف للمدير فقط.'
+        return shadrisi_exchange.to_owner(a.get('month') or '')
     if a.get('action') == 'send':
         if not _member().get('manager'):
             return 'إرسال الكشف للقروب للمدير فقط.'
