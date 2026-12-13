@@ -203,8 +203,9 @@ def record_transfer(a, actor=''):
     amount = num(a.get('amount'))
     currency = 'SAR' if re.search(r'sar|ريال|ر\.?س', str(a.get('currency') or ''), re.I) else 'SDG'
     if a.get('sender'):
-        if sell is None or buy is None:
-            return 'اكتب سعر البيع وسعر الشراء للتحويل الجديد.'
+        # Owner (13 Dec 2026): «يسجل حوالة تانية … المبلغ جنيه ٤٣٠٠٠٠٠» with no rates — record it; its profit waits for the rates.
+        if amount is None and (sell is None or buy is None):
+            return 'اكتب مبلغ التحويل (أو سعر البيع وسعر الشراء).'
     elif sell is None and buy is None and amount is None:
         return 'اكتب المبلغ أو سعر البيع وسعر الشراء، مثل: «التحويل 2 مليون جنيه بسعر شراء 3100».'
     if a.get('sender'):
@@ -339,7 +340,9 @@ def statement(month_text=''):
     return {'month': start.strftime('%Y-%m'), 'sales': sales, 'payments': payments, 'transfers': transfers,
             'sold': Decimal(sold), 'sold_sdg': sum((r['sdg'] or 0) for r in sales), 'paid': Decimal(paid), 'remaining': Decimal(sold) - Decimal(paid),
             'profit': sum((t['profit'] or 0) for t in transfers), 'profit_sar': sum((t['profit_sar'] or 0) for t in transfers),
-            'transfer_sdg': sum((t['sdg'] or 0) for t in transfers), 'transfer_sar': sum((t['sar'] or 0) for t in transfers),
+            'transfer_sdg': sum((t['sdg'] or 0) for t in transfers),
+            # Owner (13 Dec 2026): transfers are paid out of the pounds sold — the pound balance left.
+            'balance_sdg': sum((r['sdg'] or 0) for r in sales) - sum((t['sdg'] or 0) for t in transfers), 'transfer_sar': sum((t['sar'] or 0) for t in transfers),
             'incomplete': sum(1 for r in sales if r['rate'] is None or r['amount'] is None)
                           + sum(1 for t in transfers if t['profit'] is None)}
 
@@ -363,6 +366,7 @@ def text(s):
         lines.append(f"• {t['entry_date']} {t['sender'] or '-'} ← {t['recipient'] or '-'}: {_m(t['sdg']) or '؟'} جنيه = "
                      f"{_m(t['sar']) or '؟'} ريال — بيع {_m(t['sell_rate']) or '؟'} شراء {_m(t['buy_rate']) or '؟'} — "
                      f"ربح {_m(t['profit']) or '؟'} جنيه = {_m(t.get('profit_sar')) or '؟'} ريال")
+    lines.append(f"رصيد الجنيه: المباع {_m(s.get('sold_sdg'))} − المحوّل {_m(s['transfer_sdg'])} = الباقي {_m(s.get('balance_sdg'))} جنيه")
     lines.append('توزيع الأرباح: ' + '، '.join(f'{n} {_m(v)} جنيه = {_m(r)} ريال'
                                               for (n, v), (_, r) in zip(split(s['profit']), split(s.get('profit_sar') or 0))))
     if s['incomplete']:
@@ -455,6 +459,7 @@ def pdf(s):
           [0.5, 1.2, 1.7, 1.7, 1.5, 1.2, 1.0, 1.0, 1.3, 1.1])
     say(f"إجمالي المحوّل: {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — إجمالي الربح: {_m(s['profit'])} جنيه = "
         f"{_m(s.get('profit_sar'))} ريال")
+    say(f"رصيد الجنيه: إجمالي المباع {_m(s.get('sold_sdg'))} − إجمالي المحوّل {_m(s['transfer_sdg'])} = الباقي {_m(s.get('balance_sdg'))} جنيه")
     table(['الشريك', 'النسبة', 'نصيبه (جنيه)', 'نصيبه (ريال)'],
           [[n, '50%' if i == 0 else 'ثلث النصف الباقي', _m(v), _m(r)]
            for i, ((n, v), (_, r)) in enumerate(zip(split(s['profit']), split(s.get('profit_sar') or 0)))], [2.5, 2, 1.8, 1.6])
