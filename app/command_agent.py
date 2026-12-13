@@ -131,6 +131,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'container': {'type': 'string'}, 'amount': {'type': 'string'}, 'days': {'type': 'string'}, 'returned_on': {'type': 'string'}}, 'required': ['container', 'amount']}},
     {'name': 'statement_to_group', 'description': 'Send a party monthly account statement as a PDF to that party WhatsApp GROUP (e.g. قروب الياسمين). Finds the group among the agent number WhatsApp conversations, prepares the statement and returns a «نفذ» code; it is sent only after the manager confirms. party = الياسمين / عمران / سلة الرحائب; month YYYY-MM (default current); group = part of the group name if the manager names it. e.g. «أرسل كشف الياسمين لقروب الياسمين», «ارسلي كشف عمران للقروب».',
      'input_schema': {'type': 'object', 'properties': {'party': {'type': 'string'}, 'month': {'type': 'string'}, 'group': {'type': 'string'}}, 'required': ['party']}},
+    {'name': 'shadrisi', 'description': 'أمجد — حسابات الشدريسي: reads the WhatsApp groups «حسابات الشدريسي» (SAR sold for Sudanese pound: sale rate, amount sold, amount paid, remaining) and «تحاويل شدرة» (sender, recipient, amount, sell rate, buy rate; profit = sell − buy, × amount), records every new message once, and returns the month statement. action = report (default) | send (prepare the statement PDF for the group «حسابات تحاويل الشدريسي» with a «نفذ» code — manager only). month YYYY-MM (default current). e.g. «كشف الشدريسي», «كم الباقي من مبيعات الجنيه», «ارسل كشف الشدريسي للقروب».',
+     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['report', 'send']}, 'month': {'type': 'string'}}}},
     {'name': 'office_report', 'description': 'Virtual office: live numbers of every department (clearance, transport, containers & shipping lines, finance, sales & marketing, customer service, administration) or of one department. Use for «تقرير الأقسام», «وضع المكتب», «أرقام قسم النقل». To talk to a department manager the owner writes «مدير المالية: …».',
      'input_schema': {'type': 'object', 'properties': {'department': {'type': 'string'}}}},
     {'name': 'track_shipment', 'description': 'LIVE tracking of a sea shipment by bill of lading (بوليصة) or container number through the shipping lines (the line\'s own tracking page read by the server — not blocked, works for Hapag-Lloyd incl. transshipment to the second vessel —, the free official line connection, ShipsGo when connected, otherwise the WORK COMPUTER; the result is sent as a PDF report on WhatsApp): vessel, loading port and date, ETA / actual discharge at the destination port, last event; it tries EVERY way: ShipsGo, public sources on the server (the line tracking page, the line schedules, the vessel port calls — works for draft B/Ls through the vessel and voyage), then the work computer. Pass vessel and voyage (and containers) when known from the document — read them with ask_document first if a file was sent. A vessel and voyage alone can be tracked too; updates the container desk arrival date and keeps following it (alerts when the ETA moves or the containers are discharged). Use for «تتبع البوليصة SHZ8739334», «متى توصل الشحنة/الباخرة», «وين الحاوية CMAU1234567», «تاريخ وصول البوليصة». carrier = shipping line name if known (CMA CGM, MSC, Maersk…). With no ref, list = shipments being tracked.',
@@ -1287,6 +1289,15 @@ def tool_statement_to_group(c, a):
                                     lambda action: _pending(c, action))
 
 
+def tool_shadrisi(c, a):
+    from app import shadrisi_exchange
+    if a.get('action') == 'send':
+        if not _member().get('manager'):
+            return 'إرسال الكشف للقروب للمدير فقط.'
+        return shadrisi_exchange.prepare_send(a.get('month') or '', lambda action: _pending(c, action))
+    return shadrisi_exchange.report(a.get('month') or '')
+
+
 def tool_office_report(c, a):
     from app import virtual_office
     key = virtual_office.department_for(a.get('department')) if a.get('department') else None
@@ -1700,6 +1711,9 @@ def _execute_action(c, action, member):
     if action.get('tool') == 'job_claim_send':
         from app import job_files
         return job_files.execute_send(action)
+    if action.get('tool') == 'shadrisi_send':
+        from app import shadrisi_exchange
+        return shadrisi_exchange.execute(action)
     if action.get('tool') == 'statement_group_send':
         from app import statement_groups
         return statement_groups.execute(action)

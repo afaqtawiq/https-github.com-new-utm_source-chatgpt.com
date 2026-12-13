@@ -69,11 +69,12 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
 const CFG = JSON.parse(document.getElementById('config').textContent);
-const COLORS = {clearance:0x3b82f6, transport:0xf59e0b, containers:0x06b6d4, finance:0x22c55e, sales:0xec4899, service:0xa855f7, email:0xef4444, admin:0x94a3b8};
-// Every manager has a private glass office: four along the back wall, four along the front, a corridor between them.
+const COLORS = {clearance:0x3b82f6, transport:0xf59e0b, containers:0x06b6d4, finance:0x22c55e, sales:0xec4899, service:0xa855f7, email:0xef4444, admin:0x94a3b8, exchange:0x14b8a6};
+// Every manager has a private glass office: five along the back wall (أمجد's is the fifth), four along the front, a corridor between them.
 const OFFICE_X = [-12, -7.5, -3, 1.5], OFFICE_W = 4.5, BACK_Z = -5, FRONT_Z = 5.2, WALL_Z = 1.3;
 const DESKS = {clearance:[OFFICE_X[0], BACK_Z], transport:[OFFICE_X[1], BACK_Z], containers:[OFFICE_X[2], BACK_Z], finance:[OFFICE_X[3], BACK_Z],
-  sales:[OFFICE_X[0], FRONT_Z], service:[OFFICE_X[1], FRONT_Z], admin:[OFFICE_X[2], FRONT_Z], email:[OFFICE_X[3], FRONT_Z]};
+  sales:[OFFICE_X[0], FRONT_Z], service:[OFFICE_X[1], FRONT_Z], admin:[OFFICE_X[2], FRONT_Z], email:[OFFICE_X[3], FRONT_Z],
+  exchange:[6, BACK_Z]};
 const MEETING = new THREE.Vector3(10.5, 0, 3);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -119,12 +120,12 @@ seats.forEach(s => { const back = s.z > 3 ? 1 : -1; box(0.55, 0.08, 0.5, mat(0x1
 const screenTv = box(2.6, 1.5, 0.06, mat(0x0b1620, {emissive:0x1e3a5f, emissiveIntensity:.6}), 10.5, 2.2, -0.9, false);
 // plants, shelves, cooler
 const plant = (x, z, s = 1) => { box(0.5 * s, 0.5 * s, 0.5 * s, mat(0xf1f1f1), x, 0.25 * s, z); const l = new THREE.Mesh(new THREE.SphereGeometry(0.55 * s, 10, 8), mat(0x3f8f3a)); l.position.set(x, 0.95 * s, z); l.castShadow = true; scene.add(l); };
-plant(6.2, -9.2, 1.2); plant(6.4, 9.2);
+plant(13.8, -9.2, 1.2); plant(3.9, 9.4);
 // corridor lounge (sofa + coffee table) where people take a break
 box(1.9, 0.42, 0.8, mat(0x334155), 5.2, 0.21, 8.9); box(1.9, 0.55, 0.18, mat(0x334155), 5.2, 0.6, 9.3); box(0.9, 0.35, 0.6, mat(0x6b4a32), 5.2, 0.18, 7.7);
 const LOUNGE = new THREE.Vector3(5.2, 0, 7.1);
-box(0.5, 1.2, 0.5, mat(0xdfe6ee), 5, 0.6, -9.3); box(0.35, 0.45, 0.35, mat(0x7cc4ff, {transparent:true, opacity:.8}), 5, 1.45, -9.3);
-const COOLER = new THREE.Vector3(5, 0, -8.3);
+box(0.5, 1.2, 0.5, mat(0xdfe6ee), 6.5, 0.6, 9.4); box(0.35, 0.45, 0.35, mat(0x7cc4ff, {transparent:true, opacity:.8}), 6.5, 1.45, 9.4);
+const COOLER = new THREE.Vector3(6.5, 0, 8.4);
 
 // ---------- private offices ----------
 const deskMat = mat(0x6b4a32, {roughness:.55}), frameMat = mat(0x2b3138, {metalness:.5, roughness:.4});
@@ -200,7 +201,8 @@ const HEAD = 0.5;
 const LOOK = {clearance: {skin: 0xc68a5f, ghutra: 'red'}, transport: {skin: 0xb5764b, ghutra: 'white'},
   containers: {skin: 0xd09a70, ghutra: 'red'}, finance: {skin: 0xe0ac86, hijab: 0x15151a},
   sales: {skin: 0xd8a07a, hijab: 0x1f2a44}, service: {skin: 0xc58b63, hijab: 0x4a1f2b},
-  admin: {skin: 0xe2b28f, hijab: 0x2b2b30}, email: {skin: 0xd6a27e, hijab: 0x7a6650}};
+  admin: {skin: 0xe2b28f, hijab: 0x2b2b30}, email: {skin: 0xd6a27e, hijab: 0x7a6650},
+  exchange: {skin: 0xa86b45, ghutra: 'white'}};
 const CLOTHES = new Set(['Shirt', 'Pants', 'Black', 'Details', 'Detail', 'Belt']);
 let shemaghTex = null;
 function shemagh() {                               // red-and-white check, like a real shemagh

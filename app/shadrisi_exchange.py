@@ -1,0 +1,347 @@
+"""أمجد — موظف حسابات الشدريسي (owner request, 13 Dec 2026).
+
+«عايز موظف جديد في المكتب مهمته يسجل سعر البيع للريال مقابل الجنيه السوداني ويسجل المبلغ الذي تم بيعه والمبلغ المسدد
+من البيع والباقي منه — من قروب حسابات الشدريسي. ويسجل اسم المحول والمحول إليه وسعر البيع وسعر الشراء بحيث الربح يساوي
+سعر البيع ناقص سعر الشراء — من قروب تحاويل شدرة. ويرسل كشف الحساب إلى قروب حسابات تحاويل الشدريسي.»
+
+Source: the WhatsApp group messages the agent number already stores (group_watch → whatsapp_group_messages). Every new
+text message of the two source groups is read once by the model and turned into a ledger entry:
+- قروب حسابات الشدريسي → «بيع» (rate SDG per SAR, amount sold, amount paid) or «سداد» (a later payment on sales);
+- قروب تحاويل شدرة → «تحويل» (sender, recipient, amount, sell rate, buy rate). Profit = sell − buy per unit, × amount
+  when the amount is given.
+Messages without such figures are marked «لا شيء» so they are never read twice. Nothing is invented: a figure the
+message does not state stays empty and the entry is flagged «ناقص».
+
+The statement (PDF) goes to «حسابات تحاويل الشدريسي» only after the manager's «نفذ CODE» — same rule as every send.
+"""
+import datetime as dt
+import json
+import os
+import re
+from decimal import Decimal, InvalidOperation
+from io import BytesIO
+
+RIYADH = dt.timezone(dt.timedelta(hours=3))
+MODEL = os.getenv('COMMAND_AI_MODEL', 'claude-sonnet-5')
+SOURCE = re.compile(r'شدري|شدره|شدرة|shad', re.I)
+_READY = False
+
+
+def _fold(text):
+    text = re.sub(r'[ً-ٰٟـ]', '', str(text or ''))
+    return text.translate(str.maketrans('أإآىة', 'ااايه'))
+
+
+def group_kind(name):
+    """'sales' (حسابات الشدريسي), 'transfers' (تحاويل شدرة), 'statement' (حسابات تحاويل الشدريسي) or None."""
+    n = _fold(name)
+    if not SOURCE.search(n):
+        return None
+    accounts, transfers = 'حسابات' in n, ('تحاويل' in n or 'تحويلات' in n)
+    if accounts and transfers:
+        return 'statement'
+    if accounts:
+        return 'sales'
+    if transfers:
+        return 'transfers'
+    return None
+
+
+def init():
+    global _READY
+    if _READY:
+        return
+    from app.storage import db
+    with db() as c:
+        c.execute('''CREATE TABLE IF NOT EXISTS shadrisi_entries(
+            id BIGSERIAL PRIMARY KEY, group_message_id BIGINT NOT NULL, seq INT NOT NULL DEFAULT 0, kind TEXT NOT NULL,
+            entry_date DATE, party TEXT NOT NULL DEFAULT '', sender TEXT NOT NULL DEFAULT '', recipient TEXT NOT NULL DEFAULT '',
+            rate NUMERIC, sell_rate NUMERIC, buy_rate NUMERIC, amount NUMERIC, currency TEXT NOT NULL DEFAULT '',
+            paid NUMERIC, note TEXT NOT NULL DEFAULT '', source_text TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(group_message_id, seq))''')
+        c.execute('CREATE INDEX IF NOT EXISTS shadrisi_entries_date ON shadrisi_entries(entry_date)')
+    _READY = True
+
+
+def num(value):
+    """Decimal from «1,250» / «١٢٥٠» / 1250.5; None when empty or not a number."""
+    if value is None or value == '':
+        return None
+    text = str(value).translate(str.maketrans('٠١٢٣٤٥٦٧٨٩٫٬', '0123456789.,')).replace(',', '').strip()
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+PROMPT = """أنت أمجد، محاسب صرافة. تقرأ رسائل قروب واتساب وتستخرج القيود فقط كما هي مكتوبة، بلا تخمين.
+القروب: {group}.
+- إذا القروب «حسابات الشدريسي»: كل عملية بيع ريال سعودي مقابل جنيه سوداني = {{"kind":"sale","party":اسم المشتري إن ذُكر,
+  "rate":سعر البيع (جنيه لكل ريال),"amount":المبلغ المباع,"currency":"SAR" أو "SDG" حسب المكتوب,"paid":المسدد منه إن ذُكر}}.
+  سداد لاحق على مبيعات سابقة = {{"kind":"payment","party":..,"amount":المبلغ المسدد,"currency":..}}.
+- إذا القروب «تحاويل شدرة»: كل تحويل = {{"kind":"transfer","sender":اسم المحول,"recipient":اسم المحول إليه,"amount":المبلغ,
+  "currency":..,"sell_rate":سعر البيع,"buy_rate":سعر الشراء}}.
+أي رقم غير مكتوب في الرسالة اتركه null. الأرقام كما هي (1.250 بالآلاف = 1250 إذا السياق مبلغ). رسالة بلا قيد = [].
+أعد JSON فقط: {{"items":[{{"id":رقم الرسالة,"entries":[...]}}]}}"""
+
+
+def _model(group, messages):
+    """{message_id: [entries]} from the model, or None when the model is unavailable."""
+    import httpx
+    key = os.getenv('ANTHROPIC_API_KEY', '')
+    if not key:
+        return None
+    user = json.dumps([{'id': m['id'], 'date': str(m['at'])[:16], 'from': m['sender_name'], 'text': m['text'][:1500]}
+                       for m in messages], ensure_ascii=False)
+    body = {'model': MODEL, 'max_tokens': 4000, 'system': PROMPT.format(group=group),
+            'messages': [{'role': 'user', 'content': user}]}
+    with httpx.Client(timeout=90) as client:
+        r = client.post('https://api.anthropic.com/v1/messages', json=body,
+                        headers={'x-api-key': key, 'anthropic-version': '2023-06-01'})
+        r.raise_for_status()
+    out = ''.join(p.get('text', '') for p in r.json().get('content', []) if p.get('type') == 'text')
+    m = re.search(r'\{.*\}', out, re.S)
+    data = json.loads(m.group(0)) if m else {}
+    return {int(i['id']): i.get('entries') or [] for i in data.get('items') or [] if str(i.get('id', '')).isdigit()}
+
+
+def _store(c, msg, entries):
+    day = (msg['at'].astimezone(RIYADH).date() if hasattr(msg['at'], 'astimezone') else None)
+    if not entries:
+        entries = [{'kind': 'none'}]
+    for seq, e in enumerate(entries):
+        kind = e.get('kind') if e.get('kind') in ('sale', 'payment', 'transfer') else 'none'
+        c.execute('''INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,party,sender,recipient,rate,sell_rate,
+            buy_rate,amount,currency,paid,source_text) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT(group_message_id,seq) DO NOTHING''',
+                  (msg['id'], seq, kind, day, str(e.get('party') or '')[:120], str(e.get('sender') or '')[:120],
+                   str(e.get('recipient') or '')[:120], num(e.get('rate')), num(e.get('sell_rate')), num(e.get('buy_rate')),
+                   num(e.get('amount')), str(e.get('currency') or '')[:8], num(e.get('paid')), msg['text'][:1000]))
+
+
+def sync(limit=200, model=None):
+    """Read the new messages of the two source groups once. Returns (read, entries) counts."""
+    from app.storage import db
+    init()
+    model = model or _model
+    with db() as c:
+        rows = c.execute('''SELECT m.id, m.group_name, m.sender_name, m.text, m.received_at AS at FROM whatsapp_group_messages m
+            WHERE m.group_name ~* 'شدري|شدره|شدرة|shad' AND COALESCE(m.text,'') <> ''
+              AND NOT EXISTS (SELECT 1 FROM shadrisi_entries e WHERE e.group_message_id=m.id)
+            ORDER BY m.id LIMIT %s''', (limit,)).fetchall()
+    rows = [dict(r) for r in rows if group_kind(r['group_name']) in ('sales', 'transfers')]
+    stored = 0
+    for kind in ('sales', 'transfers'):
+        batch = [r for r in rows if group_kind(r['group_name']) == kind]
+        for i in range(0, len(batch), 30):
+            part = batch[i:i + 30]
+            found = model('حسابات الشدريسي' if kind == 'sales' else 'تحاويل شدرة', part)
+            if found is None:
+                return len(rows), stored
+            with db() as c:
+                for msg in part:
+                    entries = [e for e in found.get(msg['id'], []) if isinstance(e, dict)]
+                    _store(c, msg, entries)
+                    stored += sum(1 for e in entries if e.get('kind') in ('sale', 'payment', 'transfer'))
+    return len(rows), stored
+
+
+def _period(text):
+    today = dt.datetime.now(RIYADH).date()
+    m = re.search(r'(\d{4})-(\d{1,2})', str(text or ''))
+    if m:
+        start = dt.date(int(m.group(1)), int(m.group(2)), 1)
+    else:
+        start = today.replace(day=1)
+    end = (start.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+    return start, end
+
+
+def profit(e):
+    """(per unit, total): sell − buy, × amount when the amount is known."""
+    if e.get('sell_rate') is None or e.get('buy_rate') is None:
+        return None, None
+    unit = Decimal(e['sell_rate']) - Decimal(e['buy_rate'])
+    return unit, (unit * Decimal(e['amount']) if e.get('amount') is not None else None)
+
+
+def statement(month_text=''):
+    from app.storage import db
+    init()
+    start, end = _period(month_text)
+    with db() as c:
+        rows = [dict(r) for r in c.execute('''SELECT * FROM shadrisi_entries WHERE kind<>'none' AND entry_date>=%s AND entry_date<%s
+            ORDER BY entry_date, group_message_id, seq''', (start, end)).fetchall()]
+    sales = [r for r in rows if r['kind'] == 'sale']
+    payments = [r for r in rows if r['kind'] == 'payment']
+    transfers = [r for r in rows if r['kind'] == 'transfer']
+    sold = sum((r['amount'] or 0) for r in sales)
+    paid = sum((r['paid'] or 0) for r in sales) + sum((r['amount'] or 0) for r in payments)
+    for t in transfers:
+        t['unit_profit'], t['profit'] = profit(t)
+    return {'month': start.strftime('%Y-%m'), 'sales': sales, 'payments': payments, 'transfers': transfers,
+            'sold': Decimal(sold), 'paid': Decimal(paid), 'remaining': Decimal(sold) - Decimal(paid),
+            'profit': sum((t['profit'] if t['profit'] is not None else (t['unit_profit'] or 0)) for t in transfers),
+            'incomplete': sum(1 for r in sales if r['rate'] is None or r['amount'] is None)
+                          + sum(1 for t in transfers if t['unit_profit'] is None)}
+
+
+def _m(v):
+    return '' if v is None else f'{Decimal(v):,.2f}'.rstrip('0').rstrip('.')
+
+
+def text(s):
+    lines = [f"📒 كشف حسابات الشدريسي — {s['month']}",
+             f"المبيعات: {len(s['sales'])} عملية — المباع {_m(s['sold'])}، المسدد {_m(s['paid'])}، الباقي {_m(s['remaining'])}"]
+    for r in s['sales'][-10:]:
+        rest = (r['amount'] or 0) - (r['paid'] or 0) if r['amount'] is not None else None
+        lines.append(f"• {r['entry_date']} {r['party'] or '-'}: سعر {_m(r['rate']) or '؟'} — مباع {_m(r['amount']) or '؟'} "
+                     f"{r['currency']} — مسدد {_m(r['paid']) or 0} — باقي {_m(rest) or '؟'}")
+    if s['payments']:
+        lines.append(f"سدادات لاحقة: {len(s['payments'])} بمجموع {_m(sum((p['amount'] or 0) for p in s['payments']))}")
+    lines.append(f"التحاويل: {len(s['transfers'])} — الربح {_m(s['profit'])}")
+    for t in s['transfers'][-10:]:
+        lines.append(f"• {t['entry_date']} {t['sender'] or '-'} ← {t['recipient'] or '-'}: {_m(t['amount']) or '؟'} — بيع "
+                     f"{_m(t['sell_rate']) or '؟'} شراء {_m(t['buy_rate']) or '؟'} — ربح {_m(t['profit'] if t['profit'] is not None else t['unit_profit']) or '؟'}")
+    if s['incomplete']:
+        lines.append(f"⚠️ {s['incomplete']} قيد ناقص رقم (السعر أو المبلغ غير مكتوب في الرسالة).")
+    return '\n'.join(lines)
+
+
+def pdf(s):
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfgen import canvas
+    from app import finance_claim_pdf as base
+    base._fonts()
+    font, bold = base._FONT, base._BOLD
+    width, height = landscape(A4)
+    margin, out = 28, BytesIO()
+    doc = canvas.Canvas(out, pagesize=landscape(A4))
+    doc.setTitle('Shadrisi statement')
+    ink, pale, border = colors.HexColor('#17354b'), colors.HexColor('#f0f6f7'), colors.HexColor('#d9e3e7')
+
+    def ar(v):
+        return get_display(arabic_reshaper.reshape(str(v if v is not None else '')))
+
+    state = {'y': 0}
+
+    def title():
+        doc.setFillColor(ink)
+        doc.setFont(bold, 15)
+        doc.drawRightString(width - margin, height - 40, ar(f"كشف حسابات تحاويل الشدريسي — {s['month']}"))
+        doc.setFont(font, 8)
+        doc.drawString(margin, height - 40, ar('صدر ' + dt.datetime.now(RIYADH).strftime('%Y-%m-%d %H:%M')))
+        state['y'] = height - 70
+
+    def table(heads, rows, weights):
+        unit = (width - 2 * margin) / sum(weights)
+        widths = [w * unit for w in weights]
+
+        def line(cells, face, fill):
+            if state['y'] < 50:
+                doc.showPage()
+                title()
+            x = width - margin
+            for w, cell in zip(widths, cells):
+                x -= w
+                if fill is not None:
+                    doc.setFillColor(fill)
+                    doc.rect(x, state['y'] - 5, w, 18, stroke=0, fill=1)
+                doc.setStrokeColor(border)
+                doc.rect(x, state['y'] - 5, w, 18, stroke=1, fill=0)
+                doc.setFillColor(ink)
+                t, size = ar(cell), 9
+                while size > 5 and pdfmetrics.stringWidth(t, face, size) > w - 6:
+                    size -= 0.5
+                doc.setFont(face, size)
+                doc.drawCentredString(x + w / 2, state['y'], t)
+            state['y'] -= 18
+        line(heads, bold, pale)
+        for r in rows:
+            line(r, font, None)
+        state['y'] -= 10
+
+    def say(t, face=bold):
+        if state['y'] < 50:
+            doc.showPage()
+            title()
+        doc.setFont(face, 11)
+        doc.setFillColor(ink)
+        doc.drawRightString(width - margin, state['y'], ar(t))
+        state['y'] -= 18
+
+    title()
+    say('مبيعات الريال مقابل الجنيه السوداني (قروب حسابات الشدريسي)')
+    table(['#', 'التاريخ', 'المشتري', 'سعر البيع', 'المبلغ المباع', 'العملة', 'المسدد', 'الباقي'],
+          [[i, r['entry_date'], r['party'] or '-', _m(r['rate']), _m(r['amount']), r['currency'], _m(r['paid']) or '0',
+            _m((r['amount'] or 0) - (r['paid'] or 0)) if r['amount'] is not None else '']
+           for i, r in enumerate(s['sales'], 1)], [0.5, 1.3, 2, 1.2, 1.5, 0.8, 1.4, 1.4])
+    if s['payments']:
+        table(['#', 'التاريخ', 'الجهة', 'سداد لاحق', 'العملة'],
+              [[i, p['entry_date'], p['party'] or '-', _m(p['amount']), p['currency']] for i, p in enumerate(s['payments'], 1)],
+              [0.5, 1.3, 2.5, 1.5, 0.8])
+    say(f"إجمالي المباع {_m(s['sold'])} — المسدد {_m(s['paid'])} — الباقي {_m(s['remaining'])}")
+    state['y'] -= 8
+    say('التحاويل (قروب تحاويل شدرة) — الربح = سعر البيع − سعر الشراء')
+    table(['#', 'التاريخ', 'المحول', 'المحول إليه', 'المبلغ', 'سعر البيع', 'سعر الشراء', 'الربح'],
+          [[i, t['entry_date'], t['sender'] or '-', t['recipient'] or '-', _m(t['amount']), _m(t['sell_rate']), _m(t['buy_rate']),
+            _m(t['profit'] if t['profit'] is not None else t['unit_profit'])] for i, t in enumerate(s['transfers'], 1)],
+          [0.5, 1.3, 2, 2, 1.4, 1.2, 1.2, 1.4])
+    say(f"إجمالي ربح التحاويل: {_m(s['profit'])}")
+    if s['incomplete']:
+        say(f"تنبيه: {s['incomplete']} قيد ناقص رقم في الرسالة الأصلية.", font)
+    doc.save()
+    return out.getvalue()
+
+
+def report(month_text='', model=None):
+    """Sync the new group messages, then the statement as text for the manager."""
+    try:
+        read, stored = sync(model=model)
+        head = f'قرأت {read} رسالة جديدة وسجلت {stored} قيد.\n' if read else ''
+    except Exception as exc:
+        head = f'⚠️ تعذر قراءة الرسائل الجديدة الآن ({type(exc).__name__})؛ الكشف من القيود المسجلة.\n'
+    s = statement(month_text)
+    if not (s['sales'] or s['payments'] or s['transfers']):
+        return head + (f"لا توجد قيود للشدريسي في {s['month']}. رقم الوكيل لازم يكون عضوًا في قروب «حسابات الشدريسي» "
+                       'وقروب «تحاويل شدرة» حتى تصله الرسائل.')
+    return head + text(s)
+
+
+def prepare_send(month_text, make_code):
+    """Statement → «حسابات تحاويل الشدريسي» group: returns the «نفذ» text; nothing is sent here."""
+    from app import statement_groups
+    from app.transport_desk import run_async
+    body = report(month_text)
+    s = statement(month_text)
+    if not (s['sales'] or s['payments'] or s['transfers']):
+        return body
+    try:
+        found = run_async(statement_groups.groups, timeout=60)
+    except Exception as exc:
+        return f'تعذر الاطلاع على قروبات واتساب الآن ({type(exc).__name__})؛ لم يُرسل شيء.'
+    hits = [(cid, n) for cid, n in found if group_kind(n) == 'statement']
+    if len(hits) != 1:
+        return body + ('\n\nلم أجد قروب «حسابات تحاويل الشدريسي» في محادثات رقم الوكيل. أضف رقم الوكيل للقروب '
+                       'ويكتب فيه أحد الأعضاء رسالة واحدة حتى يظهر.' if not hits else '\n\nفيه أكثر من قروب بنفس الاسم؛ لم أجهز الإرسال.')
+    code = make_code({'tool': 'shadrisi_send', 'month': s['month'], 'conversation': hits[0][0], 'group': hits[0][1][:120]})
+    return body + f"\n\n📤 جاهز إرسال الكشف (PDF) إلى قروب «{hits[0][1]}».\nللإرسال اكتب: نفذ {code}"
+
+
+def execute(action):
+    from app import statement_groups
+    from app.transport_desk import run_async
+    s = statement(action['month'])
+    content = pdf(s)
+    caption = (f"كشف حسابات الشدريسي {s['month']} — المباع {_m(s['sold'])}، المسدد {_m(s['paid'])}، "
+               f"الباقي {_m(s['remaining'])} — ربح التحاويل {_m(s['profit'])}")
+    try:
+        run_async(lambda: statement_groups.send_pdf(action['conversation'], content, f"Shadrisi-{s['month']}.pdf", caption),
+                  timeout=90)
+    except Exception as exc:
+        return f"⚠️ لم يُرسل الكشف إلى قروب «{action['group']}»: {str(exc)[:200] or type(exc).__name__}"
+    return f"✅ أرسل أمجد كشف الشدريسي لشهر {s['month']} (PDF) إلى قروب «{action['group']}»."
