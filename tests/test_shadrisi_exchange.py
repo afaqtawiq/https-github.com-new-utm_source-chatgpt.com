@@ -111,6 +111,7 @@ def test_daily_posts_once_through_whatsapp_web(monkeypatch):
     posted = []
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
     monkeypatch.setattr(sx, 'post_to_group', lambda s: posted.append(sx.text(s)) or (77, None))
+    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': True)
     assert sx.daily() == '' and len(posted) == 1 and 'محمد عبدالعزيز 10,000' in posted[0]
     assert sx.daily() == '' and len(posted) == 1        # once per day
 
@@ -155,7 +156,7 @@ def test_daily_falls_back_to_the_owner_when_the_post_cannot_be_queued(monkeypatc
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
     monkeypatch.setattr(sx, 'post_to_group', lambda s: (None, 'x'))
     monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': owner.append((s['profit'], note)) or True)
-    assert sx.daily() == '' and owner and owner[0][0] == 40 and 'حوّله' in owner[0][1]
+    assert sx.daily() == '' and owner and owner[0][0] == 40 and 'كشف الشدريسي اليومي' in owner[0][1]
 
 
 def test_whatsapp_web_meta_and_read_results(monkeypatch):
@@ -199,3 +200,10 @@ def test_to_owner_sends_the_pdf(monkeypatch):
     assert 'أرسلت لك الكشف PDF' in sx.to_owner() and got
     monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': False)
     assert 'ما قدرت' in sx.to_owner()
+
+
+def test_amjad_is_reached_without_a_colon():
+    from app import virtual_office as vo
+    assert vo.route('امجد ارسل لي الكشف') == ('exchange', 'ارسل لي الكشف')
+    assert vo.route('أمجد: كشف') == ('exchange', 'كشف')
+    assert vo.route('نورة كلمت العميل') is None and vo.route('امجد') is None
