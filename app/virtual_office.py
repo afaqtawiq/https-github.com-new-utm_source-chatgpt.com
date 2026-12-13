@@ -214,6 +214,10 @@ def _fold(text):
     return text.translate(str.maketrans('أإآة', 'اااه')).strip()
 
 
+COMMAND_VERBS = (r'(?:ارسل|ارسلي|ارسلها|سجل|سجلي|اعطني|عطني|جهز|جهزي|طلع|طلعي|اطلع|افتح|افتحي|ابغى|ابي|وش|كم|كشف|راجع|راجعي)'
+                 r'(?:\s|$)')
+
+
 def route(raw):
     """«مدير المالية: …», «قسم النقل، …», «الحاويات: …» → (department key, the rest). None otherwise.
     A bare department word without «مدير/قسم» or a colon is NOT routed, so ordinary sentences are unaffected."""
@@ -229,6 +233,8 @@ def route(raw):
             if not m and d.get('person'):
                 n = re.escape(_fold(d['person']))
                 m = re.match(r'^(?:يا\s+)?' + n + r'\s*[:：،,]\s*', folded) or re.match(r'^يا\s+' + n + r'(?:\s+|$)', folded)
+                # Owner (13 Dec 2026) wrote «امجد ارسل لي الكشف»: the person's name then a request verb routes too.
+                m = m or re.match(r'^' + n + r'\s+(?=' + COMMAND_VERBS + r')', folded)
             if m:
                 return key, text[m.end():].strip() or 'وش وضع القسم اليوم؟'
     return None

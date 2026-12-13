@@ -199,3 +199,10 @@ def test_to_owner_sends_the_pdf(monkeypatch):
     assert 'أرسلت لك الكشف PDF' in sx.to_owner() and got
     monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': False)
     assert 'ما قدرت' in sx.to_owner()
+
+
+def test_amjad_is_reached_without_a_colon():
+    from app import virtual_office as vo
+    assert vo.route('امجد ارسل لي الكشف') == ('exchange', 'ارسل لي الكشف')
+    assert vo.route('أمجد: كشف') == ('exchange', 'كشف')
+    assert vo.route('نورة كلمت العميل') is None and vo.route('امجد') is None
