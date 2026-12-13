@@ -156,7 +156,7 @@ def test_daily_falls_back_to_the_owner_when_the_post_cannot_be_queued(monkeypatc
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
     monkeypatch.setattr(sx, 'post_to_group', lambda s: (None, 'x'))
     monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': owner.append((s['profit'], note)) or True)
-    assert sx.daily() == '' and owner and owner[0][0] == 40 and 'حوّله' in owner[0][1]
+    assert sx.daily() == '' and owner and owner[0][0] == 40 and 'كشف الشدريسي اليومي' in owner[0][1]
 
 
 def test_whatsapp_web_meta_and_read_results(monkeypatch):
