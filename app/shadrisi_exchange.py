@@ -22,7 +22,7 @@ import datetime as dt
 import json
 import os
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from io import BytesIO
 
 RIYADH = dt.timezone(dt.timedelta(hours=3))
@@ -240,7 +240,7 @@ def record_transfer(a, actor=''):
     unit, total = profit(e)
     return (f"✅ سجلت التحويل: {e.get('sender') or '-'} ← {e.get('recipient') or '-'}، {_amounts(e)}، "
             f"سعر البيع {_m(e.get('sell_rate')) or '؟'}، سعر الشراء {_m(e.get('buy_rate')) or '؟'}، "
-            + (f"الربح {_m(total)} جنيه" if total is not None else f"الربح {_m(unit) or '؟'} جنيه للريال (المبلغ ناقص)") + '.')
+            + (f"الربح {_m(total)} جنيه = {_m((total / Decimal(e['sell_rate'])).quantize(Decimal('0.01')))} ريال" if total is not None else f"الربح {_m(unit) or '؟'} جنيه للريال (المبلغ ناقص)") + '.')
 
 
 def _amounts(e):
@@ -255,8 +255,8 @@ def _amounts(e):
 def split(total):
     """[(name, amount)]: half to محمد عبدالعزيز, the rest equally to the three others; cents add up to the total."""
     total = Decimal(total or 0).quantize(Decimal('0.01'))
-    owner = (total * OWNER_SHARE[1]).quantize(Decimal('0.01'))
-    each = ((total - owner) / len(OTHERS)).quantize(Decimal('0.01'))
+    owner = (total * OWNER_SHARE[1]).quantize(Decimal('0.01'), ROUND_HALF_UP)
+    each = ((total - owner) / len(OTHERS)).quantize(Decimal('0.01'), ROUND_HALF_UP)
     out = [(OWNER_SHARE[0], owner)] + [(n, each) for n in OTHERS]
     out[-1] = (out[-1][0], total - owner - each * (len(OTHERS) - 1))
     return out
@@ -277,11 +277,14 @@ def statement(month_text=''):
     for t in transfers:
         t['unit_profit'], t['profit'] = profit(t)
         t['sar'] = sar_amount(t)
+        # Profit in riyals = pounds profit ÷ sell rate (= pounds ÷ buy − pounds ÷ sell), owner 13 Dec 2026.
+        t['profit_sar'] = ((t['profit'] / Decimal(t['sell_rate'])).quantize(Decimal('0.01'))
+                           if t['profit'] is not None and t.get('sell_rate') else None)
         t['sdg'] = t['amount'] if str(t.get('currency') or '').upper() != 'SAR' else (
             t['amount'] * t['buy_rate'] if t.get('amount') is not None and t.get('buy_rate') else None)
     return {'month': start.strftime('%Y-%m'), 'sales': sales, 'payments': payments, 'transfers': transfers,
             'sold': Decimal(sold), 'paid': Decimal(paid), 'remaining': Decimal(sold) - Decimal(paid),
-            'profit': sum((t['profit'] or 0) for t in transfers),
+            'profit': sum((t['profit'] or 0) for t in transfers), 'profit_sar': sum((t['profit_sar'] or 0) for t in transfers),
             'transfer_sdg': sum((t['sdg'] or 0) for t in transfers), 'transfer_sar': sum((t['sar'] or 0) for t in transfers),
             'incomplete': sum(1 for r in sales if r['rate'] is None or r['amount'] is None)
                           + sum(1 for t in transfers if t['profit'] is None)}
@@ -301,12 +304,13 @@ def text(s):
     if s['payments']:
         lines.append(f"سدادات لاحقة: {len(s['payments'])} بمجموع {_m(sum((p['amount'] or 0) for p in s['payments']))}")
     lines.append(f"التحاويل: {len(s['transfers'])} — المحوّل {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — "
-                 f"الربح {_m(s['profit'])} جنيه")
+                 f"الربح {_m(s['profit'])} جنيه = {_m(s.get('profit_sar'))} ريال")
     for t in s['transfers'][-10:]:
         lines.append(f"• {t['entry_date']} {t['sender'] or '-'} ← {t['recipient'] or '-'}: {_m(t['sdg']) or '؟'} جنيه = "
                      f"{_m(t['sar']) or '؟'} ريال — بيع {_m(t['sell_rate']) or '؟'} شراء {_m(t['buy_rate']) or '؟'} — "
-                     f"ربح {_m(t['profit']) or '؟'} جنيه")
-    lines.append('توزيع الأرباح (جنيه): ' + '، '.join(f'{n} {_m(v)}' for n, v in split(s['profit'])))
+                     f"ربح {_m(t['profit']) or '؟'} جنيه = {_m(t.get('profit_sar')) or '؟'} ريال")
+    lines.append('توزيع الأرباح: ' + '، '.join(f'{n} {_m(v)} جنيه = {_m(r)} ريال'
+                                              for (n, v), (_, r) in zip(split(s['profit']), split(s.get('profit_sar') or 0))))
     if s['incomplete']:
         lines.append(f"⚠️ {s['incomplete']} قيد ناقص رقم (السعر أو المبلغ غير مكتوب)؛ ربحه غير محسوب في الإجمالي.")
     return '\n'.join(lines)
@@ -391,13 +395,15 @@ def pdf(s):
     say(f"إجمالي المباع {_m(s['sold'])} — المسدد {_m(s['paid'])} — الباقي {_m(s['remaining'])}")
     state['y'] -= 8
     say('التحاويل (قروب تحاويل شدرة) — الريال = الجنيه ÷ سعر الشراء، والربح = (سعر البيع − سعر الشراء) × الريال')
-    table(['#', 'التاريخ', 'المحول', 'المحول إليه', 'المبلغ جنيه', 'المبلغ ريال', 'سعر البيع', 'سعر الشراء', 'الربح جنيه'],
+    table(['#', 'التاريخ', 'المحول', 'المحول إليه', 'المبلغ جنيه', 'المبلغ ريال', 'سعر البيع', 'سعر الشراء', 'الربح جنيه', 'الربح ريال'],
           [[i, t['entry_date'], t['sender'] or '-', t['recipient'] or '-', _m(t['sdg']), _m(t['sar']), _m(t['sell_rate']),
-            _m(t['buy_rate']), _m(t['profit'])] for i, t in enumerate(s['transfers'], 1)],
-          [0.5, 1.2, 1.8, 1.8, 1.6, 1.3, 1.1, 1.1, 1.4])
-    say(f"إجمالي المحوّل: {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — إجمالي الربح: {_m(s['profit'])} جنيه")
-    table(['الشريك', 'النسبة', 'نصيبه من الربح (جنيه)'],
-          [[n, '50%' if i == 0 else 'ثلث النصف الباقي', _m(v)] for i, (n, v) in enumerate(split(s['profit']))], [2.5, 2, 1.8])
+            _m(t['buy_rate']), _m(t['profit']), _m(t.get('profit_sar'))] for i, t in enumerate(s['transfers'], 1)],
+          [0.5, 1.2, 1.7, 1.7, 1.5, 1.2, 1.0, 1.0, 1.3, 1.1])
+    say(f"إجمالي المحوّل: {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — إجمالي الربح: {_m(s['profit'])} جنيه = "
+        f"{_m(s.get('profit_sar'))} ريال")
+    table(['الشريك', 'النسبة', 'نصيبه (جنيه)', 'نصيبه (ريال)'],
+          [[n, '50%' if i == 0 else 'ثلث النصف الباقي', _m(v), _m(r)]
+           for i, ((n, v), (_, r)) in enumerate(zip(split(s['profit']), split(s.get('profit_sar') or 0)))], [2.5, 2, 1.8, 1.6])
     if s['incomplete']:
         say(f"تنبيه: {s['incomplete']} قيد ناقص رقم في الرسالة الأصلية.", font)
     doc.save()
@@ -468,8 +474,9 @@ def prepare_send(month_text, make_code):
 
 def _caption(s):
     return (f"كشف حسابات الشدريسي {s['month']} — المباع {_m(s['sold'])}، المسدد {_m(s['paid'])}، الباقي {_m(s['remaining'])} — "
-            f"تحاويل {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — الربح {_m(s['profit'])} جنيه ("
-            + '، '.join(f'{n} {_m(v)}' for n, v in split(s['profit'])) + ')')
+            f"تحاويل {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — الربح {_m(s['profit'])} جنيه = "
+            f"{_m(s.get('profit_sar'))} ريال (" + '، '.join(f'{n} {_m(v)} ج / {_m(r)} ر' for (n, v), (_, r)
+                                                       in zip(split(s['profit']), split(s.get('profit_sar') or 0))) + ')')
 
 
 def to_owner(month_text=''):

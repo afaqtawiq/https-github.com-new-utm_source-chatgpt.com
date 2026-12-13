@@ -140,6 +140,9 @@ def test_manager_rates_go_on_the_latest_transfer(monkeypatch):
     assert '2,000,000 جنيه = 645.16 ريال' in out and 'الربح 25,806.45 جنيه' in out
     s = sx.statement()
     assert s['profit'] == Decimal('25806.45') and s['transfer_sar'] == Decimal('645.16') and len(s['transfers']) == 1
+    assert s['profit_sar'] == Decimal('8.22')       # 2,000,000 ÷ 3100 − 2,000,000 ÷ 3140
+    out = sx.text(s)
+    assert 'الربح 25,806.45 جنيه = 8.22 ريال' in out and 'محمد عبدالعزيز 12,903.23 جنيه = 4.11 ريال' in out, out
     out = sx.record_transfer({'sender': 'علي', 'amount': '10', 'currency': 'ريال', 'sell_rate': '3140', 'buy_rate': '3100'}, 'محمد')
     assert 'الربح 400 جنيه' in out and sx.statement()['profit'] == Decimal('26206.45')
     assert 'اكتب' in sx.record_transfer({})
