@@ -146,3 +146,28 @@ def test_manager_rates_go_on_the_latest_transfer(monkeypatch):
     out = sx.record_transfer({'sender': 'علي', 'amount': '10', 'sell_rate': '3140', 'buy_rate': '3100'}, 'محمد')
     assert 'الربح 400' in out and sx.statement()['profit'] == 40400
     assert 'سعر البيع' in sx.record_transfer({'sell_rate': '3140'})
+
+
+def test_daily_falls_back_to_the_owner_when_no_group(monkeypatch):
+    try:
+        from app.storage import db
+        from app import group_watch, statement_groups
+        group_watch.init()
+    except Exception as exc:
+        pytest.skip(f'database unavailable: {type(exc).__name__}')
+    sx._READY = False
+    sx.init()
+    with db() as c:
+        c.execute('DELETE FROM shadrisi_daily')
+        c.execute("DELETE FROM shadrisi_entries")
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'shadrisi-test-%%'")
+        c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,sell_rate,buy_rate)
+            VALUES(-2,0,'transfer',%s,'رامي','هند',3140,3100)""", (dt.datetime.now(sx.RIYADH).date(),))
+
+    async def groups():
+        return []
+    owner = []
+    monkeypatch.setattr(statement_groups, 'groups', groups)
+    monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
+    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': owner.append((s['profit'], note)) or True)
+    assert sx.daily() == '' and owner and owner[0][0] == 40 and 'حوّله' in owner[0][1]

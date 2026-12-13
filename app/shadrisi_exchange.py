@@ -405,7 +405,7 @@ def statement_group():
     return None, '', ('ما لقيت قروب «حسابات تحاويل الشدريسي» عند رقم الوكيل'
                       + (f' (تعذر قراءة قائمة القروبات: {err})' if err else '') + '. '
                       + ('قروبات الشدريسي الظاهرة للوكيل: ' + '، '.join(f'«{n}»' for n in seen) + '. ' if seen else '')
-                      + 'القروب يظهر للوكيل بعد ما يكتب فيه أي عضو رسالة بعد إضافة الرقم.')
+                      + 'مزود واتساب الوكيل (Zernio) ما يعرض حاليًا أي قروب لرقم الوكيل، فالقراءة من القروبات والإرسال لها متوقفان حتى يظهر القروب عنده.')
 
 
 def prepare_send(month_text, make_code):
@@ -418,6 +418,8 @@ def prepare_send(month_text, make_code):
         return body
     cid, name, note = statement_group()
     if not cid:
+        if send_to_owner(s, '📒 أمجد — كشف الشدريسي. حوّله لقروب «حسابات تحاويل الشدريسي».'):
+            return body + '\n\n📎 رقم الوكيل ما يقدر ينزل في القروب، فأرسلت لك الكشف PDF في محادثتك مع الوكيل؛ حوّله للقروب. (' + note + ')'
         return body + '\n\n⚠️ لم يُجهز الإرسال: ' + note
     code = make_code({'tool': 'shadrisi_send', 'month': s['month'], 'conversation': cid, 'group': name[:120]})
     return body + f"\n\n📤 جاهز إرسال الكشف (PDF) إلى قروب «{name}».\nللإرسال اكتب: نفذ {code}"
@@ -440,6 +442,32 @@ def execute(action):
     except Exception as exc:
         return f"⚠️ لم يُرسل الكشف إلى قروب «{action['group']}»: {str(exc)[:200] or type(exc).__name__}"
     return f"✅ أرسل أمجد كشف الشدريسي لشهر {s['month']} (PDF) إلى قروب «{action['group']}»."
+
+
+def send_to_owner(s, note=''):
+    """The statement PDF to the owner's own chat with the agent, to forward to the group himself. True when accepted."""
+    import hashlib
+    import secrets
+    from app import zernio_whatsapp as z
+    from app.transport_desk import run_async
+    from app.virtual_office import owner_chat
+    chat = owner_chat()
+    if not chat or not chat[1]:
+        return False
+    content = pdf(s)
+    caption = (note + '\n' if note else '') + _caption(s)
+    key = 'wa-document-' + hashlib.sha256(content + str(chat[1]).encode() + secrets.token_bytes(8)).hexdigest()
+
+    async def go():
+        with z.dispatch_guard(lambda: None):
+            return await z.send_document(chat[0], content, f"Shadrisi-{s['month']}.pdf", caption[:1000],
+                                         expected_account=z.account_id(), expected_conversation=str(chat[1]), idempotency_key=key)
+    try:
+        result = run_async(go, timeout=90)
+    except Exception as exc:
+        print('SHADRISI_OWNER_PDF', type(exc).__name__, str(exc)[:160], flush=True)
+        return False
+    return isinstance(result, dict) and result.get('status') in ('sent', 'accepted', 'public_link_warning')
 
 
 def daily():
@@ -468,7 +496,8 @@ def daily():
         return done('empty')
     cid, name, note = statement_group()
     if not cid:
-        return done('no group', '⚠️ أمجد: ما أُرسل كشف الشدريسي اليومي. ' + note)
+        sent = send_to_owner(s, '📒 أمجد — كشف الشدريسي اليومي. ما قدرت أنزله في القروب بنفسي، حوّله لقروب «حسابات تحاويل الشدريسي».')
+        return done('owner' if sent else 'no group', '' if sent else '⚠️ أمجد: ما أُرسل كشف الشدريسي اليومي. ' + note)
     try:
         run_async(lambda: statement_groups.send_pdf(cid, pdf(s), f"Shadrisi-{today.isoformat()}.pdf", _caption(s)), timeout=90)
     except Exception as exc:
