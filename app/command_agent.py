@@ -188,6 +188,8 @@ TOOLS = [
         'area': {'type': 'string'}, 'count': {'type': 'integer'}}, 'required': ['segment']}},
     {'name': 'sales_playbook', 'description': 'Sales & marketing playbooks (50 expert methods + Afaq Tuwaiq B2B outreach and brand content): prospecting, cold email and follow-ups, WhatsApp/SMS, paid ads and ad creative, social posts and content calendars, copywriting, offers, pricing, PR, events, referrals, partnerships, competitor research, customer research, sales enablement, landing pages/CRO, SEO, marketing plans, video, launches. Call it BEFORE drafting any campaign, outreach message, ad, post, offer or plan, and follow the returned guide. topic = the task in free words (Arabic or English); or name = an exact playbook; name + heading = one section of that playbook\'s references.',
      'input_schema': {'type': 'object', 'properties': {'topic': {'type': 'string'}, 'name': {'type': 'string'}, 'heading': {'type': 'string'}}}},
+    {'name': 'campaign_relaunch', 'description': 'Status of a campaign the owner restarted (the agent contacts the whole segment again, once per company: approved follow-up template for companies contacted before, introduction for new ones; no prices; opt-outs, interested/not-interested and companies that replied are skipped). round uae_r3 = إعادة حملة شركات الشحن البري الإماراتية. Use for «كم أرسلت من حملة الإمارات» / «وين وصلت الحملة».',
+     'input_schema': {'type': 'object', 'properties': {'round': {'type': 'string', 'enum': ['uae_r3']}}}},
     {'name': 'marketing_report', 'description': 'Sales & marketing funnel report: posters published per platform, companies contacted, replies, interested, new leads found. days default 1 (today), up to 30.',
      'input_schema': {'type': 'object', 'properties': {'days': {'type': 'integer'}}}},
     {'name': 'prospect_replies', 'description': 'Which contacted prospect companies replied to the agent outreach and how (interested, asked price, not interested, stop), with quotes prepared. Optional days (default 7). e.g. «مين رد من العملاء المحتملين» «ردود حملة التعريف».',
@@ -870,6 +872,11 @@ def tool_find_leads(c, a):
 def tool_sales_playbook(c, a):
     from app import playbooks
     return playbooks.answer(a.get('topic') or '', str(a.get('name') or '').strip(), str(a.get('heading') or '').strip())
+
+def tool_campaign_relaunch(c, a):
+    from app import campaign_relaunch
+    return campaign_relaunch.report(a.get('round') or 'uae_r3')
+
 
 def tool_marketing_report(c, a):
     from app import marketing_desk
