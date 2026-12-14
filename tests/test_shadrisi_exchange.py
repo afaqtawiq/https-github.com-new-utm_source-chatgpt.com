@@ -410,3 +410,19 @@ def test_manager_cancels_one_of_two_duplicate_entries():
         rows = c.execute("SELECT kind, sender FROM shadrisi_entries WHERE recipient LIKE %s ORDER BY id", (tag + '%',)).fetchall()
         c.execute("DELETE FROM shadrisi_entries WHERE recipient LIKE %s", (tag + '%',))
     assert out.startswith('✅') and [r['kind'] for r in rows] == ['transfer', 'none'], (out, rows)
+
+
+def test_rates_go_on_the_named_transfer_not_the_latest():
+    """Owner, 14 Dec 2026: rates for «مرتضي» landed on نعيم العوض's transfer."""
+    from app.storage import db
+    with db() as c:
+        sx.init()
+        c.execute("DELETE FROM shadrisi_entries WHERE recipient LIKE '%تجربةاسم%'")
+    sx.record_transfer({'sender': 'س', 'recipient': 'مرتضى محمد عبدالباقي تجربةاسم', 'amount': '3100000', 'currency': 'جنيه'}, 'م')
+    sx.record_transfer({'sender': 'نعيم العوض', 'recipient': 'قسم السيد تجربةاسم', 'amount': '28280450', 'currency': 'جنيه'}, 'م')
+    out = sx.record_transfer({'recipient': 'مرتضي محمد', 'sell_rate': '3140', 'buy_rate': '3100'}, 'م')
+    with db() as c:
+        rows = {r['recipient']: r for r in c.execute("SELECT * FROM shadrisi_entries WHERE recipient LIKE '%تجربةاسم%'")}
+        c.execute("DELETE FROM shadrisi_entries WHERE recipient LIKE '%تجربةاسم%'")
+    assert rows['مرتضى محمد عبدالباقي تجربةاسم']['sell_rate'] == Decimal('3140'), out
+    assert rows['قسم السيد تجربةاسم']['sell_rate'] is None
