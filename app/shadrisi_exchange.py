@@ -281,6 +281,36 @@ def _day(value):
     return None
 
 
+def cancel_entry(a, actor=''):
+    """Owner, 14 Dec 2026: «القيد باسم فهد مكرر الغي واحد من القيدين». The entry is set aside (kind 'none', note kept) —
+    never deleted — so it leaves the statement and can be restored from the database."""
+    from app.storage import db
+    init()
+    name = str(a.get('recipient') or a.get('party') or a.get('sender') or '').strip()
+    if not name:
+        return 'اكتب اسمًا من القيد اللي تبي تلغيه.'
+    kinds = [a['kind']] if a.get('kind') in ('sale', 'transfer', 'payment') else ['sale', 'transfer', 'payment']
+    amount = num(a.get('amount'))
+    with db() as c:
+        rows = c.execute("""SELECT * FROM shadrisi_entries WHERE kind = ANY(%s)
+            AND (COALESCE(recipient,'') ILIKE %s OR COALESCE(party,'') ILIKE %s OR COALESCE(sender,'') ILIKE %s)
+            AND (%s::numeric IS NULL OR amount = %s::numeric) ORDER BY entry_date DESC, id DESC LIMIT 20""",
+                         (kinds, f'%{name}%', f'%{name}%', f'%{name}%', amount, amount)).fetchall()
+        if not rows:
+            return f'ما لقيت قيد فيه «{name}».'
+        # the incomplete one (no sender / no rates) goes first, then the newest
+        rows = sorted(rows, key=lambda r: (bool(r['sender']) + (r['sell_rate'] is not None) + (r['buy_rate'] is not None)
+                                           + (r['rate'] is not None), -r['id']))
+        r = rows[0]
+        c.execute("""UPDATE shadrisi_entries SET kind='none', note=%s WHERE id=%s""",
+                  ((f"ملغى ({r['kind']}) بطلب {actor} — " + str(r['note'] or ''))[:300], r['id']))
+    left = len(rows) - 1
+    who = r['recipient'] or r['party'] or '-'
+    return (f"✅ ألغيت قيد {('التحويل' if r['kind'] == 'transfer' else 'البيع' if r['kind'] == 'sale' else 'السداد')} "
+            f"{r['entry_date']}: {r['sender'] or '-'} ← {who}، {_m(r['amount'])} {r['currency'] or ''}. "
+            + (f"باقي {left} قيد بنفس الاسم في الكشف." if left else 'ما بقي قيد آخر بنفس الاسم.'))
+
+
 def record_sale(a, actor=''):
     """Manager's own riyal sale (owner, 13 Dec 2026: «سجل بيع ٥ الف ريال راشد النصري بسعر ٣١٤٠ بتاريخ اليوم»)."""
     from app.storage import db
