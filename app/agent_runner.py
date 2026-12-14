@@ -340,11 +340,14 @@ def violation(c, tid, url):
 def claim(request: Request):
     device = device_for(request)
     with db() as c:
+        # Owner (14 Dec 2026): after days offline the work computer ran a backlog of old FASAH detail tasks first, so it
+        # never reached WhatsApp Web — the group read/post tasks (أمجد, mgmt group) now go before the queue.
         # A crashed run is never re-executed: it fails and needs a new task.
         c.execute("""UPDATE runner_tasks SET status='failed',finished_at=%s,result_json='{"error":"انقطع التنفيذ"}'
             WHERE status IN ('running','stopping') AND started_at<NOW()-make_interval(mins => %s)""", (utcnow(), STALE_MINUTES))
         task = c.execute("""UPDATE runner_tasks SET status='running',device_id=%s,started_at=%s WHERE id=(
-            SELECT id FROM runner_tasks WHERE status='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
+            SELECT id FROM runner_tasks WHERE status='queued'
+            ORDER BY (kind IN ('wa_group_read','wa_group_post')) DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
                          (device['id'], utcnow())).fetchone()
     if not task:
         return {'task': None}

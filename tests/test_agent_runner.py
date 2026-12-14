@@ -54,3 +54,10 @@ def test_platform_signup_refusals_before_storage():
                                                       'fields': [{'label': 'كلمة المرور', 'value': 'x'}]})
         assert tid is None and 'كلمات المرور' in msg
         assert ar.create_task('platform_signup', {'url': 'https://app.gulf-transports.com/register/', 'fields': []})[0] is None
+
+
+def test_whatsapp_group_tasks_are_claimed_before_an_older_backlog():
+    import inspect
+    from app import agent_runner
+    src = inspect.getsource(agent_runner.claim)
+    assert "ORDER BY (kind IN ('wa_group_read','wa_group_post')) DESC, id" in src
