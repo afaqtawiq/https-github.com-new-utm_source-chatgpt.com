@@ -128,10 +128,13 @@ def _store(c, msg, entries):
         kind = e.get('kind') if e.get('kind') in ('sale', 'payment', 'transfer') else 'none'
         # Owner (14 Dec 2026): he records some transfers/sales himself; the same one read later from the group must
         # not count twice — a manual entry (negative message id) of the same kind and amount within a day wins.
+        # 14 Dec 2026: two transfers of 3,100,000 the same day (فهد, then مرتضى) — the name must match too.
+        who = str(e.get('recipient') or e.get('party') or '').split()
         if kind in ('sale', 'transfer') and num(e.get('amount')) is not None and day is not None and c.execute(
                 '''SELECT 1 FROM shadrisi_entries WHERE group_message_id<0 AND kind=%s AND amount=%s
-                   AND entry_date BETWEEN %s AND %s LIMIT 1''',
-                (kind, num(e.get('amount')), day - dt.timedelta(days=1), day + dt.timedelta(days=1))).fetchone():
+                   AND entry_date BETWEEN %s AND %s AND (%s = '' OR COALESCE(recipient, party, '') LIKE %s) LIMIT 1''',
+                (kind, num(e.get('amount')), day - dt.timedelta(days=1), day + dt.timedelta(days=1),
+                 who[0] if who else '', '%' + (who[0] if who else '') + '%')).fetchone():
             kind = 'none'
         c.execute('''INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,party,sender,recipient,rate,sell_rate,
             buy_rate,amount,currency,paid,source_text) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
@@ -700,6 +703,27 @@ def parse_meta(meta, now=None):
     return now, m.group(7).strip()
 
 
+def read_picture(b64):
+    """The text of a receipt picture from WhatsApp Web (owner, 14 Dec 2026: transfers in «تحاويل شدرة» are pictures)."""
+    import httpx
+    key = os.getenv('ANTHROPIC_API_KEY', '')
+    if not key or not b64:
+        return ''
+    body = {'model': MODEL, 'max_tokens': 800, 'messages': [{'role': 'user', 'content': [
+        {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': b64}},
+        {'type': 'text', 'text': 'انسخ كل النص المكتوب في هذه الصورة (إشعار تحويل بنكي غالبًا) كما هو، سطرًا بسطر: '
+                                 'رقم العملية، التاريخ والوقت، المبلغ، من، إلى، اسم المرسل إليه، التعليق. بدون أي شرح.'}]}]}
+    try:
+        with httpx.Client(timeout=60) as client:
+            r = client.post('https://api.anthropic.com/v1/messages', json=body,
+                            headers={'x-api-key': key, 'anthropic-version': '2023-06-01'})
+            r.raise_for_status()
+        return ''.join(p.get('text', '') for p in r.json().get('content', []) if p.get('type') == 'text').strip()[:1500]
+    except Exception as exc:
+        print('SHADRISI_PICTURE', type(exc).__name__, str(exc)[:120], flush=True)
+        return ''
+
+
 def after_read(tid):
     """A finished WhatsApp Web read: store the messages as group messages (once each), then record the entries."""
     from app import group_watch
@@ -718,8 +742,17 @@ def after_read(tid):
                 if not isinstance(m, dict) or not m.get('id'):
                     continue
                 at, who = parse_meta(m.get('meta'))
-                new += bool(group_watch.store('waweb', 'waweb:' + name, name, 'waweb:' + str(m['id'])[:200], 'incoming', '',
-                                              who, str(m.get('text') or ''), int(m.get('media') or 0), at))
+                mid = 'waweb:' + str(m['id'])[:200]
+                body = str(m.get('text') or '')
+                if m.get('shot'):
+                    with db() as c:
+                        seen = c.execute('SELECT 1 FROM whatsapp_group_messages WHERE message_id=%s', (mid,)).fetchone()
+                    if not seen:
+                        pic = read_picture(m['shot'])
+                        if pic:
+                            body = (body + '\n' if body else '') + '[صورة إشعار تحويل]\n' + pic
+                new += bool(group_watch.store('waweb', 'waweb:' + name, name, mid, 'incoming', '',
+                                              who, body, int(m.get('media') or 0), at))
         read, stored = sync()
         print('SHADRISI_READ', tid, new, read, stored, flush=True)
     except Exception as exc:
