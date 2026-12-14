@@ -39,7 +39,7 @@ READ_GROUPS = ('حسابات الشدريسي', 'تحاويل شدر', 'حساب
 # Owner, 14 Dec 2026: «قروب abid بيترسل فيه كل شي وموظفة المالية ما تعرف اي شي وتسجل البيان علي عمران — القروب فاتح في
 # واتساب الوكيل». Zernio does not see groups (coexistence), so the WhatsApp Web read covers the Abid group too: every
 # declaration number written there is marked Abid Fast Cargo by group_watch.store → billing_rules.mark_from_group.
-WATCH_GROUPS = ('A bid',)
+WATCH_GROUPS = ('Abid', 'A bid')  # the group is «Abid fast / Afaq twiq»
 STATEMENT_GROUP = 'حسابات تحاويل الشدريسي'
 
 

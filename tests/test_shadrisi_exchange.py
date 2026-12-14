@@ -464,7 +464,7 @@ def test_abid_group_read_marks_its_declarations(monkeypatch):
     marked = []
     monkeypatch.setattr(billing_rules, 'mark_from_group', lambda g, t: marked.append((g, t)) or [])
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
-    data = _json.dumps([{'group': 'A bid groun', 'messages': [{'id': 'true_abid_TEST1', 'meta': '[6:20 م, 14/12/2026] Abid: ',
+    data = _json.dumps([{'group': 'Abid fast / Afaq twiq', 'messages': [{'id': 'true_abid_TEST1', 'meta': '[6:20 م, 14/12/2026] Abid: ',
                                                                'text': 'بيان 475005', 'media': 0}]}], ensure_ascii=False).encode()
     with db() as c:
         c.execute("DELETE FROM whatsapp_group_messages WHERE message_id='waweb:true_abid_TEST1'")
@@ -474,5 +474,5 @@ def test_abid_group_read_marks_its_declarations(monkeypatch):
     sx.after_read(tid)
     with db() as c:
         c.execute("DELETE FROM whatsapp_group_messages WHERE message_id='waweb:true_abid_TEST1'")
-    assert ('A bid groun', 'بيان 475005') in marked
-    assert 'A bid' in sx.WATCH_GROUPS
+    assert ('Abid fast / Afaq twiq', 'بيان 475005') in marked
+    assert 'Abid' in sx.WATCH_GROUPS

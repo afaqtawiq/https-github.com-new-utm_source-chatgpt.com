@@ -374,12 +374,20 @@ class Task:
     WA_READ_JS = """() => {
       const out = [];
       for (const row of document.querySelectorAll('#main [data-id]')) {
+        // A file or picture without a caption has no «[time, date] sender:» line — keep it with an empty meta.
         const meta = row.querySelector('[data-pre-plain-text]');
-        if (!meta) continue;
-        const text = Array.from(row.querySelectorAll('span.selectable-text')).map(s => s.innerText).join('\\n').trim();
-        const media = row.querySelector('img[src^="blob:"], [data-icon="audio-play"], [data-icon="document"]') ? 1 : 0;
+        let text = Array.from(row.querySelectorAll('span.selectable-text')).map(s => s.innerText).join('\\n').trim();
+        // 14 Dec 2026: a declaration arrives as «475005.pdf» with no caption — the file name is the message.
+        const FILE = /[^\\n\\/]{1,120}\\.(pdf|xlsx?|docx?|jpe?g|png)\\b/i;
+        const files = new Set();
+        for (const el of row.querySelectorAll('[title]')) { const m = (el.getAttribute('title') || '').match(FILE); if (m) files.add(m[0].trim()); }
+        for (const line of (row.innerText || '').split('\\n')) { const m = line.match(FILE); if (m) files.add(m[0].trim()); }
+        if (files.size) text = (text ? text + '\\n' : '') + Array.from(files).filter(f => !text.includes(f)).join('\\n');
+        text = text.trim();
+        const media = (files.size || row.querySelector('img[src^="blob:"], [data-icon="audio-play"], [data-icon^="document"]')) ? 1 : 0;
         if (!text && !media) continue;
-        out.push({id: row.getAttribute('data-id'), meta: meta.getAttribute('data-pre-plain-text'), text, media});
+        if (!meta && !media) continue;
+        out.push({id: row.getAttribute('data-id'), meta: meta ? meta.getAttribute('data-pre-plain-text') : '', text, media});
       }
       return out;
     }"""
