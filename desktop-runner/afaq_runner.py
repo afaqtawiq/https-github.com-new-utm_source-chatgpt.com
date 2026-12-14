@@ -1314,6 +1314,17 @@ SESSION_FILE = PROFILE.parent / 'fasah-session.json'
 _last_refresh = [0.0]
 
 
+def open_whatsapp(context):
+    """Owner (14 Dec 2026): «أي صفحة تفتحها في جهاز العمل تنتقل لفسح، ما تلقى فرصة تربط واتساب». So WhatsApp Web gets
+    its own tab next to FASAH at start (the FASAH tab is never touched), for the agent number's QR and the group reads."""
+    try:
+        if not any('web.whatsapp.com' in (p.url or '') for p in context.pages if not p.is_closed()):
+            context.new_page().goto('https://web.whatsapp.com/', wait_until='domcontentloaded', timeout=60000)
+            print('فتحت واتساب ويب في تبويب منفصل — امسح الرمز من جوال رقم الوكيل إن طُلب.', flush=True)
+    except Exception as exc:
+        print('تعذر فتح واتساب ويب:', str(exc)[:100], flush=True)
+
+
 def keep_fasah_alive(context):
     """Owner (23-24 Nov 2026): FASAH signs out when idle; any activity keeps the session. Every call moves the mouse
     and taps Shift on the FASAH window (no click, nothing that changes anything); every 4 minutes it also makes one
@@ -1490,6 +1501,7 @@ def main():
                     ctx = browser.contexts[0] if browser.contexts else browser.new_context()
                     if not any('fasah.zatca.gov.sa' in p.url for p in ctx.pages):
                         (ctx.pages[0] if ctx.pages else ctx.new_page()).goto(FASAH, wait_until='domcontentloaded', timeout=60000)
+                    open_whatsapp(ctx)
                     return ctx
                 except Exception as exc:
                     print('تعذر الاتصال بكروم العادي؛ أستخدم المتصفح الآلي:', str(exc)[:100], flush=True)
@@ -1525,6 +1537,7 @@ def main():
         context = launch()
         if cdp['browser'] is None:
             restore_fasah_session(context)
+            open_whatsapp(context)
         last_check = last_ping = time.time()
         while True:
             try:
