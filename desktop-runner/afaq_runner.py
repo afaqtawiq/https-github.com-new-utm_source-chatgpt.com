@@ -386,6 +386,24 @@ class Task:
       return out;
     }"""
 
+    def wa_open_chat(self, page, group):
+        """Open the chat whose NAME holds «group» and return that name. Owner, 14 Dec 2026: the last-message preview
+        («📒 أمجد — كشف حسابات الشدريسي…» in the owner's chat) also carries a title, so a preview match opened the wrong
+        chat. Previews are skipped, and the open chat's header must show the group's name."""
+        spans = page.locator('#pane-side span[title*="' + group + '"]')
+        for i in range(min(spans.count(), 8)):
+            span = spans.nth(i)
+            name = (span.get_attribute('title') or '').strip()
+            if not name or len(name) > 80 or '—' in name or '\n' in name:
+                continue
+            span.click(timeout=8000)
+            self.wait(page, 3)
+            header = page.locator('#main header').first
+            shown = header.inner_text(timeout=5000) if header.count() else ''
+            if group in shown.split('\n')[0] or name in shown:
+                return name
+        return ''
+
     def do_wa_group_read(self):
         """Read the latest messages of named WhatsApp groups from WhatsApp Web, read-only (owner, 13 Dec 2026: أمجد
         «لازم يقرا القروبات عشان يقدر يجمع المعلومات»). Nothing is typed in a group; only the group is opened."""
@@ -406,20 +424,17 @@ class Task:
             raise ValueError('واتساب ويب غير مسجّل الدخول على جهاز العمل: امسح رمز QR من جوال رقم الوكيل في نافذة كروم الخاصة بالبرنامج.')
         result = []
         for group in groups:
-            title = page.locator('#pane-side span[title*="' + group + '"]')
-            if not title.count():
+            name = self.wa_open_chat(page, group)
+            if not name:
                 search = page.locator('#side div[contenteditable="true"]').first
                 search.click(timeout=8000)
                 page.keyboard.press('Control+A')
                 page.keyboard.insert_text(group)
                 self.wait(page, 2.5)
-                title = page.locator('#pane-side span[title*="' + group + '"]')
-            if not title.count():
+                name = self.wa_open_chat(page, group)
+            if not name:
                 self.step('ما لقيت قروب «' + group + '» في واتساب ويب', False)
                 continue
-            name = title.first.get_attribute('title') or group
-            title.first.click(timeout=8000)
-            self.wait(page, 3)
             msgs = page.evaluate(self.WA_READ_JS) or []
             result.append({'group': name, 'messages': msgs[-60:]})
             self.step('📖 قرأت ' + str(len(msgs[-60:])) + ' رسالة من قروب «' + name + '»')

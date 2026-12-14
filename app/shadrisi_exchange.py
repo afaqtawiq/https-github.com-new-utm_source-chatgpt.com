@@ -705,6 +705,8 @@ def after_read(tid):
         new = 0
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
+            if not any(w in name for w in READ_GROUPS):  # only the work groups asked for (14 Dec 2026: a chat preview matched)
+                continue
             for m in g.get('messages') or []:
                 if not isinstance(m, dict) or not m.get('id'):
                     continue
