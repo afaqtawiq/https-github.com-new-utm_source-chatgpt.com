@@ -299,6 +299,8 @@ from app.ops_watch import register_worker as register_ops_watch
 register_ops_watch(app)
 from app.prospect_followups import register_worker as register_prospect_followups
 register_prospect_followups(app)
+from app.campaign_relaunch import register_worker as register_campaign_relaunch
+register_campaign_relaunch(app)
 from app.price_calculator import router as price_calculator_router, init as init_price_calculator
 init_price_calculator()
 app.include_router(price_calculator_router)

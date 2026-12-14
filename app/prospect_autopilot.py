@@ -143,6 +143,12 @@ def already_contacted(c, phone, email):
         return 'suppressed'
     previous = c.execute('''SELECT 1 FROM daily_prospects WHERE status IN ('contacted','interested','not_interested','no_answer')
         AND ((phone<>'' AND phone=%s) OR (email<>'' AND lower(email)=lower(%s))) LIMIT 1''', (phone or '-', email or '-')).fetchone()
+    if not previous and c.execute("SELECT to_regclass('campaign_relaunch_sends') t").fetchone()['t']:
+        # A company the relaunch round already reached is not introduced again by the daily list (14 Dec 2026).
+        d = re.sub(r'\D', '', str(phone or ''))[-9:]
+        previous = c.execute('''SELECT 1 FROM campaign_relaunch_sends WHERE status IN ('sent','uncertain')
+            AND ((%s<>'' AND contact=%s) OR (%s<>'' AND contact=lower(%s))) LIMIT 1''',
+                             (d if len(d) == 9 else '', d, email or '', email or '')).fetchone()
     return 'already_contacted' if previous else None
 
 

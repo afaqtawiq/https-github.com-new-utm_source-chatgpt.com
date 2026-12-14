@@ -163,7 +163,7 @@ DEPARTMENTS = {
                  'ومهمتك (قرار المالك 1 ديسمبر 2026): المستوردون المحفوظون من أذونات التسليم في فسح تطلعين أرقامهم وعناوينهم من خرائط Google '
                  '(enrich_prospects) — تشتغل تلقائيًا كل ساعة 30 شركة بين 9 الصبح و9 المساء، وتقدرين تشغلينها بطلب. ما تتواصلين معهم '
                  'إلا إذا قال المالك «ضيفهم للتواصل» (enrich_prospects مع release=true).'),
-        'tools': ('sales_playbook', 'find_leads', 'enrich_prospects', 'marketing_report', 'add_customer', 'prospect_replies', 'customer_care', 'cinematic_video', 'stock_video', 'video_status', 'whatsapp_templates', 'send_email',
+        'tools': ('sales_playbook', 'campaign_relaunch', 'find_leads', 'enrich_prospects', 'marketing_report', 'add_customer', 'prospect_replies', 'customer_care', 'cinematic_video', 'stock_video', 'video_status', 'whatsapp_templates', 'send_email',
                   'send_whatsapp')},
     'service': {
         'person': 'لمى', 'model': 'casual3_female',
