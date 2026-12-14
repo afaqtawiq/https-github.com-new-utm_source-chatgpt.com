@@ -345,6 +345,11 @@ def claim(request: Request):
         # A crashed run is never re-executed: it fails and needs a new task.
         c.execute("""UPDATE runner_tasks SET status='failed',finished_at=%s,result_json='{"error":"انقطع التنفيذ"}'
             WHERE status IN ('running','stopping') AND started_at<NOW()-make_interval(mins => %s)""", (utcnow(), STALE_MINUTES))
+        # Owner (14 Dec 2026): «الغ مهام فسح القديمة» — FASAH tasks queued over a day ago (the work computer was off)
+        # are stopped, never run late: each waited 10 minutes for a FASAH sign-in and blocked WhatsApp and new work.
+        c.execute("""UPDATE runner_tasks SET status='stopped',finished_at=%s,
+            result_json='{"error":"أُلغيت: مهمة فسح قديمة (أكثر من يوم بالانتظار)"}'
+            WHERE status='queued' AND kind LIKE 'fasah%%' AND created_at<NOW()-INTERVAL '1 day'""", (utcnow(),))
         task = c.execute("""UPDATE runner_tasks SET status='running',device_id=%s,started_at=%s WHERE id=(
             SELECT id FROM runner_tasks WHERE status='queued'
             ORDER BY (kind IN ('wa_group_read','wa_group_post')) DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
