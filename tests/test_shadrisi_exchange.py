@@ -448,3 +448,31 @@ def test_customer_account_is_transfers_minus_receipts_in_riyals():
         c.execute("DELETE FROM shadrisi_entries WHERE recipient LIKE %s OR party LIKE %s", ('%' + tag + '%', '%' + tag + '%'))
     assert b['due'] == Decimal('7000.00') and b['paid'] == Decimal('5000.00') and b['rest'] == Decimal('2000.00'), b
     assert b['transfers'] == 2 and b['receipts'] == 1 and '2,000' in txt
+
+
+def test_abid_group_read_marks_its_declarations(monkeypatch):
+    """Owner, 14 Dec 2026: the Abid group is read through WhatsApp Web and its declarations go to Abid, not عمران."""
+    from app import billing_rules
+    try:
+        from app.storage import db
+        from app import agent_runner, group_watch
+        group_watch.init()
+        agent_runner.init()
+    except Exception as exc:
+        pytest.skip(f'database unavailable: {type(exc).__name__}')
+    import json as _json
+    marked = []
+    monkeypatch.setattr(billing_rules, 'mark_from_group', lambda g, t: marked.append((g, t)) or [])
+    monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
+    data = _json.dumps([{'group': 'A bid groun', 'messages': [{'id': 'true_abid_TEST1', 'meta': '[6:20 م, 14/12/2026] Abid: ',
+                                                               'text': 'بيان 475005', 'media': 0}]}], ensure_ascii=False).encode()
+    with db() as c:
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id='waweb:true_abid_TEST1'")
+        tid, _ = agent_runner.create_task('wa_group_read', {'groups': ['A bid']}, 'test')
+        c.execute("""INSERT INTO runner_files(task_id,name,mime,size,sha256,verified,data,created_at)
+            VALUES(%s,'wa_groups.txt','text/plain',%s,%s,true,%s,NOW())""", (tid, len(data), 'x' * 64, data))
+    sx.after_read(tid)
+    with db() as c:
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id='waweb:true_abid_TEST1'")
+    assert ('A bid groun', 'بيان 475005') in marked
+    assert 'A bid' in sx.WATCH_GROUPS
