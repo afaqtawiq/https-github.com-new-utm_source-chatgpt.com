@@ -719,6 +719,87 @@ def after_read(tid):
         print('SHADRISI_READ', tid, type(exc).__name__, str(exc)[:160], flush=True)
 
 
+# Owner (14 Dec 2026): «عايز امجد يوميا يسال عن سعر البيع الي ان يتلقي الرد من ابوعوض».
+RATE_GROUP = 'حسابات الشدريسي'
+RATE_QUESTION = 'ابو عوض كم سعر الريال اليوم؟'
+RATE_HOUR = int(os.getenv('SHADRISI_RATE_HOUR', '10'))
+RATE_EVERY = dt.timedelta(hours=float(os.getenv('SHADRISI_RATE_EVERY_HOURS', '2')))
+RATE_LAST_HOUR = 21
+RATE_FROM = re.compile(r'عوض', re.I)
+US = re.compile(r'افاق|آفاق|afaq', re.I)
+
+
+def _rate_init(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS shadrisi_rate(day DATE PRIMARY KEY, asked INT NOT NULL DEFAULT 0,
+        last_asked_at TIMESTAMPTZ, answered_at TIMESTAMPTZ, rate NUMERIC, sender TEXT, answer TEXT)""")
+
+
+def rate_answer(c, day, since):
+    """Abu Awad's reply in «حسابات الشدريسي» after the question: (rate, sender, text) or None."""
+    rows = c.execute("""SELECT sender_name, text, received_at FROM whatsapp_group_messages
+        WHERE conversation_id LIKE 'waweb:%%' AND group_name LIKE %s AND group_name NOT LIKE %s
+          AND received_at >= %s ORDER BY received_at""",
+                     ('%' + RATE_GROUP + '%', '%تحاويل%', since - dt.timedelta(minutes=2))).fetchall()
+    for r in rows:
+        who, text = str(r['sender_name'] or ''), str(r['text'] or '')
+        if US.search(who) or RATE_QUESTION[:10] in text:
+            continue
+        for n in re.findall(r'\d[\d,.]*', text.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))):
+            v = num(n)
+            if v is not None and 1000 <= v <= 20000 and (RATE_FROM.search(who) or re.search(r'سعر|ريال', text)):
+                return v, who, text[:300]
+    return None
+
+
+def rate_round(now=None):
+    """One pass: record Abu Awad's answer, or ask (again) in the group. Returns a note for the owner or None."""
+    from app import agent_runner
+    from app.storage import db
+    now = now or dt.datetime.now(RIYADH)
+    day = now.date()
+    with db() as c:
+        _rate_init(c)
+        row = c.execute('SELECT * FROM shadrisi_rate WHERE day=%s', (day,)).fetchone()
+        if row and row['answered_at']:
+            return None
+        if not row:
+            # Already asked today by hand (the owner had it sent at 10:39 on 14 Dec): count that question.
+            asked = c.execute("""SELECT received_at FROM whatsapp_group_messages WHERE conversation_id LIKE 'waweb:%%'
+                AND group_name LIKE %s AND group_name NOT LIKE %s AND text LIKE %s AND received_at >= %s
+                ORDER BY received_at DESC LIMIT 1""", ('%' + RATE_GROUP + '%', '%تحاويل%', '%' + RATE_QUESTION[:12] + '%',
+                                                     dt.datetime.combine(day, dt.time(0), RIYADH))).fetchone()
+            if asked:
+                c.execute('INSERT INTO shadrisi_rate(day, asked, last_asked_at) VALUES(%s,1,%s) ON CONFLICT DO NOTHING',
+                          (day, asked['received_at']))
+                row = c.execute('SELECT * FROM shadrisi_rate WHERE day=%s', (day,)).fetchone()
+        if row and row['last_asked_at']:
+            got = rate_answer(c, day, row['last_asked_at'])
+            if got:
+                rate, who, text = got
+                c.execute('UPDATE shadrisi_rate SET answered_at=%s, rate=%s, sender=%s, answer=%s WHERE day=%s',
+                          (now, rate, who[:120], text, day))
+                print('SHADRISI_RATE', day, rate, flush=True)
+                return f'💱 أمجد: سعر الريال اليوم {_m(rate)} جنيه — رد {who or "أبو عوض"} في قروب «{RATE_GROUP}»: «{text[:200]}»'
+        if now.hour < RATE_HOUR or now.hour > RATE_LAST_HOUR:
+            return None
+        if row and row['last_asked_at'] and now - row['last_asked_at'] < RATE_EVERY:
+            return None
+        busy = c.execute("""SELECT 1 FROM runner_tasks WHERE kind='wa_group_post' AND status IN ('queued','running')
+            AND params_json LIKE %s""", ('%shadrisi_rate%',)).fetchone()
+        if busy:
+            return None
+    tid, err = agent_runner.create_task('wa_group_post', {'group': RATE_GROUP, 'text': RATE_QUESTION,
+                                                          'purpose': 'shadrisi_rate'}, 'تلقائي')
+    if tid:
+        with db() as c:
+            c.execute("""INSERT INTO shadrisi_rate(day, asked, last_asked_at) VALUES(%s,1,%s)
+                ON CONFLICT(day) DO UPDATE SET asked=shadrisi_rate.asked+1, last_asked_at=EXCLUDED.last_asked_at""", (day, now))
+        print('SHADRISI_RATE_ASK', day, tid, flush=True)
+    else:
+        print('SHADRISI_RATE_ASK_FAILED', err, flush=True)
+    return None
+
+
 def register_worker(app):
     async def loop():
         from starlette.concurrency import run_in_threadpool
@@ -727,6 +808,10 @@ def register_worker(app):
             try:
                 now = dt.datetime.now(RIYADH)
                 await run_in_threadpool(request_read)
+                rate_note = await run_in_threadpool(rate_round)
+                if rate_note:
+                    from app.owner_briefing import deliver
+                    await deliver(rate_note)
                 if now.hour == DAILY_HOUR:
                     note = await run_in_threadpool(daily)
                     if note:

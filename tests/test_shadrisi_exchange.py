@@ -299,3 +299,30 @@ def test_after_read_ignores_a_chat_that_is_not_a_work_group():
     assert 'READ_GROUPS' in inspect.getsource(sx.after_read)
     from app import group_dispatch
     assert "NOT LIKE 'waweb:%%'" in inspect.getsource(group_dispatch.pending)
+
+
+def test_daily_rate_question_until_abu_awad_answers(monkeypatch):
+    """Owner, 14 Dec 2026: «عايز امجد يوميا يسال عن سعر البيع الي ان يتلقي الرد من ابوعوض»."""
+    from app import agent_runner, group_watch
+    from app.storage import db
+    posts = []
+    monkeypatch.setattr(agent_runner, 'create_task', lambda kind, params, who: (posts.append((kind, params)) or (len(posts), None)))
+    day = dt.date(2031, 3, 4)
+    t0 = dt.datetime(2031, 3, 4, 10, 5, tzinfo=sx.RIYADH)
+    with db() as c:
+        sx._rate_init(c)
+        c.execute('DELETE FROM shadrisi_rate WHERE day=%s', (day,))
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'waweb:rate-test-%%'")
+    assert sx.rate_round(dt.datetime(2031, 3, 4, 8, 0, tzinfo=sx.RIYADH)) is None and posts == []  # before 10:00
+    assert sx.rate_round(t0) is None
+    assert posts == [('wa_group_post', {'group': 'حسابات الشدريسي', 'text': 'ابو عوض كم سعر الريال اليوم؟', 'purpose': 'shadrisi_rate'})]
+    assert sx.rate_round(t0 + dt.timedelta(minutes=30)) is None and len(posts) == 1   # not again within 2 hours
+    assert sx.rate_round(t0 + dt.timedelta(hours=2, minutes=1)) is None and len(posts) == 2  # no answer: asked again
+    group_watch.store('waweb', 'waweb:حسابات الشدريسي', 'حسابات الشدريسي', 'waweb:rate-test-1', 'incoming', '',
+                      'نعيم ابوعوض', 'اليوم 3,150', 0, t0 + dt.timedelta(hours=2, minutes=20))
+    note = sx.rate_round(t0 + dt.timedelta(hours=2, minutes=25))
+    assert note and '3,150' in note, note
+    assert sx.rate_round(t0 + dt.timedelta(hours=5)) is None and len(posts) == 2  # answered: no more questions today
+    with db() as c:
+        c.execute('DELETE FROM shadrisi_rate WHERE day=%s', (day,))
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'waweb:rate-test-%%'")

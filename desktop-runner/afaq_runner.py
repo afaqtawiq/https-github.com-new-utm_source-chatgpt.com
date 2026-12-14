@@ -344,17 +344,15 @@ class Task:
             self.wait(page, 1.5)
         else:
             raise ValueError('واتساب ويب غير مسجّل الدخول على جهاز العمل: امسح رمز QR من جوال رقم الوكيل في نافذة كروم الخاصة بالبرنامج.')
-        title = page.locator('#pane-side span[title*="' + group + '"]')
-        if not title.count():
+        # 14 Dec 2026: open the chat by its NAME (a message preview carrying the group's name opened the wrong chat).
+        if not self.wa_open_chat(page, group):
             search = page.locator('#side div[contenteditable="true"]').first
             search.click(timeout=8000)
+            page.keyboard.press('Control+A')
             page.keyboard.insert_text(group)
             self.wait(page, 2.5)
-            title = page.locator('#pane-side span[title*="' + group + '"]')
-        if not title.count():
-            raise ValueError('ما لقيت قروب «' + group + '» في واتساب ويب.')
-        title.first.click(timeout=8000)
-        self.wait(page, 2)
+            if not self.wa_open_chat(page, group):
+                raise ValueError('ما لقيت قروب «' + group + '» في واتساب ويب.')
         box = page.locator('#main footer div[contenteditable="true"]').last
         box.click(timeout=8000)
         lines = text.split('\n')
