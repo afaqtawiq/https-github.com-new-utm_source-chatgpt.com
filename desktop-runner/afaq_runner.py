@@ -346,7 +346,7 @@ class Task:
             raise ValueError('واتساب ويب غير مسجّل الدخول على جهاز العمل: امسح رمز QR من جوال رقم الوكيل في نافذة كروم الخاصة بالبرنامج.')
         # 14 Dec 2026: open the chat by its NAME (a message preview carrying the group's name opened the wrong chat).
         if not self.wa_open_chat(page, group):
-            search = page.locator('#side div[contenteditable="true"]').first
+            search = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
             search.click(timeout=8000)
             page.keyboard.press('Control+A')
             page.keyboard.insert_text(group)
@@ -394,7 +394,11 @@ class Task:
             name = (span.get_attribute('title') or '').strip()
             if not name or len(name) > 80 or '—' in name or '\n' in name:
                 continue
-            span.click(timeout=8000)
+            try:  # 14 Dec 2026: a row out of view timed out the click and failed the whole read
+                span.scroll_into_view_if_needed(timeout=4000)
+                span.click(timeout=8000)
+            except Exception:
+                continue
             self.wait(page, 3)
             header = page.locator('#main header').first
             shown = header.inner_text(timeout=5000) if header.count() else ''
@@ -424,12 +428,15 @@ class Task:
         for group in groups:
             name = self.wa_open_chat(page, group)
             if not name:
-                search = page.locator('#side div[contenteditable="true"]').first
-                search.click(timeout=8000)
-                page.keyboard.press('Control+A')
-                page.keyboard.insert_text(group)
-                self.wait(page, 2.5)
-                name = self.wa_open_chat(page, group)
+                try:
+                    search = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
+                    search.click(timeout=8000)
+                    page.keyboard.press('Control+A')
+                    page.keyboard.insert_text(group)
+                    self.wait(page, 2.5)
+                    name = self.wa_open_chat(page, group)
+                except Exception:  # one group that can't be found never stops the others
+                    name = ''
             if not name:
                 self.step('ما لقيت قروب «' + group + '» في واتساب ويب', False)
                 continue
