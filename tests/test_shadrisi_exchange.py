@@ -343,3 +343,18 @@ def test_rate_answer_from_a_sender_shown_by_number():
         got = sx.rate_answer(c, day, t0)
         c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'waweb:rate-num-%%'")
     assert got and got[0] == Decimal('3180'), got
+
+
+def test_statement_shows_abu_awads_rate_of_today():
+    from app.storage import db
+    today = dt.datetime.now(sx.RIYADH).date()
+    with db() as c:
+        sx._rate_init(c)
+        old = c.execute('SELECT * FROM shadrisi_rate WHERE day=%s', (today,)).fetchone()
+        c.execute('DELETE FROM shadrisi_rate WHERE day=%s', (today,))
+        c.execute("INSERT INTO shadrisi_rate(day, asked, last_asked_at, answered_at, rate, answer) VALUES(%s,1,NOW(),NOW(),3180,'3180')", (today,))
+    try:
+        assert 'سعر الريال اليوم حسب أبو عوض: 3,180 جنيه' in sx.text(sx.statement())
+    finally:
+        with db() as c:
+            c.execute('DELETE FROM shadrisi_rate WHERE day=%s', (today,))
