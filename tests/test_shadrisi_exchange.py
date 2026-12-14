@@ -426,3 +426,24 @@ def test_rates_go_on_the_named_transfer_not_the_latest():
         c.execute("DELETE FROM shadrisi_entries WHERE recipient LIKE '%تجربةاسم%'")
     assert rows['مرتضى محمد عبدالباقي تجربةاسم']['sell_rate'] == Decimal('3140'), out
     assert rows['قسم السيد تجربةاسم']['sell_rate'] is None
+
+
+def test_customer_accounts_take_receipts_off_what_each_bought():
+    """Owner, 14 Dec 2026: per customer — riyals bought, paid (receipts in the group), remaining."""
+    from app.storage import db
+    tag = 'زبونتجربة'
+    with db() as c:
+        sx.init()
+        c.execute("DELETE FROM shadrisi_entries WHERE party LIKE %s", ('%' + tag + '%',))
+    sx.record_sale({'party': f'راشد {tag}', 'amount': '5000', 'rate': '3140'}, 'م')
+    msg = {'id': 987654323, 'at': dt.datetime.now(sx.RIYADH), 'text': 'x'}
+    with db() as c:
+        c.execute('DELETE FROM shadrisi_entries WHERE group_message_id=%s', (msg['id'],))
+        sx._store(c, msg, [{'kind': 'payment', 'party': f'راشد {tag} محمد', 'amount': '5000000', 'currency': 'SDG'}])
+    cs = sx.customers()
+    b = [x for x in cs['customers'] if tag in x['name']][0]
+    txt = sx.customers_text(cs)
+    with db() as c:
+        c.execute("DELETE FROM shadrisi_entries WHERE party LIKE %s", ('%' + tag + '%',))
+    assert b['due'] == Decimal('15700000.00') and b['paid'] == Decimal('5000000.00') and b['rest'] == Decimal('10700000.00'), b
+    assert b['receipts'] == 1 and '10,700,000' in txt
