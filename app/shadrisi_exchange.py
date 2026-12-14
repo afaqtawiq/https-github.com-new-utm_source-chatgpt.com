@@ -740,15 +740,20 @@ def rate_answer(c, day, since):
         WHERE conversation_id LIKE 'waweb:%%' AND group_name LIKE %s AND group_name NOT LIKE %s
           AND received_at >= %s ORDER BY received_at""",
                      ('%' + RATE_GROUP + '%', '%تحاويل%', since - dt.timedelta(minutes=2))).fetchall()
+    # 14 Dec 2026: Abu Awad answered «3180» but WhatsApp Web named him by his number, not «ابوعوض» — so the first
+    # plain rate-like number from anyone but us after the question counts; his own name wins when it shows.
+    found = []
     for r in rows:
         who, text = str(r['sender_name'] or ''), str(r['text'] or '')
         if US.search(who) or RATE_QUESTION[:10] in text:
             continue
         for n in re.findall(r'\d[\d,.]*', text.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))):
             v = num(n)
-            if v is not None and 1000 <= v <= 20000 and (RATE_FROM.search(who) or re.search(r'سعر|ريال', text)):
-                return v, who, text[:300]
-    return None
+            if v is not None and 1500 <= v <= 10000:
+                found.append((v, who, text[:300]))
+                break
+    print('SHADRISI_RATE_WAIT', day, len(rows), len(found), flush=True)
+    return next((f for f in found if RATE_FROM.search(f[1])), found[0] if found else None)
 
 
 def rate_round(now=None):
