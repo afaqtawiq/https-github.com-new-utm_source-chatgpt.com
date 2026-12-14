@@ -441,6 +441,17 @@ class Task:
                 self.step('ما لقيت قروب «' + group + '» في واتساب ويب', False)
                 continue
             msgs = page.evaluate(self.WA_READ_JS) or []
+            # Owner, 14 Dec 2026: transfer receipts arrive as pictures — a picture of each recent image message goes
+            # with the read so the server can read the receipt (amount, recipient, date).
+            import base64
+            for m in [m for m in msgs[-60:] if m.get('media')][-6:]:
+                try:
+                    row = page.locator('#main [data-id="' + str(m['id']).replace('"', '') + '"]').first
+                    if row.count() and row.locator('img[src^="blob:"]').count():
+                        row.scroll_into_view_if_needed(timeout=4000)
+                        m['shot'] = base64.b64encode(row.screenshot(type='jpeg', quality=70, timeout=8000)).decode()
+                except Exception:
+                    pass
             result.append({'group': name, 'messages': msgs[-60:]})
             self.step('📖 قرأت ' + str(len(msgs[-60:])) + ' رسالة من قروب «' + name + '»')
         if not result:

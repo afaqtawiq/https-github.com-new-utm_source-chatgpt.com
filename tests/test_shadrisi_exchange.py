@@ -358,3 +358,36 @@ def test_statement_shows_abu_awads_rate_of_today():
     finally:
         with db() as c:
             c.execute('DELETE FROM shadrisi_rate WHERE day=%s', (today,))
+
+
+def test_receipt_picture_is_read_and_a_same_amount_transfer_to_another_name_is_kept(monkeypatch):
+    """Owner, 14 Dec 2026: «في تحويل تم» — the receipt is a picture (3,100,000 to مرتضى), the same amount as فهد's."""
+    import base64
+    import json
+    from app.storage import db
+    monkeypatch.setattr(sx, 'read_picture', lambda b64: 'المبلغ 3100000.00\nإسم المرسل اليه مرتضى محمد عبدالباقي')
+    monkeypatch.setattr(sx, 'sync', lambda model=None: (0, 0))
+    payload = json.dumps([{'group': 'تحاويل شدرة', 'messages': [
+        {'id': 'pic-test-1', 'meta': '[1:44 م, 14/12/2026] افاق طويق للتخليص الجمركي: ', 'text': '', 'media': 1,
+         'shot': base64.b64encode(b'x').decode()}]}], ensure_ascii=False).encode()
+    with db() as c:
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id='waweb:pic-test-1'")
+        c.execute("DELETE FROM runner_files WHERE task_id=-77")
+        c.execute("""INSERT INTO runner_files(task_id,name,mime,size,sha256,verified,data,created_at)
+            VALUES(-77,'wa_groups.txt','text/plain',%s,'x',TRUE,%s,NOW())""", (len(payload), payload))
+    sx.after_read(-77)
+    with db() as c:
+        row = c.execute("SELECT text FROM whatsapp_group_messages WHERE message_id='waweb:pic-test-1'").fetchone()
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id='waweb:pic-test-1'")
+        c.execute("DELETE FROM runner_files WHERE task_id=-77")
+    assert row and 'مرتضى' in row['text'] and '3100000' in row['text']
+    # same amount, another recipient → not a duplicate of a hand-recorded transfer
+    tag = 'فهدتجربة'
+    sx.record_transfer({'sender': 'س', 'recipient': tag + ' عبدالعزيز', 'amount': '3100000', 'currency': 'جنيه'}, 'محمد')
+    msg = {'id': 987654322, 'at': dt.datetime.now(sx.RIYADH), 'text': 'x'}
+    with db() as c:
+        c.execute('DELETE FROM shadrisi_entries WHERE group_message_id=%s', (msg['id'],))
+        sx._store(c, msg, [{'kind': 'transfer', 'recipient': 'مرتضىتجربة محمد', 'amount': '3100000', 'currency': 'SDG'}])
+        kind = c.execute('SELECT kind FROM shadrisi_entries WHERE group_message_id=%s', (msg['id'],)).fetchone()['kind']
+        c.execute('DELETE FROM shadrisi_entries WHERE group_message_id=%s OR recipient LIKE %s', (msg['id'], tag + '%'))
+    assert kind == 'transfer'
