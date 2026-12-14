@@ -36,6 +36,10 @@ OTHERS = ('أمل عبدالعزيز', 'فهد عبدالعزيز', 'آية مح
 # groups are read and written through WhatsApp Web on the work computer (owner, 13 Dec 2026).
 # Owner (14 Dec 2026): «عايز امجد يقرا قروبات العمل التلاتة».
 READ_GROUPS = ('حسابات الشدريسي', 'تحاويل شدر', 'حسابات تحاويل الشدريسي')
+# Owner, 14 Dec 2026: «قروب abid بيترسل فيه كل شي وموظفة المالية ما تعرف اي شي وتسجل البيان علي عمران — القروب فاتح في
+# واتساب الوكيل». Zernio does not see groups (coexistence), so the WhatsApp Web read covers the Abid group too: every
+# declaration number written there is marked Abid Fast Cargo by group_watch.store → billing_rules.mark_from_group.
+WATCH_GROUPS = ('Abid', 'A bid')  # the group is «Abid fast / Afaq twiq»
 STATEMENT_GROUP = 'حسابات تحاويل الشدريسي'
 
 
@@ -821,7 +825,7 @@ def request_read(force=False):
             OR (%s = FALSE AND created_at > NOW() - %s)) LIMIT 1""", (force, READ_EVERY)).fetchone()
     if busy:
         return None
-    tid, _ = agent_runner.create_task('wa_group_read', {'groups': list(READ_GROUPS)}, 'تلقائي')
+    tid, _ = agent_runner.create_task('wa_group_read', {'groups': list(READ_GROUPS) + list(WATCH_GROUPS)}, 'تلقائي')
     return tid
 
 
@@ -884,15 +888,16 @@ def after_read(tid):
         new = 0
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
-            if not any(w in name for w in READ_GROUPS):  # only the work groups asked for (14 Dec 2026: a chat preview matched)
-                continue
+            work = any(w in name for w in READ_GROUPS)
+            if not work and not any(w.lower() in name.lower() for w in WATCH_GROUPS):
+                continue  # only the work groups asked for (14 Dec 2026: a chat preview matched)
             for m in g.get('messages') or []:
                 if not isinstance(m, dict) or not m.get('id'):
                     continue
                 at, who = parse_meta(m.get('meta'))
                 mid = 'waweb:' + str(m['id'])[:200]
                 body = str(m.get('text') or '')
-                if m.get('shot'):
+                if m.get('shot') and work:  # receipt pictures matter only for أمجد's groups
                     with db() as c:
                         seen = c.execute('SELECT 1 FROM whatsapp_group_messages WHERE message_id=%s', (mid,)).fetchone()
                     if not seen:
