@@ -391,3 +391,22 @@ def test_receipt_picture_is_read_and_a_same_amount_transfer_to_another_name_is_k
         kind = c.execute('SELECT kind FROM shadrisi_entries WHERE group_message_id=%s', (msg['id'],)).fetchone()['kind']
         c.execute('DELETE FROM shadrisi_entries WHERE group_message_id=%s OR recipient LIKE %s', (msg['id'], tag + '%'))
     assert kind == 'transfer'
+
+
+def test_manager_cancels_one_of_two_duplicate_entries():
+    """Owner, 14 Dec 2026: «القيد باسم فهد مكرر الغي واحد من القيدين»."""
+    from app.storage import db
+    tag = 'فهدمكرر'
+    with db() as c:
+        sx.init()
+        c.execute("DELETE FROM shadrisi_entries WHERE recipient LIKE %s", (tag + '%',))
+    sx.record_transfer({'sender': 'سامي', 'recipient': tag + ' عبدالعزيز', 'amount': '3100000', 'currency': 'جنيه',
+                        'sell_rate': '3140', 'buy_rate': '3100'}, 'محمد')
+    sx.record_transfer({'sender': 'x', 'recipient': tag + ' عبدالعزيز', 'amount': '3100000', 'currency': 'جنيه'}, 'محمد')
+    with db() as c:
+        c.execute("UPDATE shadrisi_entries SET sender='' WHERE recipient LIKE %s AND sell_rate IS NULL", (tag + '%',))
+    out = sx.cancel_entry({'recipient': tag, 'kind': 'transfer'}, 'محمد')
+    with db() as c:
+        rows = c.execute("SELECT kind, sender FROM shadrisi_entries WHERE recipient LIKE %s ORDER BY id", (tag + '%',)).fetchall()
+        c.execute("DELETE FROM shadrisi_entries WHERE recipient LIKE %s", (tag + '%',))
+    assert out.startswith('✅') and [r['kind'] for r in rows] == ['transfer', 'none'], (out, rows)
