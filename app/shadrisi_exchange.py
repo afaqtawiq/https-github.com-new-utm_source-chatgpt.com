@@ -330,6 +330,10 @@ def statement(month_text=''):
     with db() as c:
         rows = [dict(r) for r in c.execute('''SELECT * FROM shadrisi_entries WHERE kind<>'none' AND entry_date>=%s AND entry_date<%s
             ORDER BY entry_date, group_message_id, seq''', (start, end)).fetchall()]
+        # Owner (14 Dec 2026): «كم سعر البيع اليوم حسب ابوعوض» — أمجد did not see the rate he recorded.
+        _rate_init(c)
+        rate_today = c.execute('SELECT * FROM shadrisi_rate WHERE day=%s', (dt.datetime.now(RIYADH).date(),)).fetchone()
+        rate_today = dict(rate_today) if rate_today else None
     sales = [r for r in rows if r['kind'] == 'sale']
     payments = [r for r in rows if r['kind'] == 'payment']
     transfers = [r for r in rows if r['kind'] == 'transfer']
@@ -345,7 +349,7 @@ def statement(month_text=''):
                            if t['profit'] is not None and t.get('sell_rate') else None)
         t['sdg'] = t['amount'] if str(t.get('currency') or '').upper() != 'SAR' else (
             t['amount'] * t['buy_rate'] if t.get('amount') is not None and t.get('buy_rate') else None)
-    return {'month': start.strftime('%Y-%m'), 'sales': sales, 'payments': payments, 'transfers': transfers,
+    return {'month': start.strftime('%Y-%m'), 'sales': sales, 'payments': payments, 'transfers': transfers, 'rate_today': rate_today,
             'sold': Decimal(sold), 'sold_sdg': sum((r['sdg'] or 0) for r in sales), 'paid': Decimal(paid), 'remaining': Decimal(sold) - Decimal(paid),
             'profit': sum((t['profit'] or 0) for t in transfers), 'profit_sar': sum((t['profit_sar'] or 0) for t in transfers),
             'transfer_sdg': sum((t['sdg'] or 0) for t in transfers),
@@ -360,7 +364,10 @@ def _m(v):
 
 
 def text(s):
+    rt = s.get('rate_today') or {}
     lines = [f"📒 كشف حسابات الشدريسي — {s['month']}",
+             (f"💱 سعر الريال اليوم حسب أبو عوض: {_m(rt['rate'])} جنيه ({rt.get('answer') or ''})" if rt.get('rate') is not None
+              else ('💱 سعر اليوم: سألنا أبو عوض ولم يرد بعد' if rt.get('last_asked_at') else '💱 سعر اليوم: لم يُسأل أبو عوض بعد')),
              f"المبيعات: {len(s['sales'])} عملية — المباع {_m(s['sold'])} ريال = {_m(s.get('sold_sdg'))} جنيه، المسدد {_m(s['paid'])}، الباقي {_m(s['remaining'])}"]
     for r in s['sales'][-10:]:
         rest = (r['amount'] or 0) - (r['paid'] or 0) if r['amount'] is not None else None
