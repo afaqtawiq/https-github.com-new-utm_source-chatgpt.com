@@ -270,3 +270,24 @@ def test_transfers_come_out_of_the_pounds_sold(monkeypatch):
     assert 'رصيد الجنيه' in sx.text(s) and sx.pdf(s)[:4] == b'%PDF'
     with db() as c:
         c.execute("DELETE FROM shadrisi_entries WHERE party=%s OR sender=%s", (tag, tag))
+
+
+def test_reads_the_three_work_groups():
+    assert sx.READ_GROUPS == ('حسابات الشدريسي', 'تحاويل شدر', 'حسابات تحاويل الشدريسي')
+
+
+def test_a_transfer_recorded_by_hand_is_not_counted_again_from_the_group():
+    """Owner, 14 Dec 2026: he recorded the 3,100,000 transfer himself; reading the group later must not add it twice."""
+    from app.storage import db
+    sx.init()
+    tag = 'فهد (اختبار تكرار)'
+    with db() as c:
+        c.execute("DELETE FROM shadrisi_entries WHERE recipient=%s", (tag,))
+    sx.record_transfer({'sender': 'س', 'recipient': tag, 'amount': '3100000', 'currency': 'جنيه'}, 'محمد')
+    msg = {'id': 987654321, 'at': dt.datetime.now(sx.RIYADH), 'text': tag + ' 3.100.000ج'}
+    with db() as c:
+        c.execute('DELETE FROM shadrisi_entries WHERE group_message_id=%s', (msg['id'],))
+        sx._store(c, msg, [{'kind': 'transfer', 'recipient': tag, 'amount': '3100000', 'currency': 'SDG'}])
+        kinds = [r['kind'] for r in c.execute("SELECT kind FROM shadrisi_entries WHERE recipient=%s ORDER BY id", (tag,))]
+        c.execute("DELETE FROM shadrisi_entries WHERE recipient=%s", (tag,))
+    assert kinds == ['transfer', 'none']
