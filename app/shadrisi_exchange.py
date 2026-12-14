@@ -34,7 +34,8 @@ OWNER_SHARE = ('محمد عبدالعزيز', Decimal('0.5'))
 OTHERS = ('أمل عبدالعزيز', 'فهد عبدالعزيز', 'آية محمد عوض')
 # The agent's number is a WhatsApp Business App (coexistence) number: the Zernio API cannot see its groups, so the
 # groups are read and written through WhatsApp Web on the work computer (owner, 13 Dec 2026).
-READ_GROUPS = ('حسابات الشدريسي', 'تحاويل شدر')
+# Owner (14 Dec 2026): «عايز امجد يقرا قروبات العمل التلاتة».
+READ_GROUPS = ('حسابات الشدريسي', 'تحاويل شدر', 'حسابات تحاويل الشدريسي')
 STATEMENT_GROUP = 'حسابات تحاويل الشدريسي'
 
 
@@ -125,6 +126,13 @@ def _store(c, msg, entries):
         entries = [{'kind': 'none'}]
     for seq, e in enumerate(entries):
         kind = e.get('kind') if e.get('kind') in ('sale', 'payment', 'transfer') else 'none'
+        # Owner (14 Dec 2026): he records some transfers/sales himself; the same one read later from the group must
+        # not count twice — a manual entry (negative message id) of the same kind and amount within a day wins.
+        if kind in ('sale', 'transfer') and num(e.get('amount')) is not None and day is not None and c.execute(
+                '''SELECT 1 FROM shadrisi_entries WHERE group_message_id<0 AND kind=%s AND amount=%s
+                   AND entry_date BETWEEN %s AND %s LIMIT 1''',
+                (kind, num(e.get('amount')), day - dt.timedelta(days=1), day + dt.timedelta(days=1))).fetchone():
+            kind = 'none'
         c.execute('''INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,party,sender,recipient,rate,sell_rate,
             buy_rate,amount,currency,paid,source_text) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             ON CONFLICT(group_message_id,seq) DO NOTHING''',
