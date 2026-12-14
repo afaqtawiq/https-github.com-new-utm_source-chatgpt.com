@@ -547,7 +547,9 @@ async def finish(tid: int, request: Request):
     if task['kind'] == 'wa_group_post' and status != 'done':
         import threading
         p = json.loads(task['params_json'] or '{}')
-        if p.get('purpose') == 'shadrisi':  # أمجد's statement: the PDF goes to the owner instead
+        if p.get('purpose') == 'shadrisi_rate':  # أمجد's daily rate question: asked again on the next round
+            pass
+        elif p.get('purpose') == 'shadrisi':  # أمجد's statement: the PDF goes to the owner instead
             from app import shadrisi_exchange
             threading.Thread(target=shadrisi_exchange.post_failed, daemon=True).start()
         else:
