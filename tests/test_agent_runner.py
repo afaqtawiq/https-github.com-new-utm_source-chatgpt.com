@@ -61,3 +61,10 @@ def test_whatsapp_group_tasks_are_claimed_before_an_older_backlog():
     from app import agent_runner
     src = inspect.getsource(agent_runner.claim)
     assert "ORDER BY (kind IN ('wa_group_read','wa_group_post')) DESC, id" in src
+
+
+def test_old_queued_fasah_tasks_are_stopped_not_run():
+    import inspect
+    from app import agent_runner
+    src = inspect.getsource(agent_runner.claim)
+    assert "kind LIKE 'fasah%%' AND created_at<NOW()-INTERVAL '1 day'" in src and "status='stopped'" in src
