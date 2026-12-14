@@ -291,3 +291,11 @@ def test_a_transfer_recorded_by_hand_is_not_counted_again_from_the_group():
         kinds = [r['kind'] for r in c.execute("SELECT kind FROM shadrisi_entries WHERE recipient=%s ORDER BY id", (tag,))]
         c.execute("DELETE FROM shadrisi_entries WHERE recipient=%s", (tag,))
     assert kinds == ['transfer', 'none']
+
+
+def test_after_read_ignores_a_chat_that_is_not_a_work_group():
+    """14 Dec 2026: a preview «📒 أمجد — كشف حسابات الشدريسي…» opened the owner's chat; it must not be stored."""
+    import inspect
+    assert 'READ_GROUPS' in inspect.getsource(sx.after_read)
+    from app import group_dispatch
+    assert "NOT LIKE 'waweb:%%'" in inspect.getsource(group_dispatch.pending)

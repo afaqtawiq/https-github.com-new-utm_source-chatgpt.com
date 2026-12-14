@@ -53,8 +53,9 @@ def pending(now=None):
     """Bursts (same sender, same group) with an important unanswered message, older than WAIT_MINUTES, last 2 days."""
     now = now or utcnow()
     with db() as c:
+        # Groups read from WhatsApp Web for أمجد (waweb:…) are his bookkeeping, not requests for the departments.
         heads = c.execute('''SELECT * FROM whatsapp_group_messages WHERE important AND dispatched_at IS NULL
-            AND received_at > %s AND received_at <= %s ORDER BY received_at LIMIT 6''',
+            AND conversation_id NOT LIKE 'waweb:%%' AND received_at > %s AND received_at <= %s ORDER BY received_at LIMIT 6''',
                           (now - dt.timedelta(days=2), now - dt.timedelta(minutes=WAIT_MINUTES))).fetchall()
         out, seen = [], set()
         for h in heads:
