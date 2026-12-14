@@ -93,12 +93,12 @@ PROMPT = """أنت أمجد، محاسب صرافة. تقرأ رسائل قرو�
 - إذا القروب «حسابات الشدريسي»: كل عملية بيع ريال سعودي مقابل جنيه سوداني = {{"kind":"sale","party":اسم المشتري إن ذُكر,
   "rate":سعر البيع (جنيه لكل ريال),"amount":المبلغ المباع,"currency":"SAR" أو "SDG" حسب المكتوب,"paid":المسدد منه إن ذُكر}}.
   سداد لاحق على مبيعات سابقة = {{"kind":"payment","party":..,"amount":المبلغ المسدد,"currency":..}}.
-  إيصال أو إشعار سداد من عميل (بنكك/فوري/تحويل بنكي، نصًا أو «[صورة إشعار تحويل]») في هذا القروب = سداد:
-  {{"kind":"payment","party":اسم العميل الدافع (المرسل/المحول في الإيصال، أو المذكور في الرسالة),"amount":المبلغ,
-  "currency":"SDG" للجنيه (الافتراضي في الإيصالات) أو "SAR" إذا ريال}}.
 - إذا القروب «تحاويل شدرة»: كل تحويل أو إشعار تحويل (إشعار بنكي/بنكك/فوري بمبلغ محوّل بالجنيه السوداني) =
   {{"kind":"transfer","sender":اسم المحول,"recipient":اسم المحول إليه,"amount":المبلغ المحوّل,"currency":"SDG" للجنيه (الافتراضي في
   الإشعارات) أو "SAR" إذا مكتوب ريال,"sell_rate":سعر البيع إن ذُكر,"buy_rate":سعر الشراء إن ذُكر}}.
+- في أي قروب من القروبات: إيصال سداد من عميل بالريال (تحويل بنكي سعودي: الراجحي/الأهلي/STC Pay… أو «ر.س»/ريال، نصًا أو
+  «[صورة إشعار تحويل]») = سداد من العميل لما حوّلناه له: {{"kind":"payment","party":اسم العميل الدافع (المحوِّل في الإيصال أو
+  المذكور في الرسالة),"amount":المبلغ,"currency":"SAR"}}. إشعار بنكك/فوري بالجنيه في «تحاويل شدرة» يبقى تحويل لا سداد.
 أي رقم غير مكتوب في الرسالة اتركه null. الأرقام كما هي (1.250 بالآلاف = 1250 إذا السياق مبلغ). رسالة بلا قيد = [].
 أعد JSON فقط: {{"items":[{{"id":رقم الرسالة,"entries":[...]}}]}}"""
 
@@ -422,13 +422,13 @@ def _m(v):
 
 
 def customers():
-    """Owner, 14 Dec 2026: «يحسب إجمالي شراء الريال من العملاء لكل عميل وسدد كم وكم الباقي له، ويخصم السداد من
-    إيصالات العملاء البتترسل في القروب». All time (a balance carries across months), in pounds: what each customer
-    owes for the riyals he bought (riyals × rate) − what he paid (paid on the sale + his receipts in the group)."""
+    """Owner, 14 Dec 2026: «مرتضى عندو حوالات حولناها ليهو جنيه بقيمة 7 الف ريال، سدد لينا منها 5 الف، والباقي عليهو 2 الف
+    ريال». Per customer, all time, in riyals: what we transferred to him (riyal value of each transfer, as in the statement)
+    − what he paid back (his receipts in the groups)."""
     from app.storage import db
     init()
     with db() as c:
-        rows = [dict(r) for r in c.execute("""SELECT * FROM shadrisi_entries WHERE kind IN ('sale','payment')
+        rows = [dict(r) for r in c.execute("""SELECT * FROM shadrisi_entries WHERE kind IN ('transfer','payment')
             ORDER BY entry_date, id""").fetchall()]
     book, order = {}, []
 
@@ -442,63 +442,69 @@ def customers():
             return None
         if k in book:
             return k
+        for x in order:  # the payer may be the one who asked for the transfer (its sender)
+            if k in book[x]['aliases']:
+                return x
         first = k.split()[0]
         hits = [x for x in order if x.split()[0] == first]
         return hits[0] if len(hits) == 1 else None
 
     for r in rows:
-        if r['kind'] != 'sale':
+        if r['kind'] != 'transfer':
             continue
-        k = key(r['party'] or '') or 'بدون اسم'
+        k = key(r['recipient'] or '') or key(r['sender'] or '') or 'بدون اسم'
         if k not in book:
-            book[k] = {'name': r['party'] or 'بدون اسم', 'sar': Decimal(0), 'due': Decimal(0), 'paid': Decimal(0),
-                       'receipts': 0, 'rates': []}
+            book[k] = {'name': r['recipient'] or r['sender'] or 'بدون اسم', 'transfers': 0, 'due': Decimal(0), 'paid': Decimal(0),
+                       'receipts': 0, 'no_rate': 0, 'rates': [], 'aliases': set()}
             order.append(k)
         b = book[k]
-        sdg = sale_sdg(r) or Decimal(0)
-        b['due'] += sdg
-        if str(r.get('currency') or 'SAR').upper() == 'SAR':
-            b['sar'] += Decimal(r['amount'] or 0)
-            if r.get('paid') is not None and r.get('rate'):
-                b['paid'] += Decimal(r['paid']) * Decimal(r['rate'])
-        elif r.get('paid') is not None:
-            b['paid'] += Decimal(r['paid'])
-        if r.get('rate'):
-            b['rates'].append(Decimal(r['rate']))
+        b['transfers'] += 1
+        if r.get('sender'):
+            b['aliases'].add(key(r['sender']))
+        sar = sar_amount(r)
+        if sar is None:
+            b['no_rate'] += 1
+        else:
+            b['due'] += sar
+        if r.get('buy_rate'):
+            b['rates'].append(Decimal(r['buy_rate']))
     unmatched = []
     for r in rows:
         if r['kind'] != 'payment' or r.get('amount') is None:
             continue
         k = find(r['party'] or '')
-        amt = Decimal(r['amount'])
         if k is None:
             unmatched.append(r)
             continue
         b = book[k]
-        if str(r.get('currency') or 'SDG').upper() == 'SAR':
-            amt = amt * (b['rates'][-1] if b['rates'] else Decimal(1))
+        amt = Decimal(r['amount'])
+        if str(r.get('currency') or 'SAR').upper() == 'SDG':
+            if not b['rates']:
+                unmatched.append(r)
+                continue
+            amt = amt / b['rates'][-1]
         b['paid'] += amt
         b['receipts'] += 1
     out = []
     for k in order:
         b = book[k]
-        rest = (b['due'] - b['paid']).quantize(Decimal('0.01'))
-        rate = b['rates'][-1] if b['rates'] else None
-        out.append({**b, 'due': b['due'].quantize(Decimal('0.01')), 'paid': b['paid'].quantize(Decimal('0.01')), 'rest': rest,
-                    'rest_sar': (rest / rate).quantize(Decimal('0.01')) if rate else None})
+        q = Decimal('0.01')
+        out.append({'name': b['name'], 'transfers': b['transfers'], 'no_rate': b['no_rate'], 'receipts': b['receipts'],
+                    'due': b['due'].quantize(q), 'paid': b['paid'].quantize(q), 'rest': (b['due'] - b['paid']).quantize(q)})
     return {'customers': out, 'unmatched': unmatched}
 
 
 def customers_text(cs=None):
     cs = cs or customers()
     if not cs['customers'] and not cs['unmatched']:
-        return 'ما في مبيعات ريال للعملاء مسجلة للحين.'
-    lines = ['👥 حسابات العملاء (شراء الريال) — بالجنيه:']
+        return 'ما في تحاويل للعملاء مسجلة للحين.'
+    lines = ['👥 حسابات العملاء (بالريال) — المحوّل لهم − المسدد منهم:']
     for b in cs['customers']:
-        lines.append(f"• {b['name']}: اشترى {_m(b['sar'])} ريال = {_m(b['due'])} جنيه — سدد {_m(b['paid'])} "
-                     f"({b['receipts']} إيصال) — الباقي {_m(b['rest'])} جنيه" + (f" ≈ {_m(b['rest_sar'])} ريال" if b['rest_sar'] is not None else ''))
+        lines.append(f"• {b['name']}: حوّلنا له {_m(b['due'])} ريال ({b['transfers']} حوالة) — سدد {_m(b['paid'])} ريال "
+                     f"({b['receipts']} إيصال) — الباقي عليه {_m(b['rest'])} ريال"
+                     + (f" ⚠️ {b['no_rate']} حوالة بدون سعر شراء لم تُحسب" if b['no_rate'] else ''))
     tot = sum((b['rest'] for b in cs['customers']), Decimal(0))
-    lines.append(f"إجمالي الباقي على العملاء: {_m(tot)} جنيه")
+    lines.append(f"إجمالي الباقي على العملاء: {_m(tot)} ريال")
     for p in cs['unmatched'][:10]:
         lines.append(f"⚠️ إيصال بدون عميل مطابق: {p['entry_date']} {p['party'] or '-'} {_m(p['amount'])} {p['currency'] or ''} — حدّد صاحبه")
     return '\n'.join(lines)

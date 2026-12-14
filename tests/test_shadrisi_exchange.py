@@ -428,22 +428,23 @@ def test_rates_go_on_the_named_transfer_not_the_latest():
     assert rows['قسم السيد تجربةاسم']['sell_rate'] is None
 
 
-def test_customer_accounts_take_receipts_off_what_each_bought():
-    """Owner, 14 Dec 2026: per customer — riyals bought, paid (receipts in the group), remaining."""
+def test_customer_account_is_transfers_minus_receipts_in_riyals():
+    """Owner, 14 Dec 2026: transfers to مرتضى worth 7,000 riyals, he paid 5,000 — 2,000 remain on him."""
     from app.storage import db
     tag = 'زبونتجربة'
     with db() as c:
         sx.init()
-        c.execute("DELETE FROM shadrisi_entries WHERE party LIKE %s", ('%' + tag + '%',))
-    sx.record_sale({'party': f'راشد {tag}', 'amount': '5000', 'rate': '3140'}, 'م')
+        c.execute("DELETE FROM shadrisi_entries WHERE recipient LIKE %s OR party LIKE %s", ('%' + tag + '%', '%' + tag + '%'))
+    sx.record_transfer({'sender': f'مرتضى {tag}', 'recipient': f'مرتضى {tag}', 'amount': '12400000', 'buy_rate': '3100'}, 'م')
+    sx.record_transfer({'sender': f'مرتضى {tag}', 'recipient': f'مرتضى {tag}', 'amount': '9300000', 'buy_rate': '3100'}, 'م')
     msg = {'id': 987654323, 'at': dt.datetime.now(sx.RIYADH), 'text': 'x'}
     with db() as c:
         c.execute('DELETE FROM shadrisi_entries WHERE group_message_id=%s', (msg['id'],))
-        sx._store(c, msg, [{'kind': 'payment', 'party': f'راشد {tag} محمد', 'amount': '5000000', 'currency': 'SDG'}])
+        sx._store(c, msg, [{'kind': 'payment', 'party': f'مرتضى {tag} محمد', 'amount': '5000', 'currency': 'SAR'}])
     cs = sx.customers()
     b = [x for x in cs['customers'] if tag in x['name']][0]
     txt = sx.customers_text(cs)
     with db() as c:
-        c.execute("DELETE FROM shadrisi_entries WHERE party LIKE %s", ('%' + tag + '%',))
-    assert b['due'] == Decimal('15700000.00') and b['paid'] == Decimal('5000000.00') and b['rest'] == Decimal('10700000.00'), b
-    assert b['receipts'] == 1 and '10,700,000' in txt
+        c.execute("DELETE FROM shadrisi_entries WHERE recipient LIKE %s OR party LIKE %s", ('%' + tag + '%', '%' + tag + '%'))
+    assert b['due'] == Decimal('7000.00') and b['paid'] == Decimal('5000.00') and b['rest'] == Decimal('2000.00'), b
+    assert b['transfers'] == 2 and b['receipts'] == 1 and '2,000' in txt
