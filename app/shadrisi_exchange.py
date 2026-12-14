@@ -203,6 +203,11 @@ def profit(e):
     return unit, ((unit * sar).quantize(Decimal('0.01')) if sar is not None else None)
 
 
+def _norm_name(t):
+    t = re.sub(r'[\u064b-\u0652\u0640]', '', str(t or ''))
+    return t.translate(str.maketrans('ىةأإآ', 'يهااا')).replace('ال', '').lower()
+
+
 def record_transfer(a, actor=''):
     """Manager's own transfer rates (owner, 13 Dec 2026: «سجل التحويل الجا الآن سعر البيع ٣١٤٠ وسعر الشراء ٣١٠٠»).
     With sender/amount: a new entry. Without them: the rates go on the latest transfer read from «تحاويل شدرة»
@@ -234,7 +239,24 @@ def record_transfer(a, actor=''):
         except Exception as exc:
             print('SHADRISI_SYNC', type(exc).__name__, str(exc)[:160], flush=True)
         with db() as c:
-            row = c.execute("""SELECT * FROM shadrisi_entries WHERE kind='transfer'
+            row = None
+            name = str(a.get('recipient') or a.get('party') or '').strip()
+            if name:
+                # Owner (14 Dec 2026): rates «لمرتضى» kept landing on نعيم العوض's transfer — a named transfer is found
+                # by that name (spelling-tolerant: ى/ي، ة/ه، أ/إ/آ/ا), never the latest one.
+                want = [w for w in _norm_name(name).split() if len(w) >= 3][:3]
+                cand = c.execute("""SELECT * FROM shadrisi_entries WHERE kind='transfer' AND entry_date >= %s
+                    ORDER BY (entry_date=%s) DESC, (sell_rate IS NULL OR buy_rate IS NULL OR amount IS NULL) DESC,
+                    group_message_id DESC, seq DESC""", (today - dt.timedelta(days=60), today)).fetchall()
+                hits = [r for r in cand if want and all(w in _norm_name((r['recipient'] or '') + ' ' + (r['sender'] or ''))
+                                                         for w in want[:2])]
+                if amount is not None and len(hits) > 1:
+                    hits = [r for r in hits if r['amount'] == amount] or hits
+                if not hits:
+                    return f'ما لقيت تحويلًا باسم «{name}». اكتب المحول والمحول إليه والمبلغ لتسجيله كتحويل جديد.'
+                row = hits[0]
+            if row is None:
+                row = c.execute("""SELECT * FROM shadrisi_entries WHERE kind='transfer'
                 ORDER BY (entry_date=%s) DESC, (sell_rate IS NULL OR buy_rate IS NULL OR amount IS NULL) DESC, group_message_id DESC, seq DESC
                 LIMIT 1""", (today,)).fetchone()
             if not row or (row['entry_date'] != today and row['sell_rate'] is not None and row['amount'] is not None):
