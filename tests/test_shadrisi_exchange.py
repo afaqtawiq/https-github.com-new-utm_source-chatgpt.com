@@ -326,3 +326,20 @@ def test_daily_rate_question_until_abu_awad_answers(monkeypatch):
     with db() as c:
         c.execute('DELETE FROM shadrisi_rate WHERE day=%s', (day,))
         c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'waweb:rate-test-%%'")
+
+
+def test_rate_answer_from_a_sender_shown_by_number():
+    from app import group_watch
+    from app.storage import db
+    day = dt.date(2031, 3, 5)
+    t0 = dt.datetime(2031, 3, 5, 10, 39, tzinfo=sx.RIYADH)
+    with db() as c:
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'waweb:rate-num-%%'")
+    for i, (who, text, mins) in enumerate([('+249 91 234 5678', '180', 12), ('افاق طويق للتخليص الجمركي', 'أبو عوض أرسل الرقم كامل', 13),
+                                           ('+249 91 234 5678', '3180', 13)]):
+        group_watch.store('waweb', 'waweb:حسابات الشدريسي', 'حسابات الشدريسي', f'waweb:rate-num-{i}', 'incoming', '', who, text, 0,
+                          t0 + dt.timedelta(minutes=mins))
+    with db() as c:
+        got = sx.rate_answer(c, day, t0)
+        c.execute("DELETE FROM whatsapp_group_messages WHERE message_id LIKE 'waweb:rate-num-%%'")
+    assert got and got[0] == Decimal('3180'), got
