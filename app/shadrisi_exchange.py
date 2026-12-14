@@ -93,6 +93,9 @@ PROMPT = """أنت أمجد، محاسب صرافة. تقرأ رسائل قرو�
 - إذا القروب «حسابات الشدريسي»: كل عملية بيع ريال سعودي مقابل جنيه سوداني = {{"kind":"sale","party":اسم المشتري إن ذُكر,
   "rate":سعر البيع (جنيه لكل ريال),"amount":المبلغ المباع,"currency":"SAR" أو "SDG" حسب المكتوب,"paid":المسدد منه إن ذُكر}}.
   سداد لاحق على مبيعات سابقة = {{"kind":"payment","party":..,"amount":المبلغ المسدد,"currency":..}}.
+  إيصال أو إشعار سداد من عميل (بنكك/فوري/تحويل بنكي، نصًا أو «[صورة إشعار تحويل]») في هذا القروب = سداد:
+  {{"kind":"payment","party":اسم العميل الدافع (المرسل/المحول في الإيصال، أو المذكور في الرسالة),"amount":المبلغ,
+  "currency":"SDG" للجنيه (الافتراضي في الإيصالات) أو "SAR" إذا ريال}}.
 - إذا القروب «تحاويل شدرة»: كل تحويل أو إشعار تحويل (إشعار بنكي/بنكك/فوري بمبلغ محوّل بالجنيه السوداني) =
   {{"kind":"transfer","sender":اسم المحول,"recipient":اسم المحول إليه,"amount":المبلغ المحوّل,"currency":"SDG" للجنيه (الافتراضي في
   الإشعارات) أو "SAR" إذا مكتوب ريال,"sell_rate":سعر البيع إن ذُكر,"buy_rate":سعر الشراء إن ذُكر}}.
@@ -418,6 +421,89 @@ def _m(v):
     return '' if v is None else f'{Decimal(v):,.2f}'.rstrip('0').rstrip('.')
 
 
+def customers():
+    """Owner, 14 Dec 2026: «يحسب إجمالي شراء الريال من العملاء لكل عميل وسدد كم وكم الباقي له، ويخصم السداد من
+    إيصالات العملاء البتترسل في القروب». All time (a balance carries across months), in pounds: what each customer
+    owes for the riyals he bought (riyals × rate) − what he paid (paid on the sale + his receipts in the group)."""
+    from app.storage import db
+    init()
+    with db() as c:
+        rows = [dict(r) for r in c.execute("""SELECT * FROM shadrisi_entries WHERE kind IN ('sale','payment')
+            ORDER BY entry_date, id""").fetchall()]
+    book, order = {}, []
+
+    def key(name):
+        words = [w for w in _norm_name(name).split() if len(w) >= 2]
+        return ' '.join(words[:2]) if words else ''
+
+    def find(name):
+        k = key(name)
+        if not k:
+            return None
+        if k in book:
+            return k
+        first = k.split()[0]
+        hits = [x for x in order if x.split()[0] == first]
+        return hits[0] if len(hits) == 1 else None
+
+    for r in rows:
+        if r['kind'] != 'sale':
+            continue
+        k = key(r['party'] or '') or 'بدون اسم'
+        if k not in book:
+            book[k] = {'name': r['party'] or 'بدون اسم', 'sar': Decimal(0), 'due': Decimal(0), 'paid': Decimal(0),
+                       'receipts': 0, 'rates': []}
+            order.append(k)
+        b = book[k]
+        sdg = sale_sdg(r) or Decimal(0)
+        b['due'] += sdg
+        if str(r.get('currency') or 'SAR').upper() == 'SAR':
+            b['sar'] += Decimal(r['amount'] or 0)
+            if r.get('paid') is not None and r.get('rate'):
+                b['paid'] += Decimal(r['paid']) * Decimal(r['rate'])
+        elif r.get('paid') is not None:
+            b['paid'] += Decimal(r['paid'])
+        if r.get('rate'):
+            b['rates'].append(Decimal(r['rate']))
+    unmatched = []
+    for r in rows:
+        if r['kind'] != 'payment' or r.get('amount') is None:
+            continue
+        k = find(r['party'] or '')
+        amt = Decimal(r['amount'])
+        if k is None:
+            unmatched.append(r)
+            continue
+        b = book[k]
+        if str(r.get('currency') or 'SDG').upper() == 'SAR':
+            amt = amt * (b['rates'][-1] if b['rates'] else Decimal(1))
+        b['paid'] += amt
+        b['receipts'] += 1
+    out = []
+    for k in order:
+        b = book[k]
+        rest = (b['due'] - b['paid']).quantize(Decimal('0.01'))
+        rate = b['rates'][-1] if b['rates'] else None
+        out.append({**b, 'due': b['due'].quantize(Decimal('0.01')), 'paid': b['paid'].quantize(Decimal('0.01')), 'rest': rest,
+                    'rest_sar': (rest / rate).quantize(Decimal('0.01')) if rate else None})
+    return {'customers': out, 'unmatched': unmatched}
+
+
+def customers_text(cs=None):
+    cs = cs or customers()
+    if not cs['customers'] and not cs['unmatched']:
+        return 'ما في مبيعات ريال للعملاء مسجلة للحين.'
+    lines = ['👥 حسابات العملاء (شراء الريال) — بالجنيه:']
+    for b in cs['customers']:
+        lines.append(f"• {b['name']}: اشترى {_m(b['sar'])} ريال = {_m(b['due'])} جنيه — سدد {_m(b['paid'])} "
+                     f"({b['receipts']} إيصال) — الباقي {_m(b['rest'])} جنيه" + (f" ≈ {_m(b['rest_sar'])} ريال" if b['rest_sar'] is not None else ''))
+    tot = sum((b['rest'] for b in cs['customers']), Decimal(0))
+    lines.append(f"إجمالي الباقي على العملاء: {_m(tot)} جنيه")
+    for p in cs['unmatched'][:10]:
+        lines.append(f"⚠️ إيصال بدون عميل مطابق: {p['entry_date']} {p['party'] or '-'} {_m(p['amount'])} {p['currency'] or ''} — حدّد صاحبه")
+    return '\n'.join(lines)
+
+
 def text(s):
     rt = s.get('rate_today') or {}
     lines = [f"📒 كشف حسابات الشدريسي — {s['month']}",
@@ -430,6 +516,10 @@ def text(s):
                      f"{r['currency']} = {_m(r.get('sdg')) or '؟'} جنيه — مسدد {_m(r['paid']) or 0} — باقي {_m(rest) or '؟'}")
     if s['payments']:
         lines.append(f"سدادات لاحقة: {len(s['payments'])} بمجموع {_m(sum((p['amount'] or 0) for p in s['payments']))}")
+    try:
+        lines.append(customers_text())
+    except Exception as exc:
+        print('SHADRISI_CUSTOMERS', type(exc).__name__, str(exc)[:120], flush=True)
     lines.append(f"التحاويل: {len(s['transfers'])} — المحوّل {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — "
                  f"الربح {_m(s['profit'])} جنيه = {_m(s.get('profit_sar'))} ريال")
     for t in s['transfers'][-10:]:
