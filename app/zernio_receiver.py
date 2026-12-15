@@ -142,9 +142,31 @@ async def receive(request: Request):
         group_watch.capture(p)
     takeover = await takeover_inbound(p) if takeover_inbound is not None else None
     if takeover and takeover.get('held'):
-        if message.get('attachments'):
-            print('WA_IN_FILES_HELD_FOR_OPERATOR', flush=True)
-        return {'ok': True, 'held_for_operator': True, 'automatic_retry_of_send': False}
+        # 15 Dec 2026: the owner's own chat with the agent was paused («يتولى الموظف المحادثة»), so every file and
+        # command he sent was held for an operator and never reached the office. A pause is for customer chats:
+        # a verified team member (owner included) always reaches the agent.
+        try:
+            from app.team import identify as _team_identify
+            _member = _team_identify(p)[1]
+        except Exception:
+            _member = None
+        if _member:
+            num = re.sub(r'\D', '', str(((message.get('sender') or {}).get('phoneNumber')) or ''))
+            print('WA_TEAM_CHAT_RESUMED', num[-4:], flush=True)
+            try:  # the team chat's pause is lifted (audited), so the agent's replies reach him again
+                from app import whatsapp_takeover as _tk
+                from app import zernio_whatsapp as _z
+                await run_in_threadpool(_tk.set_paused, account_id, conversation_id, False, 'system:team-chat',
+                                        int(takeover.get('generation') or 0),
+                                        sender=_z.phone((message.get('sender') or {}).get('phoneNumber')))
+                takeover = await takeover_inbound(p)
+            except Exception as exc:
+                print('WA_TEAM_CHAT_RESUME_FAILED', type(exc).__name__, str(exc)[:120], flush=True)
+            takeover = {**(takeover or {}), 'held': False}
+        else:
+            if message.get('attachments'):
+                print('WA_IN_FILES_HELD_FOR_OPERATOR', flush=True)
+            return {'ok': True, 'held_for_operator': True, 'automatic_retry_of_send': False}
     # Overwrite any webhook-supplied value; only the database snapshot grants scope.
     p.pop('_takeover_generation', None)
     if takeover is not None:
