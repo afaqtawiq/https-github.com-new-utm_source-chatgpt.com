@@ -28,6 +28,7 @@ TYPES = (
     ('import_license', 'رخصة/سجل مستورد', r'مستورد|استيراد|import'),
     ('saber_account', 'حساب سابر', r'سابر|saber'),
     ('contract', 'عقد', r'عقد|contract'),
+    ('sfda_license', 'رخصة الغذاء والدواء', r'غذاء|غذائي|sfda|food'),
     ('bank_letter', 'خطاب بنكي/آيبان', r'بنك|ايبان|آيبان|iban'),
 )
 LABEL = {k: v for k, v, _ in TYPES}
@@ -128,6 +129,9 @@ def save(owner, company, doc_type, name=None, expires=None, note='', actor=''):
     kind = type_of(doc_type)
     title = LABEL.get(kind) or (' '.join(str(doc_type or '').split())[:60] or 'مستند')
     data = bytes(row['data'])
+    info, found_expiry = details(row)
+    expires = expires or found_expiry
+    note = (str(note or '') + ' ' + info).strip()
     init()
     with db() as c:
         same = _find_company(c, company)
@@ -137,13 +141,13 @@ def save(owner, company, doc_type, name=None, expires=None, note='', actor=''):
         new = c.execute('''INSERT INTO client_documents(company,company_key,doc_type,title,filename,mime,data,sha256,expires_on,note,added_by,created_at)
             VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(company_key,sha256) DO NOTHING RETURNING id''',
                         (company, ck, kind, title, row['filename'] or 'document', row['mime'] or '', data,
-                         hashlib.sha256(data).hexdigest(), expires or None, str(note or '')[:300], str(actor or '')[:80],
+                         hashlib.sha256(data).hexdigest(), expires or None, str(note or '')[:600], str(actor or '')[:80],
                          utcnow())).fetchone()
         count = c.execute('SELECT COUNT(DISTINCT doc_type) n FROM client_documents WHERE company_key=%s', (ck,)).fetchone()['n']
     if not new:
         return f'📁 «{title}» لـ{company} محفوظ عندي من قبل (نفس الملف).'
     return (f'📁 حفظت «{title}» لـ{company} (ملف {row["filename"] or "-"}' + (f'، ينتهي {expires}' if expires else '') +
-            f') — رقم {new["id"]}. عندي لهذه الشركة الآن {count} نوع مستند.')
+            f') — رقم {new["id"]}. عندي لهذه الشركة الآن {count} نوع مستند.' + (f'\nالتفاصيل: {info}' if info else ''))
 
 
 def list_text(company=None):
@@ -153,12 +157,12 @@ def list_text(company=None):
             same = _find_company(c, company)
             if not same:
                 return f'ما عندي مستندات محفوظة لـ«{company}». أرسل لي مستنداتهم وأحفظها.'
-            rows = c.execute('''SELECT DISTINCT ON (doc_type) id, company, title, filename, expires_on, created_at FROM client_documents
+            rows = c.execute('''SELECT DISTINCT ON (doc_type) id, company, title, filename, expires_on, note, created_at FROM client_documents
                 WHERE company_key=%s ORDER BY doc_type, id DESC''', (same['company_key'],)).fetchall()
             lines = [f'📁 مستندات {same["company"]}:']
             for r in rows:
                 exp = f' — ينتهي {r["expires_on"]}' if r['expires_on'] else ''
-                lines.append(f'• {r["title"]} (رقم {r["id"]}، {r["filename"]}){exp}')
+                lines.append(f'• {r["title"]} (رقم {r["id"]}){exp}' + (f'\n   {r["note"]}' if r['note'] and 'النوع' in r['note'] else ''))
             have = {r['title'] for r in rows}
             ours = bool(re.search(r'افاق|آفاق|afaq', same['company'], re.I))  # Afaq's own file (owner, 15 Dec 2026)
             need = (('commercial_registration', 'vat_certificate', 'zakat_certificate', 'national_address', 'customs_license',
@@ -285,3 +289,115 @@ def open_link(name):
     if len(best) > 1 and len({r['url'] for r in best}) > 1:
         return 'عندي أكثر من رابط قريب:\n' + '\n'.join(f'• {r["name"]}: {r["url"]}' for r in best[:6])
     return f'🔗 {best[0]["name"]} — اضغط لفتحه:\n{best[0]["url"]}'
+
+
+# ---------- save everything just sent, classified from the file itself (owner, 15 Dec 2026: WhatsApp files arrive unnamed) ----------
+CONTENT = (
+    ('vat_certificate', r'ضريبة\s*القيمة\s*المضافة|VAT\s*Registration|Value\s*Added\s*Tax'),
+    ('national_address', r'إثبات\s*عنوان|اثبات\s*عنوان|العنوان\s*الوطني|National\s*Address'),
+    ('sfda_license', r'رخصة\s*منشأة\s*غذائية|الغذاء\s*والدواء|Food\s*(and|&)\s*Drug|Food\s*Establishment'),
+    ('customs_license', r'رخصة\s*(مزاولة\s*)?(مهنة\s*)?التخليص|Customs\s*Broker'),
+    ('transport_license', r'رخصة\s*(نقل|النقل)|هيئة\s*النقل|Transport\s*General\s*Authority'),
+    ('zakat_certificate', r'شهادة\s*(ال)?زكاة|Zakat\s*Certificate'),
+    ('chamber_certificate', r'الغرفة\s*التجارية|Chamber\s*of\s*Commerce'),
+    ('fasah_authorization', r'تفويض|Authori[sz]ation'),
+    ('commercial_registration', r'السجل\s*التجاري|سجل\s*تجاري|Commercial\s*Regist'),
+)
+
+
+def _pdf_text(data):
+    import subprocess
+    import tempfile
+    if not data.startswith(b'%PDF'):
+        return ''
+    with tempfile.NamedTemporaryFile(suffix='.pdf') as f:
+        f.write(data)
+        f.flush()
+        try:
+            return subprocess.run(['pdftotext', '-l', '2', '-enc', 'UTF-8', f.name, '-'], capture_output=True, text=True,
+                                  timeout=30).stdout[:20000]
+        except Exception:
+            return ''
+
+
+def classify(row):
+    """The document type from its own content (text layer), then its name; AI reading only when both say nothing."""
+    text = _pdf_text(bytes(row['data'])) + ' ' + str(row.get('filename') or '')
+    for kind, pattern in CONTENT:
+        if re.search(pattern, text, re.I):
+            return kind
+    if str(row.get('filename') or '').strip():
+        kind = type_of(row['filename'])
+        if kind != 'other':
+            return kind
+    answer = _read(row, 'ما نوع هذا المستند الرسمي؟ أجب بكلمتين فقط من: سجل تجاري، شهادة ضريبة، شهادة زكاة، '
+                        'عنوان وطني، رخصة الغذاء والدواء، رخصة تخليص، رخصة نقل، غرفة تجارية، تفويض، هوية، عقد، أخرى.')
+    return type_of(re.sub(r'^📄[^\n]*\n?', '', answer)) if answer else 'other'
+
+
+def save_recent(owner, company, minutes=180, actor=''):
+    """Every file sent in the last `minutes` and not archived yet → under `company`, each by its detected type."""
+    company = ' '.join(str(company or '').split())[:120]
+    if len(company) < 2:
+        raise ValueError('اكتب اسم الشركة صاحبة المستندات.')
+    init()
+    rows = [r for r in recent(owner, hours=max(1, int(minutes) // 60 + 1)) if
+            (r['created_at'] is None or True)]
+    import datetime as _dt
+    cutoff = utcnow() - _dt.timedelta(minutes=int(minutes))
+    rows = [r for r in rows if r['created_at'] >= cutoff]
+    if not rows:
+        return f'ما وصلني أي ملف في آخر {minutes} دقيقة. أرسل المستندات على واتساب الوكيل أو ارفعها هنا بالمشبك.'
+    out, seen = [], set()
+    with db() as c:
+        same = _find_company(c, company)
+        if same:
+            company = same['company']
+        ck = key_of(company)
+        for r in reversed(rows):  # oldest first
+            data = bytes(r['data'])
+            digest = hashlib.sha256(data).hexdigest()
+            if digest in seen:
+                continue
+            seen.add(digest)
+            if c.execute('SELECT 1 FROM client_documents WHERE company_key=%s AND sha256=%s', (ck, digest)).fetchone():
+                out.append(f'• (محفوظ من قبل) {r["filename"] or "ملف"}')
+                continue
+            kind = classify(r)
+            title = LABEL.get(kind, 'مستند')
+            fname = r['filename'] or f'{title} - {company}.pdf'
+            info, expiry = details(r)
+            row = c.execute('''INSERT INTO client_documents(company,company_key,doc_type,title,filename,mime,data,sha256,expires_on,note,added_by,created_at)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(company_key,sha256) DO NOTHING RETURNING id''',
+                            (company, ck, kind, title, fname, r['mime'] or '', data, digest, expiry, info or 'حُفظ من آخر الملفات المرسلة',
+                             str(actor or '')[:80], utcnow())).fetchone()
+            if row:
+                out.append(f'• {title} (رقم {row["id"]})' + (f'\n   {info}' if info else ''))
+    return f'📁 حفظت لـ{company} {sum(1 for x in out if "محفوظ من قبل" not in x)} مستند:\n' + '\n'.join(out) + '\n\n' + list_text(company)
+
+
+DETAILS_Q = ('اقرأ هذا المستند الرسمي واكتب سطرًا واحدًا فقط بهذا الشكل بالضبط (اكتب - لما لا يوجد): '
+             'النوع: … | المنشأة: … | الرقم: … | الإصدار: YYYY-MM-DD | الانتهاء: YYYY-MM-DD | ملاحظة: …')
+
+
+def _read(row, question):
+    import asyncio
+    from app import staff_documents
+    from app.transport_desk import run_async
+    try:
+        return str(run_async(lambda: staff_documents.answer(row, question), timeout=120) or '')
+    except Exception:
+        try:
+            return str(asyncio.run(staff_documents.answer(row, question)) or '')
+        except Exception as exc:
+            print('CLIENT_DOC_READ', type(exc).__name__, str(exc)[:120], flush=True)
+            return ''
+
+
+def details(row):
+    """(details line, expiry date or None) read from the document itself (owner: «لازم يحفظ المستند ويعرف تفاصيله»)."""
+    text = _read(row, DETAILS_Q)
+    line = next((ln.strip() for ln in text.splitlines() if 'النوع' in ln or 'الرقم' in ln), text.strip().splitlines()[-1] if text.strip() else '')
+    line = re.sub(r'^📄.*?:\s*', '', line)[:500]
+    m = re.search(r'الانتهاء\s*:\s*(\d{4}-\d{2}-\d{2})', line)
+    return line, (m.group(1) if m else None)
