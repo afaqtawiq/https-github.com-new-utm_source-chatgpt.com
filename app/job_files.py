@@ -87,11 +87,34 @@ def _lines(job, items):
     return '\n'.join(out)
 
 
+CONTRACT_HINT = ('عميل عقد — لا تُفتح له «فاتورة شحنة». مطالبته تطلع من قاعدة عقده لكل بيان: انقلي البيان (billing_contract) '
+                 'أو سجليه (record_declaration_billing) بقيمة الفاتورة التجارية من البيان في فسح.')
+
+
+def contract_customer(name):
+    """Owner (15 Dec 2026): «متفاجئ إن نورة ما تعرف تحسب فاتورة عابد» — contract customers (Abid, الياسمين, عمران, سلة الرحائب,
+    flat-rate parties) are billed by their contract per declaration, never through a running shipment invoice (double billing)."""
+    from app import billing_rules as b
+    f = b.fold(name)
+    if not f:
+        return ''
+    if b.is_abid(name, '') or 'fast cargo' in f:
+        return b.ABID
+    for party in b.all_parties():
+        p = b.fold(party)
+        if p and (p in f or f in p) and len(min(p, f, key=len)) >= 3:
+            return party
+    return ''
+
+
 def open_job(customer, ref='', note='', actor=''):
     init()
     customer = ' '.join(str(customer or '').split())[:120]
     if not customer:
         return 'اذكري اسم العميل لفتح الفاتورة.'
+    party = contract_customer(customer)
+    if party:
+        return f'⛔ {party} {CONTRACT_HINT}'
     with db() as c:
         same = c.execute("SELECT id FROM job_files WHERE status='open' AND customer=%s AND ref=%s", (customer, str(ref or '')[:80])).fetchone()
         if same:
@@ -442,6 +465,18 @@ def pdf(job, items):
     footer(page)
     p.save()
     return out.getvalue()
+
+
+def cancel(hint, actor=''):
+    """Cancel an OPEN shipment invoice (nothing was sent or recorded in finance yet)."""
+    init()
+    with db() as c:
+        job, rows = find(c, hint)
+        if not job:
+            return _which(rows)
+        c.execute("UPDATE job_files SET status='cancelled',closed_at=%s,note=note || %s WHERE id=%s",
+                  (utcnow(), f' | ألغاها {actor}', job['id']))
+    return f"🗑 ألغيت فاتورة الشحنة #{job['id']} ({job['customer']}) — لم تُرسل ولم تُسجل في المالية."
 
 
 def execute_send(action):

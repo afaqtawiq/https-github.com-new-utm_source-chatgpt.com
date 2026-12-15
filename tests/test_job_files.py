@@ -44,3 +44,18 @@ def test_close_creates_one_claim_and_send_code(monkeypatch):
     out = j.close('مواقيد', 1, lambda action: 'AB12CD')
     assert 'نفذ AB12CD' in out and forms[0]['amount'] == '514.83' and forms[0]['kind'] == 'claim'
     assert 'لا توجد فاتورة مفتوحة' in j.show('')
+
+
+def test_contract_customers_never_get_a_shipment_invoice(monkeypatch):
+    """Owner (15 Dec 2026): Noura opened a shipment invoice for Abid 475005 — the customs fees would be billed twice."""
+    from app import billing_rules
+    monkeypatch.setattr(billing_rules, 'flat_rates', lambda: [])
+    j.init()
+    with j.db() as c:
+        c.execute('DELETE FROM job_items'); c.execute('DELETE FROM job_files')
+    for name in ('Abid Fast Cargo', 'abid', 'عابد', 'الياسمين', 'عمران', 'سلة الرحائب'):
+        out = j.open_job(name, '475005', '', 'نورة')
+        assert out.startswith('⛔') and 'عميل عقد' in out, name
+    assert 'فتحت فاتورة' in j.open_job('مواقيد', 'BL1', '', 'نورة')
+    assert 'ألغيت فاتورة الشحنة' in j.cancel('مواقيد', 'نورة')
+    assert 'لا توجد فاتورة مفتوحة' in j.show('')
