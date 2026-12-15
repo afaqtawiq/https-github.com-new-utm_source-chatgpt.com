@@ -128,6 +128,7 @@ def save(sender, filename, mime, data, fields=None):
                               utcnow())).fetchone()
         c.execute('''DELETE FROM staff_documents WHERE sender=%s AND id NOT IN
             (SELECT id FROM staff_documents WHERE sender=%s ORDER BY id DESC LIMIT %s)''', (who, who, KEEP_PER_SENDER))
+    print('STAFF_DOC_SAVED', row['id'], '…' + who[-4:], str(filename or '')[:60], len(data), flush=True)
     return row['id']
 
 
