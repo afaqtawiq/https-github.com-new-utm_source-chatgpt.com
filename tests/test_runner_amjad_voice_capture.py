@@ -90,7 +90,8 @@ class VoiceCaptureTests(unittest.TestCase):
 
     def test_timeout_and_cleanup_failure_do_not_publish_audio(self):
         for page in (PageDouble(lambda _: {'status': 'pending'}),
-                     PageDouble(lambda mid: {'status': 'ok', 'id': mid, 'audio': 'YQ=='}, cleanup=False)):
+                     PageDouble(lambda mid: {'status': 'ok', 'id': mid, 'audio': 'YQ=='}, cleanup=False),
+                     PageDouble(lambda mid: {'status': 'ok', 'id': mid, 'audio': 'YQ=='}, cleanup=None)):
             messages = [{'id': 'A', 'voice': 1}]
             fetch_voices(Harness(), page, 'fake', messages)
             self.assertNotIn('audio', messages[0])
@@ -161,6 +162,29 @@ class VoiceCaptureTests(unittest.TestCase):
                 self.assertFalse(page.locator('[data-id=a] audio').evaluate('a => a.muted'))
                 self.assertTrue(page.locator('[data-id=b] audio').evaluate('a => a.muted'))
                 self.assertEqual(page.evaluate('window.__afaqVoiceCaptures.size'), 0)
+                # Source changes *before* read, and between read and cleanup,
+                # must fail closed in the native browser too.
+                page.evaluate("""() => {
+                    const a = document.querySelector('[data-id=a] audio');
+                    const b = document.querySelector('[data-id=b] audio');
+                    window.originalVoice = a.src;
+                    window.otherVoice = b.src;
+                }""")
+                self.assertEqual(page.evaluate(scripts['BLOB_HOOK_JS'], {'id': 'a', 'token': 'switch'}), 'ready')
+                page.locator('[data-id=a] audio').evaluate('a => a.src = window.otherVoice')
+                self.assertEqual(page.evaluate(scripts['LAST_BLOB_JS'], 'switch'), {'status': 'unbound'})
+                self.assertTrue(page.evaluate(scripts['VOICE_CLEANUP_JS'], 'switch'))
+                page.locator('[data-id=a] audio').evaluate('a => a.src = window.originalVoice')
+                page.wait_for_function("""() => {
+                    const a = document.querySelector('[data-id=a] audio');
+                    return a.currentSrc === a.src;
+                }""")
+                self.assertEqual(page.evaluate(scripts['BLOB_HOOK_JS'], {'id': 'a', 'token': 'late'}), 'ready')
+                self.assertEqual(page.evaluate(scripts['LAST_BLOB_JS'], 'late')['audio'], b64[0])
+                page.locator('[data-id=a] audio').evaluate('a => a.removeAttribute("src")')
+                self.assertFalse(page.evaluate(scripts['VOICE_CLEANUP_JS'], 'late'))
+                self.assertIsNone(page.evaluate(scripts['VOICE_CLEANUP_JS'], 'late'))
+                self.assertTrue(page.locator('[data-id=b] audio').evaluate('a => a.muted'))
             finally:
                 browser.close()
 
