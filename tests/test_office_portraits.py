@@ -53,22 +53,42 @@ class OfficePortraitTests(unittest.TestCase):
         self.assertEqual(len(versions), len(vo.DEPARTMENTS))
 
     def test_uploaded_photo_has_priority_over_environment_and_default(self):
-        key = 'clearance'
-        uploaded = (vo.PORTRAITS / 'transport.jpg').read_bytes()
+        key = 'transport'
+        uploaded = (vo.PORTRAITS / 'clearance.jpg').read_bytes()
         configured = (vo.PORTRAITS / 'finance.jpg').read_bytes()
         self.mock_db.return_value = FakeConnection({'mime': 'image/jpeg', 'data': uploaded,
                                                     'updated_at': dt.datetime(2026, 12, 15, tzinfo=dt.timezone.utc)})
-        with patch.dict(os.environ, {'STAFF_PHOTO_CLEARANCE': base64.b64encode(configured).decode()}):
+        with patch.dict(os.environ, {'STAFF_PHOTO_TRANSPORT': base64.b64encode(configured).decode()}):
             mime, data, version = vo.photo(key)
         self.assertEqual((mime, data), ('image/jpeg', uploaded))
         self.assertFalse(version.startswith('generated-'))
 
     def test_environment_photo_has_priority_over_generated(self):
         configured = (vo.PORTRAITS / 'finance.jpg').read_bytes()
-        with patch.dict(os.environ, {'STAFF_PHOTO_CLEARANCE': base64.b64encode(configured).decode()}):
-            mime, data, version = vo.photo('clearance')
+        with patch.dict(os.environ, {'STAFF_PHOTO_TRANSPORT': base64.b64encode(configured).decode()}):
+            mime, data, version = vo.photo('transport')
         self.assertEqual((mime, data), ('image/jpeg', configured))
         self.assertTrue(version.startswith('env'))
+
+    def test_faisal_reset_ignores_old_private_and_server_portraits(self):
+        old = (vo.PORTRAITS / 'transport.jpg').read_bytes()
+        expected = (vo.PORTRAITS / 'clearance.jpg').read_bytes()
+        old_photo = {'mime': 'image/jpeg', 'data': old,
+                     'updated_at': vo._PHOTO_DEFAULT_RESET_AT['clearance'] - dt.timedelta(seconds=1)}
+        with patch.dict(os.environ, {'STAFF_PHOTO_CLEARANCE': base64.b64encode(old).decode()}):
+            self.mock_db.return_value = FakeConnection(old_photo)
+            mime, data, version = vo.photo('clearance')
+            self.assertEqual((mime, data), ('image/jpeg', expected))
+            self.assertTrue(version.startswith('generated-'))
+            self.mock_db.return_value = FakeConnection()
+            self.assertEqual(vo.photo('clearance')[1], expected)
+
+    def test_faisal_can_upload_a_new_photo_after_reset(self):
+        uploaded = (vo.PORTRAITS / 'transport.jpg').read_bytes()
+        self.mock_db.return_value = FakeConnection({'mime': 'image/jpeg', 'data': uploaded,
+            'updated_at': vo._PHOTO_DEFAULT_RESET_AT['clearance'] + dt.timedelta(seconds=1)})
+        self.assertEqual(vo.photo('clearance')[1], uploaded)
+        self.assertFalse(vo.photo_version('clearance').startswith('generated-'))
 
     def test_photo_is_served_only_by_private_authenticated_endpoint(self):
         request = Mock()
