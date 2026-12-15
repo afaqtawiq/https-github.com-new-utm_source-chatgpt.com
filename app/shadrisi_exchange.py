@@ -35,7 +35,7 @@ OTHERS = ('أمل عبدالعزيز', 'فهد عبدالعزيز', 'آية مح
 # The agent's number is a WhatsApp Business App (coexistence) number: the Zernio API cannot see its groups, so the
 # groups are read and written through WhatsApp Web on the work computer (owner, 13 Dec 2026).
 # Owner (14 Dec 2026): «عايز امجد يقرا قروبات العمل التلاتة».
-READ_GROUPS = ('حسابات الشدريسي', 'تحاويل شدر', 'حسابات تحاويل الشدريسي')
+READ_GROUPS = ('حسابات الشدريسي', 'تحاويل شدر', 'حسابات تحاويل الشدريسي', 'حسابات تحاويل شدر')
 # Owner, 14 Dec 2026: «قروب abid بيترسل فيه كل شي وموظفة المالية ما تعرف اي شي وتسجل البيان علي عمران — القروب فاتح في
 # واتساب الوكيل». Zernio does not see groups (coexistence), so the WhatsApp Web read covers the Abid group too: every
 # declaration number written there is marked Abid Fast Cargo by group_watch.store → billing_rules.mark_from_group.
@@ -825,7 +825,9 @@ def request_read(force=False):
             OR (%s = FALSE AND created_at > NOW() - %s)) LIMIT 1""", (force, READ_EVERY)).fetchone()
     if busy:
         return None
-    tid, _ = agent_runner.create_task('wa_group_read', {'groups': list(READ_GROUPS) + list(WATCH_GROUPS)}, 'تلقائي')
+    from app.amjad_replies import REPLY_GROUPS
+    tid, _ = agent_runner.create_task('wa_group_read', {'groups': list(READ_GROUPS) + list(WATCH_GROUPS),
+                                                        'voice_groups': list(REPLY_GROUPS)}, 'تلقائي')
     return tid
 
 
@@ -889,11 +891,23 @@ def after_read(tid):
         asked = [str(g) for g in params.get('groups') or []] if params.get('collect') else []
         groups = json.loads(bytes(row['data']).decode('utf-8')) if row else []
         new = 0
+        replies = []
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
             work = any(w in name for w in READ_GROUPS)
             if not work and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
                 continue  # only the work groups asked for (14 Dec 2026: a chat preview matched)
+            if work:
+                try:  # أمجد answers new messages of the transfers accounts group (owner, 15 Dec 2026)
+                    from app import amjad_replies
+                    if amjad_replies.is_reply_group(name):
+                        ids = ['waweb:' + str(m.get('id'))[:200] for m in (g.get('messages') or []) if isinstance(m, dict) and m.get('id')]
+                        with db() as c:
+                            seen = {r['message_id'] for r in c.execute(
+                                'SELECT message_id FROM whatsapp_group_messages WHERE message_id = ANY(%s)', (ids,)).fetchall()}
+                        replies.append((name, amjad_replies.candidates(name, g.get('messages') or [], seen, parse_meta)))
+                except Exception as exc:
+                    print('AMJAD_REPLY_PICK', type(exc).__name__, str(exc)[:120], flush=True)
             for m in g.get('messages') or []:
                 if not isinstance(m, dict) or not m.get('id'):
                     continue
@@ -911,6 +925,9 @@ def after_read(tid):
                                               who, body, int(m.get('media') or 0), at))
         read, stored = sync()
         print('SHADRISI_READ', tid, new, read, stored, flush=True)
+        for name, items in replies:  # after sync: the numbers أمجد quotes include what was just recorded
+            from app import amjad_replies
+            amjad_replies.handle(name, items)
         if params.get('collect'):  # a department asked for this group's files (group_files)
             from app import group_files
             group_files.after(tid)
