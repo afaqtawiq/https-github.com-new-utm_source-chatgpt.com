@@ -657,31 +657,52 @@ class Task:
         const audio = resolve();
         if (!audio || [...sessions.values()].some(s => s.audio === audio)) return 'unbound';
         const valid = () => resolve() === audio;
-        // currentSrc can lag behind a new src during resource selection. Do
-        // not read the previous source in that interval.
-        const source = () => {
-            const declared = audio.getAttribute('src') ? audio.src : '';
-            const selected = audio.currentSrc || '';
-            if (declared && selected && declared !== selected) return '';
-            return selected || declared;
+        // currentSrc can lag behind resource selection, including after src
+        // is removed or a child <source> is replaced. Require a declaration
+        // on this exact element; never treat an orphaned currentSrc as proof.
+        const declarations = () => {
+            if (audio.srcObject) return [];
+            if (audio.getAttribute('src') !== null)
+                return audio.getAttribute('src') ? [audio.src] : [];
+            return Array.from(audio.querySelectorAll('source'))
+                .filter(el => el.parentElement === audio && el.getAttribute('src'))
+                .map(el => el.src);
         };
-        const session = {id, audio, valid, source, started: false, abort: new AbortController()};
+        const source = () => {
+            const declared = declarations();
+            const selected = audio.currentSrc || '';
+            if (selected) return declared.includes(selected) ? selected : '';
+            // With child <source> elements the browser must select one first.
+            return audio.getAttribute('src') && declared.length === 1 ? declared[0] : '';
+        };
+        const initial = declarations();
+        const session = {id, audio, valid, source, declarations, initial, started: false,
+            pinned: source() || (initial.length === 1 ? initial[0] : ''), captured: '',
+            abort: new AbortController()};
         session.close = () => {
             sessions.delete(token);
             session.abort.abort();
             clearTimeout(session.expiry);
-            if (!session.started) return true;
-            const before = session.before;
+            // Recheck ownership/source at the final commit boundary, not just
+            // when fetch resolves. A vanished/expired session cannot commit.
             let restored = true;
+            try {
+                if (session.captured && (!valid() || source() !== session.captured)) restored = false;
+            } catch (e) { restored = false; }
+            if (!session.started) return restored;
+            const before = session.before;
             const attempt = fn => { try { fn(); } catch (e) { restored = false; } };
             // If reassigned, do not pause/seek somebody else's playback.
             // Always undo the mute applied by this capture.
             try {
-                if (valid() || !audio.isConnected) {
+                if ((valid() || !audio.isConnected) &&
+                    (!session.pinned || declarations().includes(session.pinned))) {
                     attempt(() => { if (before.paused) audio.pause(); });
                     attempt(() => { if (audio.currentTime !== before.time) audio.currentTime = before.time; });
                     attempt(() => { if (audio.volume !== before.volume) audio.volume = before.volume; });
                     attempt(() => { if (audio.playbackRate !== before.rate) audio.playbackRate = before.rate; });
+                    if (audio.paused !== before.paused || Math.abs(audio.currentTime - before.time) > 0.05 ||
+                        audio.volume !== before.volume || audio.playbackRate !== before.rate) restored = false;
                 } else {
                     restored = false;
                 }
@@ -689,6 +710,7 @@ class Task:
                 restored = false;
             } finally {
                 attempt(() => { audio.muted = before.muted; });
+                if (audio.muted !== before.muted) restored = false;
             }
             return restored;
         };
@@ -697,7 +719,7 @@ class Task:
         session.expiry = setTimeout(session.close, 15000);
         // Prefer an already assigned source; do not interrupt an existing
         // playback, even when another message is playing at the same time.
-        if (audio.currentSrc || audio.getAttribute('src') || !audio.paused) return 'ready';
+        if (audio.currentSrc || audio.srcObject || initial.length || !audio.paused) return 'ready';
         // PR #492 left a permanent prototype hook in already-open tabs. Its
         // original function is not recoverable; do not invoke it again.
         if (window.__afaqHook2) return 'legacy';
@@ -728,8 +750,12 @@ class Task:
     LAST_BLOB_JS = """async (token) => {
         const session = window.__afaqVoiceCaptures?.get(token);
         if (!session || !session.valid()) return {status: 'unbound'};
+        if (session.pinned && !session.declarations().includes(session.pinned)) return {status: 'unbound'};
         const src = session.source();
         if (!src) return {status: 'pending'};
+        if ((session.pinned && session.pinned !== src) ||
+            (session.initial.length && !session.initial.includes(src))) return {status: 'unbound'};
+        session.pinned = src;
         // Local object URLs only: no network request for a remote media URL.
         if (!src.startsWith('blob:')) return {status: 'invalid'};
         const controller = new AbortController();
@@ -743,19 +769,55 @@ class Task:
             const mime = blob.type.split(';')[0].trim().toLowerCase();
             // Enforce the existing base64 payload bound BEFORE allocation.
             if (!blob.size || Math.ceil(blob.size / 3) * 4 >= 5600000) return {status: 'invalid'};
-            if (!/^audio\\/[a-z0-9][a-z0-9.+-]*$/.test(mime) && mime !== 'application/ogg')
-                return {status: 'invalid'};
+            const ogg = ['application/ogg', 'audio/ogg', 'audio/opus'].includes(mime);
+            const wav = ['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/vnd.wave'].includes(mime);
+            // Supported voice containers only. A Blob's MIME is caller-
+            // supplied metadata, so an arbitrary audio/* label is not proof.
+            if (!ogg && !wav) return {status: 'invalid'};
             const buf = new Uint8Array(await blob.arrayBuffer());
-            // application/ogg is ambiguous (it can also contain video); and
-            // an Ogg audio label alone is insufficient. Require an audio BOS
-            // packet (OpusHead or Vorbis), not a video/unknown Ogg stream.
-            if (mime === 'application/ogg' || mime === 'audio/ogg' || mime === 'audio/opus') {
-                const ascii = (i, n) => String.fromCharCode(...buf.subarray(i, i + n));
-                const offset = 27 + (buf[26] || 0);
-                if (ascii(0, 4) !== 'OggS' || !(buf[5] & 2) ||
-                    !(ascii(offset, 8) === 'OpusHead' ||
-                      (buf[offset] === 1 && ascii(offset + 1, 6) === 'vorbis')))
-                    return {status: 'invalid'};
+            const ascii = (i, n) => String.fromCharCode(...buf.subarray(i, i + n));
+            const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+            if (ogg) {
+                // Check every logical stream's BOS packet, not merely the
+                // first page (an audio+video multiplex must be refused).
+                const streams = new Set();
+                for (let pos = 0; pos < buf.length;) {
+                    if (pos + 27 > buf.length || ascii(pos, 4) !== 'OggS' || buf[pos + 4] !== 0)
+                        return {status: 'invalid'};
+                    const count = buf[pos + 26], offset = pos + 27 + count;
+                    if (offset > buf.length) return {status: 'invalid'};
+                    let size = 0;
+                    for (let i = pos + 27; i < offset; i++) size += buf[i];
+                    if (offset + size > buf.length) return {status: 'invalid'};
+                    const serial = view.getUint32(pos + 14, true);
+                    if (buf[pos + 5] & 2) {
+                        const first = count ? buf[pos + 27] : 0;
+                        if (streams.has(serial) || (buf[pos + 5] & 1) ||
+                            !((first >= 19 && ascii(offset, 8) === 'OpusHead') ||
+                              (first >= 30 && buf[offset] === 1 && ascii(offset + 1, 6) === 'vorbis')))
+                            return {status: 'invalid'};
+                        streams.add(serial);
+                    } else if (!streams.has(serial)) return {status: 'invalid'};
+                    pos = offset + size;
+                }
+                if (!streams.size) return {status: 'invalid'};
+            } else {
+                // Validate RIFF/WAVE structure and nonempty audio data.
+                if (buf.length < 12 || ascii(0, 4) !== 'RIFF' || ascii(8, 4) !== 'WAVE' ||
+                    view.getUint32(4, true) !== buf.length - 8) return {status: 'invalid'};
+                let format = false, samples = false;
+                for (let pos = 12; pos < buf.length;) {
+                    if (pos + 8 > buf.length) return {status: 'invalid'};
+                    const size = view.getUint32(pos + 4, true), end = pos + 8 + size;
+                    if (end + (size % 2) > buf.length) return {status: 'invalid'};
+                    if (ascii(pos, 4) === 'fmt ' && size >= 16) {
+                        const codec = view.getUint16(pos + 8, true);
+                        format = (codec === 1 || codec === 3) && view.getUint16(pos + 10, true) > 0 &&
+                            view.getUint32(pos + 12, true) > 0 && view.getUint16(pos + 20, true) > 0;
+                    } else if (ascii(pos, 4) === 'data' && size > 0) samples = true;
+                    pos = end + (size % 2);
+                }
+                if (!format || !samples) return {status: 'invalid'};
             }
             // A player can be recycled or switch source during fetch.
             if (session.abort.signal.aborted || !session.valid() || session.source() !== src ||
@@ -763,6 +825,7 @@ class Task:
             let bin = '';
             for (let i = 0; i < buf.length; i += 0x8000)
                 bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+            session.captured = src;
             return {status: 'ok', id: session.id, audio: btoa(bin)};
         } catch (e) {
             return {status: 'invalid'};
@@ -773,7 +836,7 @@ class Task:
     }"""
     VOICE_CLEANUP_JS = """(token) => {
         const session = window.__afaqVoiceCaptures?.get(token);
-        return session ? session.close() : true;
+        return session ? session.close() : null;
     }"""
 
     def wa_fetch_voices(self, page, group, msgs, limit=3):
@@ -815,7 +878,8 @@ class Task:
             finally:
                 # Runs even after click/fetch failure, timeout, or manager stop.
                 try:
-                    if not page.evaluate(self.VOICE_CLEANUP_JS, token):
+                    restored = page.evaluate(self.VOICE_CLEANUP_JS, token)
+                    if restored is False or (data is not None and restored is not True):
                         data = None
                         self.step('تعذّرت استعادة حالة مشغّل الصوت بالكامل', False)
                 except Exception:
