@@ -155,3 +155,26 @@ def test_office_meeting_attachment_keeps_both_instruction_sets(monkeypatch):
     prompt, scope = calls[0]
     assert 'اجتماع الفريق' in prompt and 'كشف.pdf' in prompt and 'راجعيه' in prompt
     assert scope['history'] == selected and 'اجتماع الفريق' in scope['system']
+
+
+def test_office_reports_confirmed_tool_result_if_the_model_interrupts(monkeypatch):
+    import httpx
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'offline-test')
+    monkeypatch.setattr(ca, '_member', lambda: {'name': 'المالك', 'manager': True})
+    monkeypatch.setitem(ca.HANDLERS, 'search', lambda *args: 'تم تجهيز المسودة، للتأكيد اكتب: نفذ B2C3D4')
+    count = 0
+    def scripted(*args):
+        nonlocal count
+        count += 1
+        if count == 1:
+            return {'content': [{'type': 'tool_use', 'id': 'one', 'name': 'search', 'input': {}}]}
+        raise httpx.ReadTimeout('offline timeout')
+    monkeypatch.setattr(ca, 'call_model', scripted)
+    class DB:
+        def execute(self, *args): return None
+    token = ca.OFFICE.set({'key': 'finance', 'tools': {'search'}, 'system': 'اختبار', 'history': []})
+    try:
+        reply = ca.run_agent(DB(), 'جهزي كشفًا')
+    finally:
+        ca.OFFICE.reset(token)
+    assert 'تعذر إكمال صياغة الرد' in reply and 'تم تجهيز المسودة' in reply and 'نفذ B2C3D4' in reply
