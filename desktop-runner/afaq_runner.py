@@ -1163,8 +1163,10 @@ class Task:
         self.keep.add(page)
         asked = False
         end = time.time() + self.login_wait()  # time for you to sign in yourself in this window
+        start = time.time()
         while time.time() < end:
             self.wait(page, 3)
+            self.fasah_unstick(page, start)
             if '/login' in page.url:
                 if not asked:
                     self.step('فسح يطلب تسجيل الدخول: سجّل دخولك بنفسك في نافذة الجهاز (لن أكتب كلمة المرور أو الرمز). أنتظرك 10 دقائق.', False)
@@ -1309,8 +1311,10 @@ class Task:
         self.keep.add(page)
         asked = False
         end = time.time() + self.login_wait()
+        start = time.time()
         while time.time() < end:
             self.wait(page, 3)
+            self.fasah_unstick(page, start)
             if '/login' in page.url:
                 if not asked:
                     self.step('فسح يطلب تسجيل الدخول: سجّل دخولك بنفسك في نافذة الجهاز (لن أكتب كلمة المرور أو الرمز). أنتظرك 10 دقائق.', False)
@@ -1319,6 +1323,20 @@ class Task:
             if page.get_by_text('البيان الجمركي و الفسح', exact=True).count() or page.get_by_text('التفاويض').count():
                 return page
         raise ValueError('لم يكتمل تسجيل الدخول في فسح خلال ' + ('دقيقة (مهمة تلقائية)' if self.login_wait() < 600 else '10 دقائق'))
+
+    def fasah_unstick(self, page, start):
+        """15 Dec 2026: with the session expired, the broker page spins forever (isAuthenticated → 401) instead of going
+        to the sign-in page, so the window never showed a login and every FASAH task failed. After 15 s of an empty
+        page, the site root is opened: it goes to /ar/login/1.0/ where you sign in yourself."""
+        try:
+            if time.time() - start < 15 or '/login' in page.url or getattr(page, '_afaq_unstuck', False):
+                return
+            if not (page.evaluate("() => (document.body && document.body.innerText || '').trim().length") or 0):
+                page._afaq_unstuck = True
+                page.goto('https://fasah.zatca.gov.sa/', wait_until='domcontentloaded', timeout=60000)
+                page.bring_to_front()
+        except Exception:
+            pass
 
     def click_text(self, page, names):
         for name in names:
