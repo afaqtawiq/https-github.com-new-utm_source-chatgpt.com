@@ -47,7 +47,7 @@ KINDS = {
     'fasah_fill': 'إدخال بيانات البيان في شاشة فسح المفتوحة — بدون ضغط أي زر وبدون تقديم البيان',
     'platform_signup': 'تعبئة نموذج التسجيل في منصة نقل ورفع مستندات المؤسسة — بدون كلمة مرور وبدون إرسال',
     'wa_group_post': 'كتابة رسالة المكتب في قروب «آفاق طويق الإدارة والمحاسبة» من واتساب ويب (بطلب المالك)',
-    'wa_group_read': 'قراءة آخر رسائل قروبات الشدريسي من واتساب ويب لأمجد — قراءة فقط بدون كتابة',
+    'wa_group_read': 'قراءة آخر رسائل قروبات واتساب ويب (وتنزيل ملفاتها عند طلب قسم) — قراءة فقط بدون كتابة',
 }
 FILE_TYPES = {'application/pdf', 'text/csv', 'text/plain', 'image/png', 'image/jpeg',
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
@@ -239,7 +239,10 @@ def create_task(kind, params, actor=''):
         if not params['purpose']:
             params.pop('purpose')
     if kind == 'wa_group_read':
+        collect = bool(params.get('collect'))
         params = {'groups': [str(g)[:60] for g in (params.get('groups') or []) if str(g).strip()][:6]}
+        if collect:  # a department asked for the group's files (group_files)
+            params['collect'] = True
         if not params['groups']:
             return None, 'حدد القروبات المطلوب قراءتها.'
     if kind == 'fasah_authorizations':

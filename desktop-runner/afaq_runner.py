@@ -135,10 +135,14 @@ def verify(path):
             return bool(data.decode('utf-8').strip())
         except UnicodeDecodeError:
             return False
+    if name.endswith('.jpg'):
+        return data.startswith(b'\xff\xd8\xff')
+    if name.endswith('.png'):
+        return data.startswith(b'\x89PNG')
     return False
 
 
-MIME = {'.pdf': 'application/pdf', '.csv': 'text/csv', '.txt': 'text/plain', '.png': 'image/png',
+MIME = {'.pdf': 'application/pdf', '.csv': 'text/csv', '.txt': 'text/plain', '.png': 'image/png', '.jpg': 'image/jpeg',
         '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
 
 
@@ -433,8 +437,16 @@ class Task:
         else:
             raise ValueError('واتساب ويب غير مسجّل الدخول على جهاز العمل: امسح رمز QR من جوال رقم الوكيل في نافذة كروم الخاصة بالبرنامج.')
         result = []
+        import re as _re
         for group in groups:
-            name = self.wa_open_chat(page, group)
+            # «مدي التطوير» typed for «مدى التطوير»: try the common Arabic spelling variants of the name too.
+            variants = list(dict.fromkeys([group, _re.sub(r'ي(?=\s|$)', 'ى', group), group.replace('ى', 'ي'),
+                                           _re.sub(r'ه(?=\s|$)', 'ة', group), group.replace('ة', 'ه')]))
+            name = ''
+            for v in variants:
+                name = self.wa_open_chat(page, v)
+                if name:
+                    break
             if not name:
                 try:
                     search = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
@@ -460,6 +472,8 @@ class Task:
                         m['shot'] = base64.b64encode(row.screenshot(type='jpeg', quality=70, timeout=8000)).decode()
                 except Exception:
                     pass
+            if self.params.get('collect'):
+                self.wa_collect_files(page, name, msgs[-40:])
             result.append({'group': name, 'messages': msgs[-60:]})
             self.step('📖 قرأت ' + str(len(msgs[-60:])) + ' رسالة من قروب «' + name + '»')
         if not result:
@@ -467,6 +481,68 @@ class Task:
         path = self.dir / 'wa_groups.txt'
         path.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
         return self.upload(path)
+
+    BLOB_JS = """async (id) => {
+        const row = document.querySelector('#main [data-id="' + id + '"]');
+        const img = row && Array.from(row.querySelectorAll('img[src^="blob:"]')).sort((a, b) => (b.naturalWidth || 0) - (a.naturalWidth || 0))[0];
+        if (!img) return null;
+        const blob = await (await fetch(img.src)).blob();
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        return {type: blob.type, b64: btoa(bin)};
+    }"""
+
+    def wa_collect_files(self, page, group, msgs, limit=15):
+        """Owner, 15 Dec 2026 (to نورة): «في مجموعة مدى التطوير جمعي لي البيان الجمركي وفاتورة الوكيل والسداد». The files of
+        the group's latest messages (PDF/Excel documents and pictures) are downloaded and sent to the server. Read-only: a
+        document is clicked only to download it; nothing is typed or sent in the group."""
+        import base64
+        import re as _re
+        got = 0
+        for m in [m for m in msgs if m.get('media')][::-1]:
+            if got >= limit:
+                break
+            mid = str(m.get('id') or '').replace('"', '')
+            row = page.locator('#main [data-id="' + mid + '"]').first
+            try:
+                if not row.count():
+                    continue
+                row.scroll_into_view_if_needed(timeout=4000)
+                fname = next((ln.strip() for ln in str(m.get('text') or '').splitlines()
+                              if _re.search(r'\.(pdf|xlsx)$', ln.strip(), _re.I)), '')
+                if fname:
+                    safe = _re.sub(r'[^\w.\-؀-ۿ ]', '_', fname)[:100]
+                    path = self.dir / safe
+                    target = row.locator('[data-icon="audio-download"], [data-icon="download"], [data-icon^="document"]').first
+                    if not target.count():
+                        target = row.get_by_text(fname).first
+                    pages = set(self.context.pages)
+                    with page.expect_download(timeout=25000) as info:
+                        target.click(timeout=6000)
+                    info.value.save_as(path)
+                    for other in self.context.pages:  # a PDF preview tab opened by the click is closed again
+                        if other not in pages:
+                            other.close()
+                    page.keyboard.press('Escape')
+                elif row.locator('img[src^="blob:"]').count():
+                    blob = page.evaluate(self.BLOB_JS, mid)
+                    if not blob or not blob.get('b64'):
+                        continue
+                    ext = '.png' if 'png' in str(blob.get('type')) else '.jpg'
+                    path = self.dir / ('wa-' + _re.sub(r'\W', '', mid)[-16:] + ext)
+                    path.write_bytes(base64.b64decode(blob['b64']))
+                else:
+                    continue
+                if self.upload(path):
+                    m['file'] = path.name
+                    got += 1
+            except Exception as exc:  # one file that will not download never stops the others
+                self.step('تعذر تنزيل ملف من «' + group + '»: ' + type(exc).__name__, False)
+                try:
+                    page.keyboard.press('Escape')
+                except Exception:
+                    pass
+        self.step('📎 جمعت ' + str(got) + ' ملف من قروب «' + group + '»')
 
     def do_read_page(self):
         page = self.open(self.params['url'])
