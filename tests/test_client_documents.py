@@ -2,7 +2,9 @@
 import pytest
 
 
-def test_save_list_find_and_link():
+def test_save_list_find_and_link(monkeypatch):
+    from app import client_documents as _cd
+    monkeypatch.setattr(_cd, 'details', lambda row: ('', None))
     try:
         from app.storage import db
         from app import client_documents as cd, staff_documents
@@ -59,6 +61,8 @@ def test_links_save_and_open():
 
 
 def test_office_sees_files_sent_on_whatsapp(monkeypatch):
+    from app import client_documents as _cd
+    monkeypatch.setattr(_cd, 'details', lambda row: ('', None))
     try:
         from app.storage import db
         from app import client_documents as cd, staff_documents
@@ -79,6 +83,8 @@ def test_office_sees_files_sent_on_whatsapp(monkeypatch):
 
 
 def test_save_recent_classifies_unnamed_files(monkeypatch):
+    from app import client_documents as _cd
+    monkeypatch.setattr(_cd, 'details', lambda row: ('النوع: شهادة | الرقم: 300000 | الانتهاء: 2027-01-01', '2027-01-01'))
     try:
         from app.storage import db
         from app import client_documents as cd, staff_documents
@@ -97,5 +103,5 @@ def test_save_recent_classifies_unnamed_files(monkeypatch):
     with db() as c:
         c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةحفظ%%'")
         c.execute("DELETE FROM staff_documents WHERE sender=%s", (owner,))
-    assert 'شهادة ضريبة القيمة المضافة' in msg and 'العنوان الوطني' in msg and 'حفظت' in msg
+    assert 'شهادة ضريبة القيمة المضافة' in msg and 'العنوان الوطني' in msg and 'حفظت' in msg and 'الرقم: 300000' in msg
     assert 'محفوظ من قبل' in again
