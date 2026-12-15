@@ -624,71 +624,208 @@ class Task:
             except Exception:
                 pass
 
-    BLOB_HOOK_JS = """() => {
-        if (window.__afaqHook2) return true;
-        window.__afaqHook2 = true; window.__afaqSrcs = [];
-        // 15 Dec 2026: WhatsApp keeps its own reference to createObjectURL, so the hook never fired — the player is
-        // caught instead: whatever source a media element plays is remembered (and the element is muted).
-        const play = HTMLMediaElement.prototype.play;
-        HTMLMediaElement.prototype.play = function () {
-            try { this.muted = true; const src = this.currentSrc || this.src; if (src) window.__afaqSrcs.push(src); } catch (e) {}
-            return play.apply(this, arguments);
+    # There is deliberately no global play()/createObjectURL() hook. A capture
+    # owns exactly one audio element and one message row for its entire lifetime.
+    BLOB_HOOK_JS = """({id, token}) => {
+        const sessions = window.__afaqVoiceCaptures ||= new Map();
+        const rows = () => Array.from(document.querySelectorAll('#main [data-id]'));
+        const matches = rows().filter(r => r.getAttribute('data-id') === id);
+        if (matches.length !== 1 || sessions.has(token)) return 'unbound';
+        const row = matches[0];
+        const owner = el => el.closest('[data-id]');
+        const controls = r => Array.from(r.querySelectorAll('[aria-controls]'))
+            .filter(el => owner(el) === r);
+        const refers = (el, key) => (el.getAttribute('aria-controls') || '').split(/\\s+/).includes(key);
+        // A detached audio is usable only with a unique, explicit aria-controls
+        // link from this row. A shared or unmarked player is NOT evidence.
+        const resolve = () => {
+            const current = rows().filter(r => r.getAttribute('data-id') === id);
+            if (!row.isConnected || current.length !== 1 || current[0] !== row) return null;
+            const candidates = new Set(Array.from(row.querySelectorAll('audio')).filter(a => owner(a) === row));
+            for (const control of controls(row)) {
+                for (const key of (control.getAttribute('aria-controls') || '').split(/\\s+/).filter(Boolean)) {
+                    const els = document.querySelectorAll('#' + CSS.escape(key));
+                    if (els.length === 1 && els[0] instanceof HTMLAudioElement &&
+                        (!owner(els[0]) || owner(els[0]) === row)) candidates.add(els[0]);
+                }
+            }
+            if (candidates.size !== 1) return null;
+            const audio = [...candidates][0];
+            if (audio.id && rows().some(r => r !== row && controls(r).some(c => refers(c, audio.id)))) return null;
+            return audio;
         };
-        return true;
+        const audio = resolve();
+        if (!audio || [...sessions.values()].some(s => s.audio === audio)) return 'unbound';
+        const valid = () => resolve() === audio;
+        // currentSrc can lag behind a new src during resource selection. Do
+        // not read the previous source in that interval.
+        const source = () => {
+            const declared = audio.getAttribute('src') ? audio.src : '';
+            const selected = audio.currentSrc || '';
+            if (declared && selected && declared !== selected) return '';
+            return selected || declared;
+        };
+        const session = {id, audio, valid, source, started: false, abort: new AbortController()};
+        session.close = () => {
+            sessions.delete(token);
+            session.abort.abort();
+            clearTimeout(session.expiry);
+            if (!session.started) return true;
+            const before = session.before;
+            let restored = true;
+            const attempt = fn => { try { fn(); } catch (e) { restored = false; } };
+            // If reassigned, do not pause/seek somebody else's playback.
+            // Always undo the mute applied by this capture.
+            try {
+                if (valid() || !audio.isConnected) {
+                    attempt(() => { if (before.paused) audio.pause(); });
+                    attempt(() => { if (audio.currentTime !== before.time) audio.currentTime = before.time; });
+                    attempt(() => { if (audio.volume !== before.volume) audio.volume = before.volume; });
+                    attempt(() => { if (audio.playbackRate !== before.rate) audio.playbackRate = before.rate; });
+                } else {
+                    restored = false;
+                }
+            } catch (e) {
+                restored = false;
+            } finally {
+                attempt(() => { audio.muted = before.muted; });
+            }
+            return restored;
+        };
+        sessions.set(token, session);
+        // Watchdog also restores the player if the runner disconnects.
+        session.expiry = setTimeout(session.close, 15000);
+        // Prefer an already assigned source; do not interrupt an existing
+        // playback, even when another message is playing at the same time.
+        if (audio.currentSrc || audio.getAttribute('src') || !audio.paused) return 'ready';
+        // PR #492 left a permanent prototype hook in already-open tabs. Its
+        // original function is not recoverable; do not invoke it again.
+        if (window.__afaqHook2) return 'legacy';
+        // Do not start a lazy player while another media element is playing:
+        // the site's own click handler might pause that other player.
+        if ([...sessions.values()].some(s => s !== session && s.started) ||
+            Array.from(document.querySelectorAll('audio,video')).some(a => a !== audio && !a.paused && !a.ended))
+            return 'busy';
+        const selector = '[data-icon="play"], [data-icon$="-play"], [aria-label="Play" i], ' +
+            '[aria-label^="Play " i], [aria-label="تشغيل"], [aria-label^="تشغيل "]';
+        const buttons = new Set(Array.from(row.querySelectorAll(selector))
+            .filter(el => owner(el) === row)
+            .map(el => el.closest('button,[role="button"]') || el)
+            .filter(el => owner(el) === row));
+        if (buttons.size !== 1 || !valid() || row.querySelectorAll('video').length) return 'unbound';
+        const button = [...buttons][0];
+        const linked = button.getAttribute('aria-controls');
+        if (linked && (!audio.id || linked.trim() !== audio.id)) return 'unbound';
+        session.before = {muted: audio.muted, time: audio.currentTime, paused: audio.paused,
+            volume: audio.volume, rate: audio.playbackRate};
+        session.started = true;
+        audio.muted = true;
+        // Only the uniquely identified message's play control is clicked.
+        // No footer, keyboard, or send action is involved.
+        button.click();
+        return 'ready';
     }"""
-    LAST_BLOB_JS = """async (n) => {
-        const list = window.__afaqSrcs || [];
-        if (list.length <= n) return null;
-        const blob = await (await fetch(list[list.length - 1])).blob();
-        const buf = new Uint8Array(await blob.arrayBuffer());
-        let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-        return btoa(bin);
+    LAST_BLOB_JS = """async (token) => {
+        const session = window.__afaqVoiceCaptures?.get(token);
+        if (!session || !session.valid()) return {status: 'unbound'};
+        const src = session.source();
+        if (!src) return {status: 'pending'};
+        // Local object URLs only: no network request for a remote media URL.
+        if (!src.startsWith('blob:')) return {status: 'invalid'};
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        session.abort.signal.addEventListener('abort', cancel, {once: true});
+        const timer = setTimeout(cancel, 2000);
+        try {
+            const response = await fetch(src, {signal: controller.signal});
+            if (!response.ok) return {status: 'invalid'};
+            const blob = await response.blob();
+            const mime = blob.type.split(';')[0].trim().toLowerCase();
+            // Enforce the existing base64 payload bound BEFORE allocation.
+            if (!blob.size || Math.ceil(blob.size / 3) * 4 >= 5600000) return {status: 'invalid'};
+            if (!/^audio\\/[a-z0-9][a-z0-9.+-]*$/.test(mime) && mime !== 'application/ogg')
+                return {status: 'invalid'};
+            const buf = new Uint8Array(await blob.arrayBuffer());
+            // application/ogg is ambiguous (it can also contain video); and
+            // an Ogg audio label alone is insufficient. Require an audio BOS
+            // packet (OpusHead or Vorbis), not a video/unknown Ogg stream.
+            if (mime === 'application/ogg' || mime === 'audio/ogg' || mime === 'audio/opus') {
+                const ascii = (i, n) => String.fromCharCode(...buf.subarray(i, i + n));
+                const offset = 27 + (buf[26] || 0);
+                if (ascii(0, 4) !== 'OggS' || !(buf[5] & 2) ||
+                    !(ascii(offset, 8) === 'OpusHead' ||
+                      (buf[offset] === 1 && ascii(offset + 1, 6) === 'vorbis')))
+                    return {status: 'invalid'};
+            }
+            // A player can be recycled or switch source during fetch.
+            if (session.abort.signal.aborted || !session.valid() || session.source() !== src ||
+                window.__afaqVoiceCaptures?.get(token) !== session) return {status: 'unbound'};
+            let bin = '';
+            for (let i = 0; i < buf.length; i += 0x8000)
+                bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+            return {status: 'ok', id: session.id, audio: btoa(bin)};
+        } catch (e) {
+            return {status: 'invalid'};
+        } finally {
+            clearTimeout(timer);
+            session.abort.signal.removeEventListener('abort', cancel);
+        }
     }"""
-    ICONS_JS = """r => Array.from(r.querySelectorAll('[data-icon],[aria-label]')).map(e => (e.getAttribute('data-icon') || '') + '|' +
-        (e.getAttribute('aria-label') || '')).slice(0, 10).join(', ')"""
+    VOICE_CLEANUP_JS = """(token) => {
+        const session = window.__afaqVoiceCaptures?.get(token);
+        return session ? session.close() : true;
+    }"""
 
     def wa_fetch_voices(self, page, group, msgs, limit=3):
-        """Owner, 15 Dec 2026: أمجد answers voice with voice. A voice note has no «download» in WhatsApp Web, so the
-        note is played muted and its decoded audio is taken when WhatsApp hands it to the player. Read-only."""
-        import base64
+        """Capture only a provably message-owned audio source. Never send a message."""
+        import uuid
         got = 0
-        try:
-            page.evaluate(self.BLOB_HOOK_JS)
-        except Exception:
-            return
         for m in [m for m in msgs if m.get('voice') and not m.get('mine')][::-1]:
             if got >= limit:
                 break
-            row = page.locator('#main [data-id="' + str(m.get('id') or '').replace('"', '') + '"]').first
+            mid = str(m.get('id') or '')
+            if not mid:
+                continue
+            token = uuid.uuid4().hex
+            data = None
             try:
-                if not row.count():
+                self.poll()
+                mode = page.evaluate(self.BLOB_HOOK_JS, {'id': mid, 'token': token})
+                if mode == 'legacy':
+                    self.step('حدّث صفحة واتساب ويب لإزالة ملتقط الصوت القديم', False)
                     continue
-                row.scroll_into_view_if_needed(timeout=4000)
-                before = page.evaluate("() => (window.__afaqSrcs || []).length")
-                play = row.locator('[data-icon*="play"], button[aria-label*="تشغيل"], [aria-label*="Play"], [aria-label*="play"]').first
-                if not play.count():
-                    self.step('زر تشغيل الصوت غير ظاهر: ' + str(row.evaluate(self.ICONS_JS))[:300], False)
+                if mode != 'ready':
+                    self.step('تعذّر تحديد مشغّل صوت الرسالة بأمان من «' + group + '»', False)
                     continue
-                play.click(timeout=5000)
-                data = None
-                for _ in range(16):
-                    self.wait(page, 0.5)
-                    data = page.evaluate(self.LAST_BLOB_JS, before)
-                    if data:
+                for i in range(16):
+                    if i:
+                        self.wait(page, 0.5)
+                    result = page.evaluate(self.LAST_BLOB_JS, token) or {}
+                    self.poll()
+                    if result.get('status') == 'ok':
+                        if result.get('id') == mid:
+                            data = result.get('audio')
                         break
-                try:  # stop it again
-                    pause = row.locator('[data-icon*="pause"], [aria-label*="إيقاف"], [aria-label*="Pause"]').first
-                    if pause.count():
-                        pause.click(timeout=3000)
-                except Exception:
-                    pass
-                if data and len(data) < 5_600_000:
-                    m['audio'] = data
-                    got += 1
-                else:
-                    self.step('ما التقطت صوت الرسالة من «' + group + '» — ' + str(row.evaluate(self.ICONS_JS))[:300], False)
+                    if result.get('status') != 'pending':
+                        break
+            except Stop:
+                raise
             except Exception as exc:
                 self.step('ما نزلت رسالة صوتية من «' + group + '»: ' + type(exc).__name__, False)
+            finally:
+                # Runs even after click/fetch failure, timeout, or manager stop.
+                try:
+                    if not page.evaluate(self.VOICE_CLEANUP_JS, token):
+                        data = None
+                        self.step('تعذّرت استعادة حالة مشغّل الصوت بالكامل', False)
+                except Exception:
+                    data = None
+                    self.step('تعذّرت استعادة حالة مشغّل الصوت بالكامل', False)
+            if isinstance(data, str) and 0 < len(data) < 5_600_000:
+                m['audio'] = data
+                got += 1
+            else:
+                self.step('ما التقطت صوت الرسالة من «' + group + '»', False)
         if got:
             self.step('🎙️ التقطت ' + str(got) + ' رسالة صوتية من «' + group + '»')
 
