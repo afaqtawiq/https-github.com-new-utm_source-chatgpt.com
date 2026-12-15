@@ -30,8 +30,31 @@ def start(group, request, key='finance', author='المدير', owner=None, chat
         c.execute('''CREATE TABLE IF NOT EXISTS group_file_requests(task_id BIGINT PRIMARY KEY, resume_json TEXT NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())''')
         c.execute('INSERT INTO group_file_requests(task_id,resume_json) VALUES(%s,%s)', (tid, json.dumps(resume, ensure_ascii=False)))
-    return (f'📥 جهاز العمل يفتح الآن قروب «{group}» في واتساب الوكيل ويجمع ملفاته (البيانات والفواتير والإيصالات) — قراءة فقط '
+    return (f'📥 جهاز العمل يفتح الآن «{group}» في واتساب الوكيل ويقرأ آخر رسائله ويجمع ملفاته — قراءة فقط '
             f'بدون كتابة في القروب (مهمة #{tid}). أول ما توصل الملفات أكمل طلبك وأرد عليك هنا وعلى واتساب.')
+
+
+def _messages(raw, group, limit=40):
+    """Owner (15 Dec 2026): «كل الشغل على الواتساب — خليهم عندهم صلاحية متابعة الواتساب»: the department also reads the text."""
+    try:
+        groups = json.loads(bytes(raw['data']).decode('utf-8')) if raw else []
+    except Exception:
+        return ''
+    g = str(group or '').lower()
+    lines = []
+    for item in groups if isinstance(groups, list) else []:
+        name = str(item.get('group') or '')
+        if g and g not in name.lower() and name.lower() not in g and len(groups) > 1:
+            continue
+        for m in (item.get('messages') or [])[-limit:]:
+            if not isinstance(m, dict):
+                continue
+            who = 'نحن' if m.get('mine') or str(m.get('id') or '').startswith('true_') else ''
+            meta = str(m.get('meta') or '').strip()
+            text = ' '.join(str(m.get('text') or ('[رسالة صوتية]' if m.get('voice') else '[مرفق]' if m.get('media') else '')).split())
+            if text:
+                lines.append(f'- {meta} {who}: {text[:400]}'.replace('  ', ' '))
+    return '\n'.join(lines[-limit:])
 
 
 def after(tid):
@@ -43,6 +66,7 @@ def after(tid):
             if c.execute("SELECT to_regclass('group_file_requests') t").fetchone()['t'] else None
         files = c.execute('''SELECT name, mime, data FROM runner_files WHERE task_id=%s AND mime<>'text/plain' ORDER BY id''',
                           (tid,)).fetchall()
+        raw = c.execute('''SELECT data FROM runner_files WHERE task_id=%s AND mime='text/plain' ORDER BY id DESC LIMIT 1''', (tid,)).fetchone()
     params = json.loads((task or {}).get('params_json') or '{}')
     resume = json.loads(ask['resume_json']) if ask else {}
     group = (params.get('groups') or [''])[0]
@@ -52,14 +76,19 @@ def after(tid):
         if f['mime'] in KINDS and owner:
             staff_documents.save(owner, f['name'], f['mime'], bytes(f['data']))
             names.append(f['name'])
-    if not names:
+    chat_text = _messages(raw, group)
+    if not names and not chat_text:
         reply = (f'⚠️ ما لقيت ملفات أقدر أنزلها من قروب «{group}» في آخر رسائله. تأكد أن القروب مفتوح في واتساب الوكيل على جهاز '
                  'العمل، أو أرسل لي الملفات هنا مباشرة.')
         virtual_office.log(resume.get('key') or 'finance', 'المنصة', resume.get('author') or '', '📥 ' + group, reply)
     else:
-        prompt = (str(resume.get('text') or '') + f'\n\n[جمع جهاز العمل من قروب «{group}» في واتساب هذه الملفات وحفظها كأنك '
-                  'أرسلتها الآن: ' + '، '.join(names) + '. اقرأها بـ ask_document (name = اسم الملف) وdocuments_total، ثم نفّذ الطلب '
-                  'كاملًا بها. لا ترسل شيئًا لأي عميل.]')
+        prompt = str(resume.get('text') or '')
+        if chat_text:
+            prompt += f'\n\n[آخر رسائل «{group}» في واتساب الوكيل كما قرأها جهاز العمل (الأقدم أولًا):\n{chat_text}\n]'
+        if names:
+            prompt += (f'\n\n[جمع جهاز العمل من «{group}» هذه الملفات وحفظها كأنك أرسلتها الآن: ' + '، '.join(names) +
+                       '. اقرأها بـ ask_document (name = اسم الملف) وdocuments_total.]')
+        prompt += '\n[نفّذ الطلب كاملًا بما وصلك: لخص المطلوب والمتابعات، وسجل ما يخص قسمك. لا ترسل شيئًا لأي عميل.]'
         chat = tuple(resume['chat']) if resume.get('chat') else None
         reply = virtual_office.ask(resume.get('key') or 'finance', prompt, resume.get('author') or 'المدير', owner=owner, chat=chat)
     try:
