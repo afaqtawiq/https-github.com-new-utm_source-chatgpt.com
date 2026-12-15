@@ -68,6 +68,8 @@ def register(fields, data, group, filename, caption=''):
 
 def ingest(m):
     """Read every PDF of one stored group message once."""
+    if str(m.get('conversation_id') or '').startswith('waweb:'):
+        return []  # read from WhatsApp Web: its files are not at the provider (group_files downloads them on request)
     key = os.getenv('ZERNIO_API_KEY', '')
     n = min(int(m.get('media') or 0), MAX_PER_MESSAGE)
     if not key or not n:
@@ -121,7 +123,8 @@ def backfill(days=2):
     try:
         init()
         with db() as c:
-            rows = c.execute('''SELECT m.* FROM whatsapp_group_messages m WHERE m.media > 0 AND m.received_at > now() - %s * interval '1 day'
+            rows = c.execute('''SELECT m.* FROM whatsapp_group_messages m WHERE m.media > 0
+                AND m.conversation_id NOT LIKE 'waweb:%%' AND m.received_at > now() - %s * interval '1 day'
                 AND NOT EXISTS (SELECT 1 FROM group_document_reads r WHERE r.message_id = m.message_id) ORDER BY m.received_at''',
                              (int(days),)).fetchall()
         n = 0
