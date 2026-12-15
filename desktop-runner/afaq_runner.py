@@ -602,23 +602,27 @@ class Task:
                 pass
 
     BLOB_HOOK_JS = """() => {
-        if (window.__afaqHook) return true;
-        window.__afaqHook = true; window.__afaqBlobs = [];
-        const make = URL.createObjectURL.bind(URL);
-        URL.createObjectURL = function (b) {
-            try { if (b && (!b.type || /audio|ogg|opus/.test(b.type))) window.__afaqBlobs.push(b); } catch (e) {}
-            return make(b);
+        if (window.__afaqHook2) return true;
+        window.__afaqHook2 = true; window.__afaqSrcs = [];
+        // 15 Dec 2026: WhatsApp keeps its own reference to createObjectURL, so the hook never fired — the player is
+        // caught instead: whatever source a media element plays is remembered (and the element is muted).
+        const play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function () {
+            try { this.muted = true; const src = this.currentSrc || this.src; if (src) window.__afaqSrcs.push(src); } catch (e) {}
+            return play.apply(this, arguments);
         };
         return true;
     }"""
     LAST_BLOB_JS = """async (n) => {
-        const list = window.__afaqBlobs || [];
+        const list = window.__afaqSrcs || [];
         if (list.length <= n) return null;
-        const blob = list[list.length - 1];
+        const blob = await (await fetch(list[list.length - 1])).blob();
         const buf = new Uint8Array(await blob.arrayBuffer());
         let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
         return btoa(bin);
     }"""
+    ICONS_JS = """r => Array.from(r.querySelectorAll('[data-icon],[aria-label]')).map(e => (e.getAttribute('data-icon') || '') + '|' +
+        (e.getAttribute('aria-label') || '')).slice(0, 10).join(', ')"""
 
     def wa_fetch_voices(self, page, group, msgs, limit=3):
         """Owner, 15 Dec 2026: أمجد answers voice with voice. A voice note has no «download» in WhatsApp Web, so the
@@ -627,7 +631,6 @@ class Task:
         got = 0
         try:
             page.evaluate(self.BLOB_HOOK_JS)
-            page.evaluate("() => document.querySelectorAll('audio').forEach(a => { a.muted = true; })")
         except Exception:
             return
         for m in [m for m in msgs if m.get('voice') and not m.get('mine')][::-1]:
@@ -638,8 +641,11 @@ class Task:
                 if not row.count():
                     continue
                 row.scroll_into_view_if_needed(timeout=4000)
-                before = page.evaluate("() => (window.__afaqBlobs || []).length")
-                play = row.locator('[data-icon="audio-play"], [aria-label*="تشغيل"], [aria-label*="Play"]').first
+                before = page.evaluate("() => (window.__afaqSrcs || []).length")
+                play = row.locator('[data-icon*="play"], button[aria-label*="تشغيل"], [aria-label*="Play"], [aria-label*="play"]').first
+                if not play.count():
+                    self.step('زر تشغيل الصوت غير ظاهر: ' + str(row.evaluate(self.ICONS_JS))[:300], False)
+                    continue
                 play.click(timeout=5000)
                 data = None
                 for _ in range(16):
@@ -648,7 +654,7 @@ class Task:
                     if data:
                         break
                 try:  # stop it again
-                    pause = row.locator('[data-icon="audio-pause"], [aria-label*="إيقاف"], [aria-label*="Pause"]').first
+                    pause = row.locator('[data-icon*="pause"], [aria-label*="إيقاف"], [aria-label*="Pause"]').first
                     if pause.count():
                         pause.click(timeout=3000)
                 except Exception:
@@ -657,7 +663,7 @@ class Task:
                     m['audio'] = data
                     got += 1
                 else:
-                    self.step('ما التقطت صوت الرسالة من «' + group + '»', False)
+                    self.step('ما التقطت صوت الرسالة من «' + group + '» — ' + str(row.evaluate(self.ICONS_JS))[:300], False)
             except Exception as exc:
                 self.step('ما نزلت رسالة صوتية من «' + group + '»: ' + type(exc).__name__, False)
         if got:
