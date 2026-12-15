@@ -65,6 +65,62 @@ try {
   // Exercise the actual page's movement functions with a deterministic clock and
   // animation stubs. No API requests, WebGL, real messages, or external services.
   const html=await readFile(new URL('../app/office_3d.html',import.meta.url),'utf8');
+  // Exercise the actual animated suit GLB and production appearance functions
+  // so the portrait update cannot accidentally leave Faisal in a ghutra.
+  const fromThree = 'from ' + JSON.stringify(pathToFileURL(three).href);
+  async function loadAddon(sourcePath, targetName, transform = s => s) {
+    const dest = join(temp,targetName);
+    const input = await readFile(new URL(sourcePath,assets),'utf8');
+    await writeFile(dest,transform(input.replace("from 'three'",fromThree)));
+    return dest;
+  }
+  const utils = await loadAddon('jsm/utils/BufferGeometryUtils.js','BufferGeometryUtils.mjs');
+  const loaderFile = await loadAddon('jsm/loaders/GLTFLoader.js','GLTFLoader.mjs',
+    s => s.replace("'../utils/BufferGeometryUtils.js'",JSON.stringify(pathToFileURL(utils).href)));
+  const skeletonFile = await loadAddon('jsm/utils/SkeletonUtils.js','SkeletonUtils.mjs');
+  const decoderFile = await loadAddon('jsm/libs/meshopt_decoder.module.js','meshopt.mjs');
+  const {GLTFLoader} = await import(pathToFileURL(loaderFile).href);
+  const SkeletonUtils = await import(pathToFileURL(skeletonFile).href);
+  const {MeshoptDecoder} = await import(pathToFileURL(decoderFile).href);
+  const glb = await readFile(new URL('models/people/suit_male.glb',assets));
+  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+    .parseAsync(glb.buffer.slice(glb.byteOffset,glb.byteOffset+glb.byteLength),'');
+  const appearance = html.slice(html.indexOf('const people = {};'),html.indexOf('function play(p, name'));
+  const appearanceScene = new THREE.Scene();
+  const appearanceCtx = vm.createContext({
+    THREE,SkeletonUtils,scene:appearanceScene,suitModel:gltf,
+    COLORS:{clearance:0x3b82f6,transport:0xf59e0b},
+    mat: c=>new THREE.MeshStandardMaterial({color:c})
+  });
+  vm.runInContext(appearance+'\nmodels.suit_male=suitModel; clips=suitModel.animations;',appearanceCtx);
+  const faisal=vm.runInContext("makePerson({key:'clearance',model:'suit_male'})",appearanceCtx);
+  const colleague=vm.runInContext("makePerson({key:'transport',model:'suit_male'})",appearanceCtx);
+  function materialNamed(p,name) {
+    let result;
+    p.root.traverse(o=>{
+      for(const m of (Array.isArray(o.material)?o.material:[o.material])) {
+        if(m?.name===name)result=m;
+      }
+    });
+    assert(result,'missing '+name+' material');
+    return result;
+  }
+  appearanceCtx.faisal=faisal;
+  const head=faisal.root.getObjectByName('Head');
+  const initialChildren=head.children.length;
+  vm.runInContext("scene.add(faisal.root); dress(faisal,LOOK.clearance);",appearanceCtx);
+  assert.equal(faisal.head,head);
+  assert.equal(head.children.length,initialChildren,'business suit must not be covered by traditional headwear');
+  assert.equal(materialNamed(faisal,'Hair').visible,true);
+  assert.equal(materialNamed(faisal,'Hair').color.getHex(),0x241b17);
+  assert.equal(materialNamed(faisal,'Black').color.getHex(),0x30333b);
+  assert.equal(materialNamed(faisal,'Shirt').color.getHex(),0xd4e0f1);
+  assert.equal(materialNamed(faisal,'Details').color.getHex(),0x233957);
+  assert.equal(materialNamed(colleague,'Hair').visible,false);
+  assert.equal(materialNamed(colleague,'Black').color.getHex(),0xf3f2ec);
+  assert(faisal.actions.SitDown && faisal.actions.StandUp && faisal.actions.Walk);
+  faisal.actions.Walk.play(); faisal.mixer.update(.1);
+  assert(faisal.mixer.time>0,'existing animation mixer must still advance');
   const motion=html.slice(html.indexOf('function walkTo('),html.indexOf('// ---------- requested team meeting'));
   assert(html.includes('step(p, dt); wander(p, dt);'),'frame must still schedule automatic movement');
   let timerId=0;
