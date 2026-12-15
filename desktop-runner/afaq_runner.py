@@ -445,6 +445,11 @@ class Task:
                 return name
         return ''
 
+    def login_wait(self):
+        """15 Dec 2026: automatic FASAH rounds waited 10 minutes for a sign-in nobody was doing, and أمجد's WhatsApp
+        replies queued behind them. A task you asked for waits 10 minutes; an automatic one waits one minute."""
+        return 60 if (self.params.get('auto') or self.params.get('track')) else 10 * 60
+
     def do_wa_group_read(self):
         """Read the latest messages of named WhatsApp groups from WhatsApp Web, read-only (owner, 13 Dec 2026: أمجد
         «لازم يقرا القروبات عشان يقدر يجمع المعلومات»). Nothing is typed in a group; only the group is opened."""
@@ -1115,7 +1120,7 @@ class Task:
             page.bring_to_front()
         self.keep.add(page)
         asked = False
-        end = time.time() + 10 * 60  # time for you to sign in yourself in this window
+        end = time.time() + self.login_wait()  # time for you to sign in yourself in this window
         while time.time() < end:
             self.wait(page, 3)
             if '/login' in page.url:
@@ -1126,7 +1131,7 @@ class Task:
             if page.get_by_text(label, exact=True).count():
                 break
         else:
-            raise ValueError('لم يكتمل تسجيل الدخول في فسح خلال 10 دقائق')
+            raise ValueError('لم يكتمل تسجيل الدخول في فسح خلال ' + ('دقيقة (مهمة تلقائية)' if self.login_wait() < 600 else '10 دقائق'))
         try:
             decline = page.get_by_role('button', name='رفض', exact=True)
             if decline.count() and decline.first.is_visible():
@@ -1261,7 +1266,7 @@ class Task:
             page.bring_to_front()
         self.keep.add(page)
         asked = False
-        end = time.time() + 10 * 60
+        end = time.time() + self.login_wait()
         while time.time() < end:
             self.wait(page, 3)
             if '/login' in page.url:
@@ -1271,7 +1276,7 @@ class Task:
                 continue
             if page.get_by_text('البيان الجمركي و الفسح', exact=True).count() or page.get_by_text('التفاويض').count():
                 return page
-        raise ValueError('لم يكتمل تسجيل الدخول في فسح خلال 10 دقائق')
+        raise ValueError('لم يكتمل تسجيل الدخول في فسح خلال ' + ('دقيقة (مهمة تلقائية)' if self.login_wait() < 600 else '10 دقائق'))
 
     def click_text(self, page, names):
         for name in names:
