@@ -24,6 +24,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from urllib.parse import urlparse
 
 import requests
@@ -382,23 +383,100 @@ class Task:
         self.step('✍️ كتبت رسالة المكتب في القروب')
         return True
 
-    WA_ROWS_JS = """() => Array.from(document.querySelectorAll('#main [data-id]'))
-      .map(r => ({id: r.getAttribute('data-id'), text: r.innerText || ''}))"""
+    WA_ROWS_JS = """() => {
+      const rows = [];
+      const quote = '[data-testid^="quoted-"], [data-testid="reply-message"]';
+      const metadata = '[data-testid="msg-time"], [data-testid="msg-meta"]';
+      const controls = 'button, [role="button"], [data-testid="read-more"], [data-testid="read-more-button"]';
+      const readMore = el => el.matches('[data-testid="read-more"], [data-testid="read-more-button"]') ||
+        /^\\s*(read more|قراءة المزيد|عرض المزيد|اقرأ المزيد|إقرأ المزيد)\\s*$/i.test(el.innerText || el.textContent || '');
+      const bodySelector = '[data-testid="msg-text"], .selectable-text';
+      for (const row of document.querySelectorAll('#main [data-id]')) {
+        // A compose field, nested quote, or other data-id is not an independent message.
+        if (row.closest('header, footer') || row.parentElement.closest('#main [data-id]')) continue;
+        const id = row.getAttribute('data-id');
+        if (!id) continue;
+        // WhatsApp marks message direction on the bubble and/or in the message ID.
+        // Accept neither unknown nor contradictory direction as outgoing.
+        const directions = new Set();
+        const direction = el => {
+          if (el.classList.contains('message-out')) directions.add('out');
+          if (el.classList.contains('message-in')) directions.add('in');
+        };
+        for (let el = row; el && el.id !== 'main'; el = el.parentElement) direction(el);
+        for (const el of row.querySelectorAll('.message-out, .message-in')) {
+          if (!el.closest(quote)) direction(el);
+        }
+        if (id.startsWith('true_')) directions.add('out');
+        if (id.startsWith('false_')) directions.add('in');
+        const outgoing = directions.size === 1 && directions.has('out');
+        const truncated = Array.from(row.querySelectorAll(controls))
+          .some(el => !el.closest(quote) && readMore(el));
+
+        // Only the message body, never the timestamp, sender, quoted preview or composer.
+        // Emoji images have the original character in alt or data-plain-text.
+        let unreadable = false;
+        function bodyText(node) {
+          if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
+          if (node.nodeType !== Node.ELEMENT_NODE || node.matches(quote) || node.matches(metadata) ||
+              (node.matches(controls) && readMore(node))) return '';
+          if (node.tagName === 'IMG') {
+            const emoji = node.getAttribute('data-plain-text') || node.getAttribute('alt') || '';
+            if (!emoji) unreadable = true;
+            return emoji;
+          }
+          if (node.tagName === 'BR') return '\\n';
+          const content = Array.from(node.childNodes, bodyText).join('');
+          return ['DIV', 'P'].includes(node.tagName) ? '\\n' + content + '\\n' : content;
+        }
+        let bodies = Array.from(row.querySelectorAll(bodySelector)).filter(el =>
+          !el.closest(quote) && !el.closest(metadata) && !el.parentElement.closest(bodySelector));
+        let separator = '\\n';
+        if (!bodies.length) {
+          // Large emoji-only messages may have no selectable-text span.
+          bodies = Array.from(row.querySelectorAll('[data-pre-plain-text] img.emoji, [data-pre-plain-text] img[data-plain-text]'))
+            .filter(el => !el.closest(quote));
+          separator = '';
+        }
+        const text = bodies.map(bodyText).join(separator).trim();
+        rows.push({id, text, outgoing, truncated, unreadable});
+      }
+      return rows;
+    }"""
 
     @staticmethod
     def wa_posted(lines, before, rows):
-        """Is the text just written in a NEW message of the open chat? 15 Dec 2026: the statement ends with «⚠️ …» and
-        WhatsApp Web draws emoji as pictures, hides the end of a long text behind «Read more» and removes * and _ marks,
-        so looking for the last line as typed reported posted messages as failed. Letters and digits only are compared,
-        any line counts, and the compose box or an older identical message never does."""
-        def plain(t):
-            return re.sub(r'[\W_]+', '', str(t or ''))
-        probes = [plain(l)[:40] for l in lines]
-        probes = [p for p in probes if len(p) >= 6] or [p for p in probes if p]
-        new = [r for r in rows if r.get('id') not in before]
-        if not probes:  # only emoji or signs: a new message is the proof
-            return bool(new)
-        return any(p in plain(r.get('text')) for r in new for p in probes)
+        """Confirm only a new outgoing message with a matching body (not any new row)."""
+        def normalize(t):
+            # Ignore bidi rendering marks and emoji presentation selectors, not punctuation or emoji identity.
+            t = re.sub(r'[\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufe0e\ufe0f]', '', t)
+            return ' '.join(unicodedata.normalize('NFC', t).split())
+
+        raw = '\n'.join(lines)
+        # WhatsApp displays formatting delimiters as styles. Keep the literal alternative too,
+        # especially for a message consisting entirely of signs/emoji.
+        formatted = re.sub(r'(?<!\w)(\*|_|~|`{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)', r'\2', raw)
+        expected = {normalize(raw)} - {''}
+        if any(c.isalnum() for c in raw):
+            expected.add(normalize(formatted))
+        for row in rows:
+            mid = row.get('id')
+            if not mid or mid in before or row.get('outgoing') is not True or row.get('unreadable'):
+                continue
+            actual = normalize(str(row.get('text') or ''))
+            if not actual:
+                continue
+            if row.get('truncated') is not True:
+                if actual in expected:
+                    return True
+            else:
+                # Match the full visible prefix only when WhatsApp explicitly shows Read more.
+                # A shared short heading, an arbitrary matching line, or a symbol-only prefix is not enough.
+                prefix = re.sub(r'(?:…|\.\.\.)$', '', actual).rstrip()
+                if (sum(c.isalnum() for c in prefix) >= 20
+                        and any(len(t) > len(prefix) and t.startswith(prefix) for t in expected)):
+                    return True
+        return False
 
     WA_READ_JS = """() => {
       const out = [];
