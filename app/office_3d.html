@@ -7,7 +7,7 @@
 <style>
 :root{--bg:#0b1620;--panel:#0f2230f2;--line:#28475d;--text:#eef6fb;--muted:#9fb4c4;--accent:#22c55e}
 *{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:Tahoma,Arial,sans-serif}
-#scene,#labels{position:fixed;inset:var(--scene-top,0px) 0 0}#labels{pointer-events:none;direction:ltr}
+#scene,#labels{position:fixed;inset:var(--scene-top,0px) 0 var(--scene-bottom,0px)}#labels{pointer-events:none;direction:ltr}
 .tag{left:0;top:0;direction:rtl;pointer-events:auto;cursor:pointer;background:#0b1c29e6;border:1px solid var(--c,#28475d);border-radius:10px;padding:4px 8px;
  font-size:12px;white-space:nowrap;text-align:center;box-shadow:0 2px 8px #0006}
 .tag b{display:block;font-size:13.5px}.tag small{display:block;color:var(--muted)}.tag small.role{color:#cfe3f1}.tag .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-left:4px}
@@ -17,6 +17,9 @@
 #bar>*{pointer-events:auto}#bar h1{font-size:17px;margin:0 0 0 8px;background:var(--panel);padding:8px 12px;border-radius:12px;border:1px solid var(--line)}
 button,.btn{background:#102536;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:14px;cursor:pointer;text-decoration:none;font-family:inherit}
 button.primary{background:var(--accent);color:#04130a;border:0;font-weight:bold}
+button:disabled{opacity:.55;cursor:wait}
+#meeting-tools{position:fixed;bottom:8px;left:8px;right:8px;display:flex;align-items:center;justify-content:center;gap:7px;z-index:3;pointer-events:none}
+#meeting-tools[hidden]{display:none}#meeting-tools>*{pointer-events:auto}#meeting-status{background:var(--panel);padding:8px 10px;border:1px solid var(--line);border-radius:10px;font-size:13px;text-align:center}
 #panel{position:fixed;top:64px;left:10px;bottom:10px;width:min(600px,46vw);min-width:390px;max-width:calc(100% - 20px);background:var(--panel);border:1px solid var(--line);
  border-radius:16px;display:none;flex-direction:column;backdrop-filter:blur(6px);z-index:5}
 #panel.open{display:flex}#ph{padding:12px 14px;border-bottom:1px solid var(--line)}#ph h2{margin:0;font-size:17px}#ph p{margin:4px 0 0;color:var(--muted);font-size:12.5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -51,11 +54,12 @@ button.primary{background:var(--accent);color:#04130a;border:0;font-weight:bold}
 <div id="scene"></div><div id="labels"></div><div id="loading">جاري تجهيز المكتب…</div>
 <div id="bar">
   <h1>🏢 مكتب آفاق طويق</h1>
-  <button id="meeting" class="primary">👥 اجتماع الفريق</button>
+  <button id="meeting" class="primary" disabled>👥 اجتماع الفريق</button>
   <button id="view">🗺️ منظور علوي</button>
   <a class="btn" href="/office/cards">📋 البطاقات</a>
   <a class="btn" href="/dashboard">← النظام</a>
 </div>
+<div id="meeting-tools" hidden><span id="meeting-status" role="status" aria-live="polite"></span><button id="meeting-chat">💬 محادثة الفريق</button></div>
 <div id="panel"><button id="close">✕</button><button id="grow" title="تكبير المحادثة">⛶</button>
   <div id="ph"><img id="pav" alt="" hidden><div class="txt"><h2 id="pt"></h2><p id="pr"></p>
     <label class="btn" id="setphoto" hidden title="استبدال الصورة الافتراضية بصورة خاصة">📷 صورة الموظف<input id="photofile" type="file" accept="image/*" hidden></label></div></div>
@@ -73,7 +77,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { officeLayout, officeContains, localWalk, createOfficeDecor, WALL_Z, SIDE_WALK, WING_LEFT, MEETING_ENTRY_X, MEETING_Z } from 'three/addons/office/RoomDecor.js';
+import { officeLayout, officeContains, localWalk, createOfficeDecor, WALL_Z, SIDE_WALK, WING_LEFT, WING_RIGHT, FAR_Z, MEETING_ENTRY_X, MEETING_Z } from 'three/addons/office/RoomDecor.js';
 
 const CFG = JSON.parse(document.getElementById('config').textContent);
 const COLORS = {clearance:0x3b82f6, transport:0xf59e0b, containers:0x06b6d4, finance:0x22c55e, sales:0xec4899, service:0xa855f7, email:0xef4444, admin:0x94a3b8, exchange:0x14b8a6, archive:0x8b5cf6};
@@ -93,36 +97,41 @@ const persp = {pos:new THREE.Vector3(),target:new THREE.Vector3()};
 const overhead = {pos:new THREE.Vector3(),target:new THREE.Vector3()};
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2.1; controls.minDistance = 6;
-let topView = false, viewWidth = 0, viewHeight = 0;
+let topView = false, meetingFocus = false, viewWidth = 0, viewHeight = 0;
+const tweens = [];
 // Fit the actual room bounds into the canvas below the toolbar, in either orientation.
-function fitRoom(view, direction, target) {
+function fitRoom(view, direction, target, bounds = [layout.left,layout.right,-layout.depth/2,layout.depth/2]) {
   direction.normalize();
   const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0),direction).normalize();
   const up = new THREE.Vector3().crossVectors(direction,right);
   const tanY = Math.tan(THREE.MathUtils.degToRad(camera.fov/2))*.94;
   const tanX = tanY * camera.aspect;
   let distance = 8;
-  for (const x of [layout.left,layout.right]) for (const y of [0,3]) for (const z of [-layout.depth/2,layout.depth/2]) {
+  for (const x of [bounds[0],bounds[1]]) for (const y of [0,3]) for (const z of [bounds[2],bounds[3]]) {
     const corner = new THREE.Vector3(x,y,z).sub(target);
     distance = Math.max(distance,corner.dot(direction)+Math.max(Math.abs(corner.dot(right))/tanX,Math.abs(corner.dot(up))/tanY));
   }
   view.target.copy(target);
   view.pos.copy(target).addScaledVector(direction,distance);
 }
-function fitViewport() {
-  const bar = document.getElementById('bar');
+function fitViewport(force = false, animate = false) {
+  const bar = document.getElementById('bar'), meetingTools = document.getElementById('meeting-tools');
   document.documentElement.style.setProperty('--scene-top',Math.ceil(bar.getBoundingClientRect().bottom+5)+'px');
+  document.documentElement.style.setProperty('--scene-bottom',meetingTools.hidden?'0px':Math.ceil(meetingTools.getBoundingClientRect().height+14)+'px');
   const w = Math.max(1,host.clientWidth), h = Math.max(1,host.clientHeight);
-  if (w === viewWidth && h === viewHeight) return;
+  if (force !== true && w === viewWidth && h === viewHeight) return;
   viewWidth = w; viewHeight = h;
   const portrait = w < h;
   camera.aspect = w/h; camera.fov = portrait ? 50 : 45; camera.updateProjectionMatrix();
-  const target = new THREE.Vector3(layout.centerX,1.1,0);
-  fitRoom(persp,portrait ? new THREE.Vector3(-1,1.3,.06) : new THREE.Vector3(-.06,.85,1),target);
-  fitRoom(overhead,portrait ? new THREE.Vector3(-.001,1,0) : new THREE.Vector3(0,1,.001),target);
+  const target = meetingFocus ? new THREE.Vector3((WING_LEFT+WING_RIGHT)/2,1.1,(-FAR_Z-WALL_Z)/2) : new THREE.Vector3(layout.centerX,1.1,0);
+  const bounds = meetingFocus ? [WING_LEFT-.15,WING_RIGHT+.15,-FAR_Z-.15,-WALL_Z+.15] : undefined;
+  fitRoom(persp,portrait ? new THREE.Vector3(-1,1.3,.06) : new THREE.Vector3(-.06,.85,1),target,bounds);
+  fitRoom(overhead,portrait ? new THREE.Vector3(-.001,1,0) : new THREE.Vector3(0,1,.001),target,bounds);
   controls.maxDistance = Math.max(90,persp.pos.distanceTo(target)+20,overhead.pos.distanceTo(target)+20);
   const v = topView ? overhead : persp;
-  camera.position.copy(v.pos); controls.target.copy(v.target); controls.update();
+  tweens.length=0;
+  if (animate === true) { tween(camera.position,v.pos); tween(controls.target,v.target); }
+  else { camera.position.copy(v.pos); controls.target.copy(v.target); controls.update(); }
   renderer.setSize(w,h); labels.setSize(w,h);
 }
 fitViewport();
@@ -296,6 +305,7 @@ function build() {
     people[d.key] = p; sitDown(p, true); renderTag(p);
   }
   const l = document.getElementById('loading'); l && l.remove();
+  document.getElementById('meeting').disabled = false;
   window.__office = {camera, controls, people, scene, THREE, layout, decor};
 }
 const photoUrl = d => '/office/api/photo/' + encodeURIComponent(d.key) + '?v=' + encodeURIComponent(d.photo || '');
@@ -322,20 +332,20 @@ function renderTag(p, bubble) {
 }
 
 // ---------- walking ----------
-function walkTo(p, points, then) {
+function walkTo(p, points, then, speed = p.speed) {
   clearTimeout(p.breakTimer); p.breakTimer = null; p.path = []; p.then = null;
   const token = p.motionEpoch = (p.motionEpoch || 0) + 1;
   standUp(p, () => {
     if (p.motionEpoch !== token) return;
-    p.path = points.map(v => v.clone()); p.then = then; play(p, 'Walk'); renderTag(p);
+    p.path = points.map(v => v.clone()); p.then = then; p.travelSpeed = speed; play(p, 'Walk'); renderTag(p);
   });
 }
 function step(p, dt) {
   if (!p.path.length) return;
   const target = p.path[0], pos = p.root.position, dir = target.clone().sub(pos); dir.y = 0;
   const dist = dir.length();
-  if (dist < 0.05) { p.path.shift(); if (!p.path.length) { play(p, 'Idle'); const t = p.then; p.then = null; t && t(); } return; }
-  dir.normalize(); pos.addScaledVector(dir, Math.min(dist, p.speed * dt));
+  if (dist < 0.05) { pos.copy(target); p.path.shift(); if (!p.path.length) { p.travelSpeed = p.speed; play(p, 'Idle'); const t = p.then; p.then = null; t && t(); } return; }
+  dir.normalize(); pos.addScaledVector(dir, Math.min(dist, (p.travelSpeed || p.speed) * dt));
   const want = Math.atan2(dir.x, dir.z); let diff = want - p.root.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
   p.root.rotation.y += diff * Math.min(1, dt * 8);
 }
@@ -351,7 +361,8 @@ function arrive(p) {
 }
 function faceFront(p) { p.root.rotation.y = 0; }
 function backToDesk(p) { p.root.position.copy(p.home); p.away=false; sitDown(p); renderTag(p); }
-let meeting = false;
+let meeting = false, meetingEpoch = 0;
+const MEETING_SPEED = 6;
 function wander(p, dt) {
   if (meeting || p.busy || p.path.length || p.away || current === p.key) return;
   p.next -= dt; if (p.next > 0) return;
@@ -377,34 +388,62 @@ function returnFromMeeting(p) {
   }
   return [V(pos.x,AISLE_Z),...arrive(p)];
 }
-document.getElementById('meeting').onclick = async () => {
-  const btn = document.getElementById('meeting');
-  if (meeting && !(panel.classList.contains('open') && current === null)) { openPanel(null); return; }
+function updateMeetingProgress(epoch) {
+  if (!meeting || meetingEpoch !== epoch) return;
+  const staff = Object.values(people), arrived = staff.filter(p=>p.atMeeting).length;
+  document.getElementById('meeting-status').textContent = arrived === staff.length
+    ? '✅ اكتمل الاجتماع: '+arrived+'/'+staff.length
+    : '🚶 إلى غرفة الاجتماع: '+arrived+'/'+staff.length;
+  if (arrived === staff.length && !meetingFocus) {
+    meetingFocus=true; fitViewport(true,true);
+  }
+}
+document.getElementById('meeting').onclick = () => {
+  const btn = document.getElementById('meeting'), tools = document.getElementById('meeting-tools');
+  const staff = Object.values(people);
+  if (!staff.length || !seats.length) return;
+  // The chat must not cover the 3D scene, especially on mobile.
+  panel.classList.remove('open'); current=null;
+  const epoch = ++meetingEpoch;
   if (meeting) {
-    meeting=false; btn.textContent='👥 اجتماع الفريق';
-    Object.values(people).forEach(p=>walkTo(p,returnFromMeeting(p),()=>backToDesk(p)));
+    meeting=false; meetingFocus=false; btn.textContent='👥 اجتماع الفريق'; tools.hidden=true;
+    fitViewport(true,true);
+    staff.forEach(p=>{p.atMeeting=false; walkTo(p,returnFromMeeting(p),()=>backToDesk(p),MEETING_SPEED);});
     return;
   }
-  meeting=true; btn.textContent='↩️ إنهاء الاجتماع';
-  Object.values(people).forEach((p,i)=>{
-    const s = seats[i % seats.length]; p.seat=s; p.away=true;
+  meeting=true; meetingFocus=false; btn.textContent='↩️ إنهاء الاجتماع'; tools.hidden=false;
+  staff.forEach(p=>{p.atMeeting=false; p.away=true;});
+  fitViewport(true,true); updateMeetingProgress(epoch);
+  staff.forEach((p,i)=>{
+    const s = seats[i % seats.length]; p.seat=s;
     const pos = p.root.position;
     const start = pos.x>=WING_LEFT && pos.z < -WALL_Z ?
       [V(MEETING_ENTRY_X,pos.z),V(MEETING_ENTRY_X,AISLE_Z)] : leave(p);
     walkTo(p,[...start,V(MEETING_ENTRY_X,AISLE_Z),V(MEETING_ENTRY_X,seatApproach(s)),V(s.x,seatApproach(s)),s.clone()],
-      ()=>{p.root.rotation.y=s.z>MEETING_Z?Math.PI:0; p.seated=true; play(p,'SitDown',{once:true}); renderTag(p);});
+      ()=>{
+        if (!meeting || meetingEpoch !== epoch) return;
+        p.root.position.copy(s); p.root.rotation.y=s.z>MEETING_Z?Math.PI:0;
+        p.seated=true; p.atMeeting=true; play(p,'SitDown',{once:true}); renderTag(p); updateMeetingProgress(epoch);
+      },MEETING_SPEED);
   });
+};
+document.getElementById('meeting-chat').onclick = async () => {
+  if (!meeting) return;
+  const epoch=meetingEpoch;
   openPanel(null);
-  try { const r = await fetch('/office/api/report'); const data = await r.json(); addMsg('him', data.text, 'اجتماع الأقسام', '#22c55e'); }
-  catch (e) { addMsg('him', 'تعذر جلب أرقام الأقسام الآن.', 'اجتماع الأقسام'); }
+  try {
+    const r=await fetch('/office/api/report'), data=await r.json();
+    if (meeting && meetingEpoch===epoch && current===null && panel.classList.contains('open')) addMsg('him',data.text,'اجتماع الأقسام','#22c55e');
+  } catch (e) {
+    if (meeting && meetingEpoch===epoch && current===null && panel.classList.contains('open')) addMsg('him','تعذر جلب أرقام الأقسام الآن.','اجتماع الأقسام');
+  }
 };
 
 // ---------- view toggle ----------
 document.getElementById('view').onclick = () => {
   topView = !topView; const v = topView ? overhead : persp; document.getElementById('view').textContent = topView ? '🎥 منظور ثلاثي' : '🗺️ منظور علوي';
-  tween(camera.position, v.pos); tween(controls.target, v.target);
+  tweens.length=0; tween(camera.position, v.pos); tween(controls.target, v.target);
 };
-const tweens = [];
 function tween(obj, to) { tweens.push({obj, from: obj.clone(), to: to.clone(), t: 0}); }
 
 // ---------- click on a person ----------
@@ -582,14 +621,14 @@ function separateLabels() {
 // ---------- loop ----------
 const clock = new THREE.Clock();
 function frame() {
-  const dt = Math.min(clock.getDelta(), .05);
+  const dt = Math.min(clock.getDelta(), .18);
   for (const p of Object.values(people)) { p.mixer && p.mixer.update(dt); if (p.head) p.head.scale.setScalar(HEAD); step(p, dt); wander(p, dt); }
   for (let i = tweens.length - 1; i >= 0; i--) { const t = tweens[i]; t.t = Math.min(1, t.t + dt * 1.2); const k = t.t * t.t * (3 - 2 * t.t);
     t.obj.lerpVectors(t.from, t.to, k); if (t.t >= 1) tweens.splice(i, 1); }
   controls.update(); renderer.render(scene, camera); labels.render(scene, camera); separateLabels(); requestAnimationFrame(frame);
 }
-addEventListener('resize', fitViewport);
-if (typeof ResizeObserver !== 'undefined') new ResizeObserver(fitViewport).observe(document.getElementById('bar'));
+addEventListener('resize', () => fitViewport());
+if (typeof ResizeObserver !== 'undefined') { const observer = new ResizeObserver(()=>fitViewport()); observer.observe(document.getElementById('bar')); observer.observe(document.getElementById('meeting-tools')); }
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const load = url => new Promise(res => loader.load(url, res, undefined, () => res(null)));
