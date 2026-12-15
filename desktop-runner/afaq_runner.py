@@ -24,6 +24,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from urllib.parse import urlparse
 
 import requests
@@ -373,32 +374,131 @@ class Task:
         self.wait(page, 0.8)
         before = {r['id'] for r in page.evaluate(self.WA_ROWS_JS) or []}
         page.keyboard.press('Enter')
+        expanded = set()
         for _ in range(6):
             self.wait(page, 2)
-            if self.wa_posted(lines, before, page.evaluate(self.WA_ROWS_JS) or []):
+            rows = page.evaluate(self.WA_ROWS_JS) or []
+            if self.wa_posted(lines, before, rows):
                 break
+            # The visible prefix is only a hint for finding Read more, not
+            # proof of delivery. Expand only a new outgoing text candidate.
+            for mid in self.wa_collapsed_candidates(lines, before, rows):
+                if mid not in expanded:
+                    expanded.add(mid)
+                    page.evaluate(self.WA_ROWS_JS, mid)
         else:
-            raise ValueError('كتبت الرسالة لكن ما ظهرت في القروب؛ أعيد المحاولة بالخاص.')
+            # An expansion in the last poll may already have exposed the body.
+            if not self.wa_posted(lines, before, page.evaluate(self.WA_ROWS_JS) or []):
+                raise ValueError('كتبت الرسالة لكن تعذّر تأكيد ظهورها في القروب؛ تحقّق قبل إعادة الإرسال.')
         self.step('✍️ كتبت رسالة المكتب في القروب')
         return True
 
-    WA_ROWS_JS = """() => Array.from(document.querySelectorAll('#main [data-id]'))
-      .map(r => ({id: r.getAttribute('data-id'), text: r.innerText || ''}))"""
+    WA_ROWS_JS = r"""(expandId = null) => {
+      const main = document.querySelector('#main');
+      if (!main) return [];
+        const excluded = 'footer, [contenteditable="true"], .quoted-message, [data-testid*="quoted"], [data-testid*="reply-context"], ' +
+                       '[data-testid="msg-meta"], [data-testid="reaction"], [data-testid="reactions"]';
+      const rows = [...main.querySelectorAll('[data-id]')].filter(r =>
+        !r.closest(excluded) && !r.parentElement.closest('#main [data-id]'));
+      const describe = row => {
+        const id = row.getAttribute('data-id');
+        const owned = el => el.closest('[data-id]') === row && !el.closest(excluded);
+        const has = cls => !!row.closest('.' + cls) ||
+          [...row.querySelectorAll('.' + cls)].some(owned);
+        // Direction must be positive evidence, not the absence of message-in.
+        // A contradictory WhatsApp data-id prefix is also a reason to reject.
+        const outgoing = has('message-out') && !has('message-in') && !id.startsWith('false_');
+        const more = [...row.querySelectorAll('button, [role="button"], [data-testid="read-more"], .read-more')]
+          .filter(el => owned(el) && !el.closest('a[href]') && /^(read more|قراءة المزيد|اقرأ المزيد|عرض المزيد|المزيد)$/i.test(
+            (el.innerText || el.getAttribute('aria-label') || '').replace(/[\u200e\u200f\u061c]/g, '').trim()));
+        const emojiOf = el => {
+          const value = el.getAttribute('data-plain-text') || el.getAttribute('alt') || '';
+          // A generic image's descriptive alt (e.g. "invoice") isn't message text.
+          return /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value) ? value : '';
+        };
+        let bodies = [...row.querySelectorAll('span.selectable-text, [data-testid="msg-text"]')].filter(owned);
+        // Emoji-only bubbles may use an image directly in the message's
+        // copyable body. Do not fall back to row.innerText (sender/time/quote).
+        if (!bodies.length) bodies = [...row.querySelectorAll('[data-pre-plain-text]')].filter(el =>
+          owned(el) && [...el.querySelectorAll('img')].some(img => owned(img) && emojiOf(img)));
+        bodies = bodies.filter(el => !bodies.some(other => other !== el && other.contains(el)));
+        let complete = true;
+        const read = node => {
+          if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
+          if (node.nodeType !== Node.ELEMENT_NODE || !owned(node) || more.some(el => el.contains(node))) return '';
+          if (node.hidden || getComputedStyle(node).display === 'none' || getComputedStyle(node).visibility === 'hidden') return '';
+          if (node.tagName === 'IMG') {
+            const emoji = emojiOf(node);
+            if (!emoji) complete = false; // an unlabelled image is not a match
+            return emoji || '';
+          }
+          if (node.tagName === 'BR') return '\n';
+          const text = [...node.childNodes].map(read).join('');
+          return ['DIV', 'P'].includes(node.tagName) ? '\n' + text + '\n' : text;
+        };
+        const text = bodies.map(read).join('\n').trim();
+        return {id, outgoing, text: complete ? text : '', collapsed: more.length > 0, more};
+      };
+      const described = rows.map(describe);
+      if (expandId !== null) {
+        const matches = described.filter(r => r.id === expandId);
+        if (matches.length === 1 && matches[0].outgoing && matches[0].more.length === 1)
+          matches[0].more[0].click();
+        return [];
+      }
+      return described.map(({more, ...row}) => row);
+    }"""
 
     @staticmethod
-    def wa_posted(lines, before, rows):
-        """Is the text just written in a NEW message of the open chat? 15 Dec 2026: the statement ends with «⚠️ …» and
-        WhatsApp Web draws emoji as pictures, hides the end of a long text behind «Read more» and removes * and _ marks,
-        so looking for the last line as typed reported posted messages as failed. Letters and digits only are compared,
-        any line counts, and the compose box or an older identical message never does."""
-        def plain(t):
-            return re.sub(r'[\W_]+', '', str(t or ''))
-        probes = [plain(l)[:40] for l in lines]
-        probes = [p for p in probes if len(p) >= 6] or [p for p in probes if p]
-        new = [r for r in rows if r.get('id') not in before]
-        if not probes:  # only emoji or signs: a new message is the proof
-            return bool(new)
-        return any(p in plain(r.get('text')) for r in new for p in probes)
+    def wa_normalize(text):
+        # Keep punctuation, numbers, emoji (including skin tones and ZWJ).
+        # Ignore layout whitespace, bidi controls and emoji presentation selectors.
+        text = unicodedata.normalize('NFC', str(text or ''))
+        text = re.sub(r'[\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff\ufe0e\ufe0f]', '', text)
+        return ' '.join(text.split())
+
+    @classmethod
+    def wa_expected(cls, lines):
+        raw = '\n'.join(lines)
+        # WhatsApp renders paired formatting marks instead of displaying them.
+        # Never strip all non-alphanumerics: e.g. 👍 != 👎 and 1.5 != 15.
+        rendered = raw
+        for mark in ('```', '*', '_', '~', '`'):
+            delim = re.escape(mark)
+            rendered = re.sub(r'(?<!\w)' + delim + r'(?!\s)(.+?)(?<!\s)' + delim + r'(?!\w)',
+                              lambda m: m[1] if m[1].strip('*_~` ') else m[0], rendered,
+                              flags=re.S if mark == '```' else 0)
+        return {cls.wa_normalize(raw), cls.wa_normalize(rendered)} - {''}
+
+    @staticmethod
+    def wa_new_outgoing(before, rows):
+        # Missing, repeated or previously seen ids cannot prove a new send.
+        counts = {}
+        for row in rows:
+            mid = row.get('id')
+            if isinstance(mid, str) and mid.strip():
+                counts[mid] = counts.get(mid, 0) + 1
+        return [r for r in rows if isinstance(r.get('id'), str) and counts.get(r['id']) == 1
+                and r['id'] not in before and r.get('outgoing') is True]
+
+    @classmethod
+    def wa_posted(cls, lines, before, rows):
+        """Only a new outgoing bubble with the complete matching body counts."""
+        expected = cls.wa_expected(lines)
+        return any(not r.get('collapsed') and cls.wa_normalize(r.get('text')) in expected
+                   for r in cls.wa_new_outgoing(before, rows))
+
+    @classmethod
+    def wa_collapsed_candidates(cls, lines, before, rows):
+        expected = cls.wa_expected(lines)
+        candidates = []
+        for row in cls.wa_new_outgoing(before, rows):
+            if not row.get('collapsed'):
+                continue
+            prefix = cls.wa_normalize(row.get('text')).rstrip('…').removesuffix('...').rstrip()
+            if prefix and any(text.startswith(prefix) for text in expected):
+                candidates.append(row['id'])
+        return candidates
 
     WA_READ_JS = """() => {
       const out = [];
