@@ -56,3 +56,23 @@ def test_links_save_and_open():
     with db() as c:
         c.execute('DELETE FROM saved_links WHERE url=%s', (url,))
     assert 'حفظت رابط' in msg and url in opened
+
+
+def test_office_sees_files_sent_on_whatsapp(monkeypatch):
+    try:
+        from app.storage import db
+        from app import client_documents as cd, staff_documents
+        staff_documents.init(); cd.init()
+    except Exception as exc:
+        pytest.skip(f'database unavailable: {type(exc).__name__}')
+    monkeypatch.setenv('WHATSAPP_COMMAND_OWNER', '966500009991')
+    with db() as c:
+        c.execute("DELETE FROM staff_documents WHERE sender='966500009991'")
+        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةسلة%%'")
+    staff_documents.save('+966500009991', 'سجل سلة الرحائب.pdf', 'application/pdf', b'%PDF-1.4 salla %%EOF')
+    inbox = cd.inbox_text('office:42')
+    msg = cd.save('office:42', 'سلة الرحائب تجربةسلة', 'سجل تجاري', name='سجل سلة')
+    with db() as c:
+        c.execute("DELETE FROM staff_documents WHERE sender='966500009991'")
+        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةسلة%%'")
+    assert 'سجل سلة الرحائب.pdf' in inbox and 'حفظت' in msg

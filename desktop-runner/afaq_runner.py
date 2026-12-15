@@ -471,10 +471,13 @@ class Task:
                 try:
                     search = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
                     search.click(timeout=8000)
-                    page.keyboard.press('Control+A')
-                    page.keyboard.insert_text(group)
-                    self.wait(page, 2.5)
-                    name = self.wa_open_chat(page, group)
+                    for v in variants:  # 15 Dec 2026: «مدى» typed, the group is «مدي» — search each spelling
+                        page.keyboard.press('Control+A')
+                        page.keyboard.insert_text(v)
+                        self.wait(page, 2.5)
+                        name = next((n for n in (self.wa_open_chat(page, w) for w in variants) if n), '')
+                        if name:
+                            break
                 except Exception:  # one group that can't be found never stops the others
                     name = ''
             if not name:
@@ -512,6 +515,67 @@ class Task:
         return {type: blob.type, b64: btoa(bin)};
     }"""
 
+    BLOB_PAGE_JS = """async () => {
+        const blob = await (await fetch(location.href)).blob();
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        return btoa(bin);
+    }"""
+
+    def wa_fetch_document(self, page, row, fname):
+        """The bytes of one document message. 15 Dec 2026: WhatsApp Web opens a PDF in a NEW TAB (blob:) instead of
+        downloading it, so a download wait timed out on every file. Now: fetch the file into WhatsApp (arrow), open it,
+        and take it from a real download, from the new tab's blob, or from the preview's own download button."""
+        import base64
+        downloads = []
+        page.on('download', downloads.append)
+        before = set(self.context.pages)
+        try:
+            arrow = row.locator('[data-icon="audio-download"], [data-icon="media-download"], [data-icon="download"]').first
+            if arrow.count():
+                arrow.click(timeout=6000)
+                self.wait(page, 4)
+            if not downloads:
+                target = row.get_by_text(fname, exact=False).first
+                if not target.count():
+                    target = row.locator('[data-icon^="document"], [title$=".pdf"], [title$=".xlsx"]').first
+                target.click(timeout=6000)
+            for i in range(40):
+                if downloads:
+                    tmp = self.dir / ('dl-' + str(len(list(self.dir.iterdir()))))
+                    downloads[0].save_as(tmp)
+                    return tmp.read_bytes()
+                new = [x for x in self.context.pages if x not in before]
+                if new:
+                    tab = new[0]
+                    try:
+                        tab.wait_for_load_state('domcontentloaded', timeout=15000)
+                        if str(tab.url).startswith('blob:'):
+                            return base64.b64decode(tab.evaluate(self.BLOB_PAGE_JS))
+                    finally:
+                        tab.close()
+                        page.bring_to_front()
+                    return None
+                if i == 6:  # an in-page preview: press its download button
+                    btn = page.locator('[role="dialog"] [data-icon="download"], div[data-animate-modal-body] [data-icon="download"], '
+                                       'span[data-icon="download"]').last
+                    if btn.count():
+                        try:
+                            btn.click(timeout=4000)
+                        except Exception:
+                            pass
+                page.wait_for_timeout(500)
+            return None
+        finally:
+            try:
+                page.remove_listener('download', downloads.append)
+            except Exception:
+                pass
+            try:
+                page.keyboard.press('Escape')
+            except Exception:
+                pass
+
     def wa_collect_files(self, page, group, msgs, limit=15):
         """Owner, 15 Dec 2026 (to نورة): «في مجموعة مدى التطوير جمعي لي البيان الجمركي وفاتورة الوكيل والسداد». The files of
         the group's latest messages (PDF/Excel documents and pictures) are downloaded and sent to the server. Read-only: a
@@ -533,16 +597,11 @@ class Task:
                 if fname:
                     safe = _re.sub(r'[^\w.\-؀-ۿ ]', '_', fname)[:100]
                     path = self.dir / safe
-                    target = row.locator('[data-icon="audio-download"], [data-icon="download"], [data-icon^="document"]').first
-                    if not target.count():
-                        target = row.get_by_text(fname).first
-                    pages = set(self.context.pages)
-                    with page.expect_download(timeout=25000) as info:
-                        target.click(timeout=6000)
-                    info.value.save_as(path)
-                    for other in self.context.pages:  # a PDF preview tab opened by the click is closed again
-                        if other not in pages:
-                            other.close()
+                    data = self.wa_fetch_document(page, row, fname)
+                    if not data:
+                        self.step('ما نزل «' + fname + '» من «' + group + '»', False)
+                        continue
+                    path.write_bytes(data)
                     page.keyboard.press('Escape')
                 elif row.locator('img[src^="blob:"]').count():
                     blob = page.evaluate(self.BLOB_JS, mid)
