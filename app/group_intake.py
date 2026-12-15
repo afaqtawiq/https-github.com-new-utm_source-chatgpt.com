@@ -391,8 +391,12 @@ def fasah_evidence(c, number, kind):
     """Exact, unambiguous declaration evidence; don't treat a sent PDF as release."""
     if not number or not c.execute("SELECT to_regclass('fasah_status') t").fetchone()['t']:
         return None
+    # A matching number must identify one local shipment, not two existing
+    # files that happen to share it (for example an older mistaken association).
+    if c.execute('SELECT count(*) AS n FROM shipment_files WHERE declaration_no=%s', (number,)).fetchone()['n'] != 1:
+        return None
     rows = c.execute('SELECT number,kind,stage,seen_at FROM fasah_status WHERE number=%s', (number,)).fetchall()
-    if kind in ('import', 'export'):
+    if kind in ('import', 'export', 'transit'):
         rows = [r for r in rows if r['kind'] == kind]
     # Declaration numbers can be reused. A stale historical record is not
     # current release evidence for a newly received document.
@@ -414,7 +418,7 @@ def follow_shipments(limit=4):
     for row in rows:
         if completed >= limit:
             break
-        kind = row['declaration_kind'] or ('import' if row['movement'] == 'import' else '')
+        kind = row['declaration_kind'] or (row['movement'] if row['movement'] in ('import', 'export', 'transit') else '')
         with db() as c:
             evidence = fasah_evidence(c, row['declaration_no'], kind)
         stage = evidence['stage'] if evidence else ''
