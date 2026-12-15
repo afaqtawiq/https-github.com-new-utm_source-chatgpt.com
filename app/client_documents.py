@@ -1,4 +1,4 @@
-"""Archive of the documents of the companies that authorized Afaq (owner, 15 Dec 2026):
+"""Archive of the documents of Afaq Tuwaiq itself and of the companies that authorized Afaq (owner, 15 Dec 2026):
 «مطلوب واحد من موظفين المكتب يجمع المستندات عندو ويسجلها: أسماء المستندات مثلًا سجل تجاري مدى التطوير، في حالة طلبنا منه
 المستند يزودنا بنسخة منه — يستلم القسم كامل، يحفظ مستندات الشركات المفوضة عندنا».
 
@@ -14,6 +14,8 @@ import re
 from app.storage import db, utcnow
 
 TYPES = (
+    ('customs_license', 'رخصة التخليص الجمركي', r'رخص\S*\s*(ال)?تخليص|مخلص|customs\s*(broker|licen)'),
+    ('transport_license', 'رخصة النقل', r'رخص\S*\s*(ال)?نقل|نقل\s*بري|transport\s*licen'),
     ('commercial_registration', 'السجل التجاري', r'سجل\s*تجار|السجل|commercial\s*reg|\bCR\b'),
     ('vat_certificate', 'شهادة ضريبة القيمة المضافة', r'ضريب|vat|tax'),
     ('zakat_certificate', 'شهادة الزكاة', r'زكا'),
@@ -113,8 +115,11 @@ def list_text(company=None):
                 exp = f' — ينتهي {r["expires_on"]}' if r['expires_on'] else ''
                 lines.append(f'• {r["title"]} (رقم {r["id"]}، {r["filename"]}){exp}')
             have = {r['title'] for r in rows}
-            missing = [LABEL[k] for k in ('commercial_registration', 'vat_certificate', 'national_address', 'fasah_authorization')
-                       if LABEL[k] not in have]
+            ours = bool(re.search(r'افاق|آفاق|afaq', same['company'], re.I))  # Afaq's own file (owner, 15 Dec 2026)
+            need = (('commercial_registration', 'vat_certificate', 'zakat_certificate', 'national_address', 'customs_license',
+                     'transport_license', 'chamber_certificate') if ours else
+                    ('commercial_registration', 'vat_certificate', 'national_address', 'fasah_authorization'))
+            missing = [LABEL[k] for k in need if LABEL[k] not in have]
             if missing:
                 lines.append('ناقص: ' + '، '.join(missing))
             return '\n'.join(lines)

@@ -32,3 +32,8 @@ def test_types_and_names():
     from app import client_documents as cd
     assert cd.type_of('شهادة الضريبة') == 'vat_certificate' and cd.type_of('العنوان الوطني') == 'national_address'
     assert cd.key_of('شركة مدى التطوير') == cd.key_of('مدي التطوير')
+
+
+def test_afaq_own_documents_types():
+    from app import client_documents as cd
+    assert cd.type_of('رخصة التخليص') == 'customs_license' and cd.type_of('رخصة النقل') == 'transport_license'
