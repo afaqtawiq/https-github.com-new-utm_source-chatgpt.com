@@ -366,14 +366,34 @@ class Task:
             if i < len(lines) - 1:
                 page.keyboard.press('Shift+Enter')
         self.wait(page, 0.8)
+        before = {r['id'] for r in page.evaluate(self.WA_ROWS_JS) or []}
         page.keyboard.press('Enter')
-        self.wait(page, 2.5)
-        probe = next((l.strip() for l in reversed(lines) if len(l.strip()) >= 6), lines[-1].strip())[:40]
-        body = page.locator('#main').inner_text() if page.locator('#main').count() else ''
-        if probe and probe not in body:
+        for _ in range(6):
+            self.wait(page, 2)
+            if self.wa_posted(lines, before, page.evaluate(self.WA_ROWS_JS) or []):
+                break
+        else:
             raise ValueError('كتبت الرسالة لكن ما ظهرت في القروب؛ أعيد المحاولة بالخاص.')
         self.step('✍️ كتبت رسالة المكتب في القروب')
         return True
+
+    WA_ROWS_JS = """() => Array.from(document.querySelectorAll('#main [data-id]'))
+      .map(r => ({id: r.getAttribute('data-id'), text: r.innerText || ''}))"""
+
+    @staticmethod
+    def wa_posted(lines, before, rows):
+        """Is the text just written in a NEW message of the open chat? 15 Dec 2026: the statement ends with «⚠️ …» and
+        WhatsApp Web draws emoji as pictures, hides the end of a long text behind «Read more» and removes * and _ marks,
+        so looking for the last line as typed reported posted messages as failed. Letters and digits only are compared,
+        any line counts, and the compose box or an older identical message never does."""
+        def plain(t):
+            return re.sub(r'[\W_]+', '', str(t or ''))
+        probes = [plain(l)[:40] for l in lines]
+        probes = [p for p in probes if len(p) >= 6] or [p for p in probes if p]
+        new = [r for r in rows if r.get('id') not in before]
+        if not probes:  # only emoji or signs: a new message is the proof
+            return bool(new)
+        return any(p in plain(r.get('text')) for r in new for p in probes)
 
     WA_READ_JS = """() => {
       const out = [];

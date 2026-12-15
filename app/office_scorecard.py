@@ -53,6 +53,7 @@ def data(days=7, now=None):
             'customers_waiting': _q(c, '''SELECT COUNT(DISTINCT conversation_id) FROM office_inbox WHERE dispatched_at IS NULL
                 AND received_at > %s''', (now - dt.timedelta(days=2),)),
             'groups_unanswered': _q(c, '''SELECT COUNT(DISTINCT conversation_id) FROM whatsapp_group_messages WHERE important
+                AND NOT (conversation_id LIKE 'waweb:%%' AND group_name LIKE '%%شدر%%')
                 AND answered_at IS NULL AND received_at > %s''', (since,)),
         }
         out['gaps'] = {

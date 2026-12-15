@@ -120,6 +120,13 @@ def test_ordinary_agent_model_route_is_unchanged(modules, monkeypatch, question)
     ai, agent = modules
     monkeypatch.setenv('ANTHROPIC_API_KEY', 'synthetic-test-key')
     monkeypatch.setattr(agent, '_member', lambda: {'name': 'Test', 'manager': True})
+    # Since #457 every bare message asks virtual_office.route first; that module needs the database, which this isolated
+    # test has not. None = not addressed to a department (the real route() is checked in virtual_office_acceptance.py).
+    import sys, types
+    import app
+    office = types.SimpleNamespace(route=lambda raw: None)
+    monkeypatch.setitem(sys.modules, 'app.virtual_office', office)
+    monkeypatch.setattr(app, 'virtual_office', office, raising=False)
     call = Mock(return_value={'content': [{'type':'text', 'text':'existing route'}]})
     monkeypatch.setattr(agent, 'call_model', call)
     monkeypatch.setattr(ai, 'answer_saber_question', Mock(side_effect=AssertionError('intercepted')))

@@ -246,11 +246,30 @@ def _touch(cid, now):
         c.execute('UPDATE whatsapp_group_poll SET polled_at=%s WHERE conversation_id=%s', (now, cid))
 
 
+# Groups read from WhatsApp Web are stored as «waweb:<name>» (15 Dec 2026). The exchange work groups among them are أمجد's
+# bookkeeping, never «unanswered requests»: they sent the managers «رسالة مهمة بدون رد» alerts all day.
+NOT_BOOKKEEPING = "NOT (conversation_id LIKE 'waweb:%%' AND group_name LIKE '%%شدر%%')"
+
+
+def is_waweb(cid):
+    return str(cid or '').startswith('waweb:')
+
+
+def _answered_in_store(m):
+    """A WhatsApp Web group does not exist at the provider, so the stored messages decide: someone other than the asker
+    wrote after the message. None when the asker is unknown (a file without a caption carries no sender)."""
+    if not m['sender_name']:
+        return None
+    with db() as c:
+        return bool(c.execute('''SELECT 1 FROM whatsapp_group_messages WHERE conversation_id=%s AND received_at > %s
+            AND sender_name <> '' AND sender_name <> %s LIMIT 1''', (m['conversation_id'], m['received_at'], m['sender_name'])).fetchone())
+
+
 def due(now):
     init()
     with db() as c:
-        return c.execute('''SELECT * FROM whatsapp_group_messages WHERE important AND answered_at IS NULL AND dispatched_at IS NULL
-            AND received_at > %s AND ((level = 0 AND received_at <= %s) OR (level = 1 AND received_at <= %s))
+        return c.execute(f'''SELECT * FROM whatsapp_group_messages WHERE important AND answered_at IS NULL AND dispatched_at IS NULL
+            AND {NOT_BOOKKEEPING} AND received_at > %s AND ((level = 0 AND received_at <= %s) OR (level = 1 AND received_at <= %s))
             ORDER BY received_at LIMIT 10''', (now - dt.timedelta(days=2), now - dt.timedelta(minutes=FIRST),
                                                now - dt.timedelta(minutes=ESCALATE))).fetchall()
 
@@ -293,7 +312,9 @@ async def check(now=None, deliver=None, reads_left=3):
             continue
         done.add(m['conversation_id'])
         checked = None
-        if reads_left > 0:
+        if is_waweb(m['conversation_id']):
+            checked = await run_in_threadpool(_answered_in_store, m)
+        elif reads_left > 0:
             reads_left -= 1
             checked = await answered_after(m['account_id'], m['conversation_id'], m['received_at'])
         if checked:
@@ -326,8 +347,8 @@ def list_text(now=None):
     init()
     now = now or utcnow()
     with db() as c:
-        rows = c.execute('''SELECT DISTINCT ON (conversation_id, sender) * FROM whatsapp_group_messages WHERE important
-            AND answered_at IS NULL AND received_at > %s ORDER BY conversation_id, sender, received_at''',
+        rows = c.execute(f'''SELECT DISTINCT ON (conversation_id, sender) * FROM whatsapp_group_messages WHERE important
+            AND {NOT_BOOKKEEPING} AND answered_at IS NULL AND received_at > %s ORDER BY conversation_id, sender, received_at''',
                          (now - dt.timedelta(days=2),)).fetchall()
     if not rows:
         return 'رسائل القروبات المهمة بلا رد: لا يوجد.'
