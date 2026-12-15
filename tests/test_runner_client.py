@@ -105,12 +105,14 @@ def test_fasah_session_survives_a_browser_restart(tmp_path, monkeypatch):
 
 
 def test_group_post_is_recognised_as_whatsapp_web_shows_it():
-    """15 Dec 2026: the statement was reported «ما ظهرت في القروب» because its last line starts with an emoji."""
+    """15 Dec 2026 statement: emoji images and rendered formatting are supported, not arbitrary new rows."""
     lines = ['📒 كشف حسابات الشدريسي — 2026-12', 'رصيد الجنيه: المباع 10 = *الباقي* 5', '⚠️ 3 قيد ناقص رقم (السعر غير مكتوب)']
     posted = rn.Task.wa_posted
-    old = {'id': 'a', 'text': 'كشف حسابات الشدريسي — 2026-12'}
-    assert posted(lines, {'a'}, [old, {'id': 'b', 'text': 'كشف حسابات الشدريسي — 2026-12\n… قراءة المزيد\n22:01'}])
-    assert posted(lines[2:], set(), [{'id': 'b', 'text': ' 3 قيد ناقص رقم (السعر غير مكتوب)'}])
-    assert not posted(lines, {'a'}, [old])                               # yesterday's statement is not today's
-    assert not posted(lines, {'a'}, [old, {'id': 'c', 'text': 'تمام'}])  # somebody else's message
-    assert posted(['👍'], set(), [{'id': 'b', 'text': ''}])
+    body = '\n'.join(lines).replace('*الباقي*', 'الباقي').replace('⚠️', '⚠')
+    old = {'id': 'a', 'outgoing': True, 'text': body}
+    assert posted(lines, {'a'}, [old, {'id': 'b', 'outgoing': True, 'text': body}])
+    assert not posted(lines, {'a'}, [old])
+    assert not posted(lines, {'a'}, [old, {'id': 'b', 'outgoing': False, 'text': body}])
+    assert not posted(lines, {'a'}, [old, {'id': 'c', 'outgoing': True, 'text': lines[0]}])
+    assert posted(['👍'], set(), [{'id': 'b', 'outgoing': True, 'text': '👍'}])
+    assert not posted(['👍'], set(), [{'id': 'b', 'outgoing': True, 'text': ''}])
