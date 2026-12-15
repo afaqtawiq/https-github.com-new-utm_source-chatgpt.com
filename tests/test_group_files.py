@@ -36,3 +36,15 @@ def test_collect_then_finish_the_request(monkeypatch):
     assert [k['filename'] for k in kept] == ['476001.pdf']
     assert asked and asked[0][0] == 'finance' and '476001.pdf' in asked[0][1] and 'سجلي' in asked[0][1]
     assert reply == 'تم ✅' and sent == ['تم ✅']
+
+
+def test_messages_text_for_the_department():
+    import json
+    from app import group_files
+    raw = {'data': json.dumps([{'group': 'مدى التطوير', 'messages': [
+        {'id': 'false_1', 'meta': '[10:01, 15/12] أحمد', 'text': 'البيان 475005 جاهز'},
+        {'id': 'true_2', 'meta': '[10:05, 15/12]', 'text': 'تمام', 'mine': True},
+        {'id': 'false_3', 'meta': '', 'voice': True}]}], ensure_ascii=False).encode()}
+    out = group_files._messages(raw, 'مدى التطوير')
+    assert 'البيان 475005 جاهز' in out and 'نحن: تمام' in out and '[رسالة صوتية]' in out
+    assert group_files._messages(None, 'x') == ''
