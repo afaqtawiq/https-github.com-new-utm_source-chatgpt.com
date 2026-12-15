@@ -72,12 +72,51 @@ def _find_company(c, company):
     return hits[0] if len(hits) == 1 else None
 
 
-def save(owner, company, doc_type, name=None, expires=None, note='', actor=''):
+def _senders(owner):
+    """Owner, 15 Dec 2026: «مستندات سلة الرحايب ارسلتها في واتساب الوكيل ما وصلت سلمى» — the office (office:<id>) and the
+    owner's WhatsApp chat with the agent are the same person: both inboxes are read."""
+    import os
+    out = [str(owner or '')]
+    me = re.sub(r'\D', '', os.getenv('WHATSAPP_COMMAND_OWNER', ''))
+    digits = re.sub(r'\D', '', str(owner or ''))
+    if me and (str(owner or '').startswith('office:') or digits.endswith(me[-9:])):
+        out += [me, 'office:%']
+    return [x for x in out if x]
+
+
+def recent(owner, hours=72, limit=30):
+    """Files this person sent lately, on WhatsApp or in the office, newest first."""
     from app import staff_documents
+    staff_documents.init()
+    whos = _senders(owner)
+    exact = [w for w in whos if '%' not in w]
+    like = [w for w in whos if '%' in w]
+    norm = [staff_documents._sender(w) for w in exact]
+    with db() as c:
+        return [dict(r) for r in c.execute('''SELECT id, sender, filename, mime, data, created_at FROM staff_documents
+            WHERE (sender = ANY(%s) OR sender LIKE ANY(%s)) AND created_at > NOW() - make_interval(hours => %s)
+            ORDER BY id DESC LIMIT %s''', (norm, like or ['__none__'], int(hours), int(limit))).fetchall()]
+
+
+def inbox_text(owner):
+    rows = recent(owner)
+    if not rows:
+        return 'ما وصلني منك أي ملف في آخر 3 أيام (لا على واتساب الوكيل ولا في المكتب).'
+    return ('📥 الملفات اللي وصلتني منك (آخر 3 أيام) — احفظ كل واحد باسمه:\n' +
+            '\n'.join(f'• {r["filename"] or "ملف بدون اسم"} ({r["created_at"]:%d/%m %H:%M})' for r in rows))
+
+
+def save(owner, company, doc_type, name=None, expires=None, note='', actor=''):
     company = ' '.join(str(company or '').split())[:120]
     if len(company) < 2:
         raise ValueError('اكتب اسم الشركة صاحبة المستند.')
-    row = staff_documents.latest(owner, name) if owner else None
+    rows = recent(owner) if owner else []
+    row = None
+    if name:
+        key = re.sub(r'\s+', '', str(name)).casefold()
+        row = next((r for r in rows if key and key in re.sub(r'\s+', '', r['filename'] or '').casefold()), None)
+    else:
+        row = rows[0] if rows else None
     if not row:
         raise ValueError('ما لقيت ملفًا مرسلًا لي. أرسل المستند (PDF أو صورة) ثم اكتب: احفظيه سجل تجاري لشركة …')
     kind = type_of(doc_type)
