@@ -86,6 +86,20 @@ class OfficePortraitTests(unittest.TestCase):
             vo.office_asset('portraits/finance.jpg')
         self.assertEqual(err.exception.status_code, 404)
 
+    def test_public_decor_textures_are_valid_and_portraits_stay_private(self):
+        for name in ('walnut', 'limestone', 'carpet', 'plaster'):
+            path = f'decor/{name}-v1.jpg'
+            response = vo.office_asset(path)
+            self.assertEqual(response.media_type, 'image/jpeg')
+            self.assertIn('public', response.headers['cache-control'])
+            with Image.open(vo.ASSETS / path) as image:
+                self.assertEqual(image.size, (512, 512))
+                image.verify()
+        for path in ('decor/../portraits/clearance.jpg', 'portraits/clearance.jpg', 'decor/README.md'):
+            with self.assertRaises(HTTPException) as err:
+                vo.office_asset(path)
+            self.assertEqual(err.exception.status_code, 404)
+
     def test_unknown_department_and_missing_asset_are_safe(self):
         self.assertIsNone(vo.photo('../finance'))
         with patch.object(vo, 'PORTRAITS', vo.PORTRAITS / 'not-a-directory'):

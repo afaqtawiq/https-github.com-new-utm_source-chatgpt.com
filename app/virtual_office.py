@@ -489,9 +489,18 @@ def office_3d(request: Request):
 @router.get('/office/assets/{path:path}')
 def office_asset(path: str):
     target = (ASSETS / path).resolve()
-    if ASSETS not in target.parents or not target.is_file() or target.suffix not in TYPES:
+    if ASSETS not in target.parents or not target.is_file():
         raise HTTPException(404, 'غير موجود')
-    return FileResponse(target, media_type=TYPES[target.suffix], headers={'Cache-Control': 'public, max-age=604800'})
+    # Only public decorative textures may be served here. Portraits stay
+    # behind the authenticated /office/api/photo endpoint.
+    media_type = TYPES.get(target.suffix)
+    if target.parent == ASSETS / 'decor' and target.name in {
+        'walnut-v1.jpg', 'limestone-v1.jpg', 'carpet-v1.jpg', 'plaster-v1.jpg'
+    }:
+        media_type = 'image/jpeg'
+    if not media_type:
+        raise HTTPException(404, 'غير موجود')
+    return FileResponse(target, media_type=media_type, headers={'Cache-Control': 'public, max-age=604800'})
 
 
 @router.get('/office/api/state')
