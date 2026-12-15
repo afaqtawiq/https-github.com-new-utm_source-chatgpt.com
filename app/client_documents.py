@@ -1,0 +1,179 @@
+"""Archive of the documents of the companies that authorized Afaq (owner, 15 Dec 2026):
+«مطلوب واحد من موظفين المكتب يجمع المستندات عندو ويسجلها: أسماء المستندات مثلًا سجل تجاري مدى التطوير، في حالة طلبنا منه
+المستند يزودنا بنسخة منه — يستلم القسم كامل، يحفظ مستندات الشركات المفوضة عندنا».
+
+سلمى (أمينة المستندات) keeps each file under its company and its document type (سجل تجاري، شهادة ضريبية، عنوان وطني، تفويض فسح…).
+A file comes from what the team member sent her on WhatsApp / uploaded in the office (staff_documents), or from a WhatsApp group
+through group_files. On request she sends a copy: a PDF in the same WhatsApp chat, or a download link in the office.
+Files are never deleted here; a newer copy of the same document becomes the current one.
+"""
+import hashlib
+import io
+import re
+
+from app.storage import db, utcnow
+
+TYPES = (
+    ('commercial_registration', 'السجل التجاري', r'سجل\s*تجار|السجل|commercial\s*reg|\bCR\b'),
+    ('vat_certificate', 'شهادة ضريبة القيمة المضافة', r'ضريب|vat|tax'),
+    ('zakat_certificate', 'شهادة الزكاة', r'زكا'),
+    ('national_address', 'العنوان الوطني', r'عنوان\s*وطني|العنوان|national\s*address'),
+    ('chamber_certificate', 'شهادة الغرفة التجارية', r'غرف'),
+    ('fasah_authorization', 'تفويض فسح', r'تفويض|توكيل|authori[sz]'),
+    ('authorization_letter', 'خطاب تفويض', r'خطاب'),
+    ('id_copy', 'هوية/إقامة المفوض', r'هوي|اقام|إقام|جواز|\bid\b'),
+    ('municipal_license', 'رخصة البلدية', r'بلدي'),
+    ('import_license', 'رخصة/سجل مستورد', r'مستورد|استيراد|import'),
+    ('saber_account', 'حساب سابر', r'سابر|saber'),
+    ('contract', 'عقد', r'عقد|contract'),
+    ('bank_letter', 'خطاب بنكي/آيبان', r'بنك|ايبان|آيبان|iban'),
+)
+LABEL = {k: v for k, v, _ in TYPES}
+
+
+def init():
+    with db() as c:
+        c.execute('''CREATE TABLE IF NOT EXISTS client_documents(id BIGSERIAL PRIMARY KEY, company TEXT NOT NULL,
+            company_key TEXT NOT NULL, doc_type TEXT NOT NULL, title TEXT NOT NULL, filename TEXT NOT NULL, mime TEXT NOT NULL,
+            data BYTEA NOT NULL, sha256 TEXT NOT NULL, expires_on DATE, note TEXT NOT NULL DEFAULT '', added_by TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL, UNIQUE(company_key, sha256))''')
+        c.execute('CREATE INDEX IF NOT EXISTS client_documents_company ON client_documents(company_key, doc_type, id DESC)')
+
+
+def key_of(company):
+    t = re.sub(r'[ًٌٍَُِّْـ]', '', str(company or '')).translate(str.maketrans('ىةأإآ', 'يهااا')).lower()
+    t = re.sub(r'\b(شركة|شركه|مؤسسة|مؤسسه|مصنع|company|co|ltd|est)\b', ' ', t)
+    words = [w[2:] if w.startswith('ال') and len(w) > 4 else w for w in re.findall(r'[\w]+', t)]
+    return ' '.join(words)
+
+
+def type_of(text):
+    text = str(text or '')
+    if text in LABEL:
+        return text
+    for k, _, pattern in TYPES:
+        if re.search(pattern, text, re.I):
+            return k
+    return 'other'
+
+
+def _find_company(c, company):
+    """The archived spelling of the company («مدي التطوير» = «مدى التطوير للتجارة»)."""
+    key = key_of(company)
+    if not key:
+        return None
+    rows = c.execute('SELECT DISTINCT company, company_key FROM client_documents').fetchall()
+    for r in rows:
+        if r['company_key'] == key:
+            return r
+    hits = [r for r in rows if key in r['company_key'] or r['company_key'] in key]
+    return hits[0] if len(hits) == 1 else None
+
+
+def save(owner, company, doc_type, name=None, expires=None, note='', actor=''):
+    from app import staff_documents
+    company = ' '.join(str(company or '').split())[:120]
+    if len(company) < 2:
+        raise ValueError('اكتب اسم الشركة صاحبة المستند.')
+    row = staff_documents.latest(owner, name) if owner else None
+    if not row:
+        raise ValueError('ما لقيت ملفًا مرسلًا لي. أرسل المستند (PDF أو صورة) ثم اكتب: احفظيه سجل تجاري لشركة …')
+    kind = type_of(doc_type)
+    title = LABEL.get(kind) or (' '.join(str(doc_type or '').split())[:60] or 'مستند')
+    data = bytes(row['data'])
+    init()
+    with db() as c:
+        same = _find_company(c, company)
+        if same:
+            company = same['company']
+        ck = key_of(company)
+        new = c.execute('''INSERT INTO client_documents(company,company_key,doc_type,title,filename,mime,data,sha256,expires_on,note,added_by,created_at)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(company_key,sha256) DO NOTHING RETURNING id''',
+                        (company, ck, kind, title, row['filename'] or 'document', row['mime'] or '', data,
+                         hashlib.sha256(data).hexdigest(), expires or None, str(note or '')[:300], str(actor or '')[:80],
+                         utcnow())).fetchone()
+        count = c.execute('SELECT COUNT(DISTINCT doc_type) n FROM client_documents WHERE company_key=%s', (ck,)).fetchone()['n']
+    if not new:
+        return f'📁 «{title}» لـ{company} محفوظ عندي من قبل (نفس الملف).'
+    return (f'📁 حفظت «{title}» لـ{company} (ملف {row["filename"] or "-"}' + (f'، ينتهي {expires}' if expires else '') +
+            f') — رقم {new["id"]}. عندي لهذه الشركة الآن {count} نوع مستند.')
+
+
+def list_text(company=None):
+    init()
+    with db() as c:
+        if company:
+            same = _find_company(c, company)
+            if not same:
+                return f'ما عندي مستندات محفوظة لـ«{company}». أرسل لي مستنداتهم وأحفظها.'
+            rows = c.execute('''SELECT DISTINCT ON (doc_type) id, company, title, filename, expires_on, created_at FROM client_documents
+                WHERE company_key=%s ORDER BY doc_type, id DESC''', (same['company_key'],)).fetchall()
+            lines = [f'📁 مستندات {same["company"]}:']
+            for r in rows:
+                exp = f' — ينتهي {r["expires_on"]}' if r['expires_on'] else ''
+                lines.append(f'• {r["title"]} (رقم {r["id"]}، {r["filename"]}){exp}')
+            have = {r['title'] for r in rows}
+            missing = [LABEL[k] for k in ('commercial_registration', 'vat_certificate', 'national_address', 'fasah_authorization')
+                       if LABEL[k] not in have]
+            if missing:
+                lines.append('ناقص: ' + '، '.join(missing))
+            return '\n'.join(lines)
+        rows = c.execute('''SELECT company, COUNT(DISTINCT doc_type) n, MAX(created_at) last FROM client_documents
+            GROUP BY company ORDER BY company''').fetchall()
+    if not rows:
+        return 'الأرشيف فاضي للحين — أرسل لي مستندات الشركات المفوضة (سجل تجاري، ضريبي، عنوان وطني، تفويض) وأحفظها باسم كل شركة.'
+    return '📁 أرشيف مستندات الشركات المفوضة:\n' + '\n'.join(f'• {r["company"]}: {r["n"]} نوع مستند' for r in rows)
+
+
+def find(company, doc_type):
+    init()
+    with db() as c:
+        same = _find_company(c, company)
+        if not same:
+            return None
+        kind = type_of(doc_type)
+        row = c.execute('''SELECT * FROM client_documents WHERE company_key=%s AND (doc_type=%s OR title=%s) ORDER BY id DESC LIMIT 1''',
+                        (same['company_key'], kind, str(doc_type or ''))).fetchone()
+    return dict(row) if row else None
+
+
+def as_pdf(row):
+    data, mime = bytes(row['data']), str(row['mime'] or '')
+    if data.startswith(b'%PDF'):
+        return data
+    if mime.startswith('image/') or data[:3] == b'\xff\xd8\xff' or data[:4] == b'\x89PNG':
+        from PIL import Image
+        out = io.BytesIO()
+        Image.open(io.BytesIO(data)).convert('RGB').save(out, 'PDF', resolution=150)
+        return out.getvalue()
+    return None
+
+
+def send(company, doc_type, chat):
+    """A copy of the document: as a PDF in this WhatsApp chat, or a link in the office."""
+    row = find(company, doc_type)
+    if not row:
+        return (f'ما عندي «{LABEL.get(type_of(doc_type), doc_type)}» لـ«{company}». ' + list_text(company))
+    caption = f'📁 {row["title"]} — {row["company"]}'
+    if not chat or chat[0] == 'office':
+        return f'{caption}\nحمّله من هنا: /office/docs/{row["id"]}'
+    content = as_pdf(row)
+    if not content:
+        return f'{caption}\nالملف ليس PDF أو صورة؛ حمّله من المكتب: /office/docs/{row["id"]}'
+    import secrets
+    from app import zernio_whatsapp as z
+    from app.transport_desk import run_async
+    key = 'wa-document-' + hashlib.sha256(content + str(chat[1]).encode() + secrets.token_bytes(8)).hexdigest()
+    safe = re.sub(r'[^\w\- ]', '', f'{row["title"]} {row["company"]}').strip()[:80] or 'document'
+
+    async def go():
+        with z.dispatch_guard(lambda: None):
+            return await z.send_document(chat[0], content, safe + '.pdf', caption[:1000], expected_account=z.account_id(),
+                                         expected_conversation=str(chat[1]), idempotency_key=key)
+    try:
+        result = run_async(go, timeout=90)
+    except Exception as exc:
+        return f'{caption}\nتعذر إرساله هنا ({type(exc).__name__}) — حمّله من المكتب: /office/docs/{row["id"]}'
+    if isinstance(result, dict) and result.get('status') in ('sent', 'accepted', 'public_link_warning'):
+        return f'✅ أرسلت لك نسخة على واتساب: {caption}\n(ومن المكتب: /office/docs/{row["id"]})'
+    return f'{caption}\nما تأكد الإرسال — حمّله من المكتب: /office/docs/{row["id"]}'

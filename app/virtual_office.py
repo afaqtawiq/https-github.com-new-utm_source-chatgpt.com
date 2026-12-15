@@ -26,7 +26,7 @@ router = APIRouter()
 RIYADH = dt.timezone(dt.timedelta(hours=3))
 _READY = False
 
-COMMON = ('search', 'list_recent', 'report', 'ask_document', 'group_files', 'ask_colleague', 'shipment_file', 'shipment_file_update', 'shipment_workflow',
+COMMON = ('search', 'list_recent', 'report', 'ask_document', 'group_files', 'client_docs', 'ask_colleague', 'shipment_file', 'shipment_file_update', 'shipment_workflow',
           'clearance_handoff')
 DEPARTMENTS = {
     'clearance': {
@@ -191,6 +191,18 @@ DEPARTMENTS = {
         'tools': ('shadrisi',),
         'actions': (('📒 كشف الشدريسي لهذا الشهر', 'كشف الشدريسي لهذا الشهر'),
                     ('📤 أرسل الكشف لقروب حسابات تحاويل الشدريسي', 'ارسل كشف الشدريسي لقروب حسابات تحاويل الشدريسي'))},
+    'archive': {
+        'person': 'سلمى', 'model': 'casual3_female',
+        'name': 'المستندات والأرشيف', 'manager': 'أمينة المستندات', 'icon': '📁',
+        'aliases': ('المستندات', 'الأرشيف', 'الارشيف', 'الوثائق', 'أمينة المستندات'),
+        'role': ('أنتِ سلمى، أمينة مستندات الشركات المفوضة لآفاق طويق (قرار المالك 15 ديسمبر 2026): تستلمين كل مستند شركة '
+                 '(سجل تجاري، شهادة ضريبية، شهادة زكاة، عنوان وطني، تفويض فسح، خطاب تفويض، هوية المفوض، رخصة، عقد…) '
+                 'وتحفظينه باسم الشركة ونوع المستند (client_docs action=save، وإذا أُرسلت عدة ملفات احفظي كل واحد باسمه name)، '
+                 'وإذا كانت المستندات في قروب واتساب اجمعيها أولًا بـgroup_files ثم احفظيها. عند الطلب «أبغى سجل مدى التطوير» '
+                 'أرسلي النسخة فورًا (client_docs action=send). اعرضي مستندات أي شركة وما ينقصها (action=list). '
+                 'لا تخترعي نوعًا أو تاريخ انتهاء غير مكتوب، ولا ترسلي مستندًا لأي جهة خارجية إلا بطلب المالك.'),
+        'tools': ('client_docs', 'group_files', 'ask_document'),
+        'actions': (('📁 كل الشركات', 'وش المستندات المحفوظة عندك؟'),)},
     'admin': {
         'person': 'هند', 'model': 'classy_female',
         'name': 'الإدارة والموظفين', 'manager': 'مدير الإدارة', 'icon': '🗂️',
@@ -356,6 +368,10 @@ def snapshot(key):
             ('عاجلة (3 أيام)', "SELECT COUNT(*) FROM mail_agent_items WHERE urgency='high' AND created_at > NOW() - INTERVAL '3 days'"),
             ('ردود أُرسلت (7 أيام)', "SELECT COUNT(*) FROM mail_agent_items WHERE action IN ('approved_sent','auto_sent') AND updated_at >= %s", (week,)),
         ],
+        'archive': [
+            ('شركات لها مستندات', 'SELECT COUNT(DISTINCT company_key) FROM client_documents'),
+            ('مستندات محفوظة', 'SELECT COUNT(*) FROM client_documents'),
+        ],
         'exchange': [
             ('قيود بيع هذا الشهر', "SELECT COUNT(*) FROM shadrisi_entries WHERE kind='sale' AND entry_date >= %s", (month,)),
             ('تحاويل هذا الشهر', "SELECT COUNT(*) FROM shadrisi_entries WHERE kind='transfer' AND entry_date >= %s", (month,)),
@@ -504,6 +520,23 @@ async def office_ask(key: str, request: Request):
     reply = await run_in_threadpool(ask, key, text, session.get('name') or session.get('email') or 'المدير',
                                     owner=office_owner(session), meeting=bool((body or {}).get('meeting')))
     return {'reply': reply}
+
+
+@router.get('/office/docs/{doc_id}')
+def office_client_document(doc_id: int, request: Request):
+    """A copy of an archived company document (سلمى), for the manager only."""
+    from fastapi.responses import Response
+    from app import client_documents
+    _admin(request)
+    client_documents.init()
+    with db() as c:
+        row = c.execute('SELECT filename, mime, data FROM client_documents WHERE id=%s', (doc_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, 'المستند غير موجود')
+    from urllib.parse import quote
+    return Response(bytes(row['data']), media_type=row['mime'] or 'application/octet-stream',
+                    headers={'Content-Disposition': "inline; filename*=UTF-8''" + quote(row['filename'] or 'document'),
+                             'Cache-Control': 'no-store, private', 'X-Content-Type-Options': 'nosniff'})
 
 
 @router.post('/office/api/tts')

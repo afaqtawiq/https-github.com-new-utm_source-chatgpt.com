@@ -1,0 +1,34 @@
+"""Owner, 15 Dec 2026: سلمى keeps the authorized companies' documents and gives a copy on request."""
+import pytest
+
+
+def test_save_list_find_and_link():
+    try:
+        from app.storage import db
+        from app import client_documents as cd, staff_documents
+        staff_documents.init()
+        cd.init()
+    except Exception as exc:
+        pytest.skip(f'database unavailable: {type(exc).__name__}')
+    owner = 'office:test-cd'
+    with db() as c:
+        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةأرشيف%%'")
+        c.execute('DELETE FROM staff_documents WHERE sender=%s', (owner,))
+    staff_documents.save(owner, 'CR-mada.pdf', 'application/pdf', b'%PDF-1.4 cr %%EOF')
+    msg = cd.save(owner, 'شركة مدى التطوير تجربةأرشيف', 'سجل تجاري', expires='2027-05-01')
+    again = cd.save(owner, 'مدي التطوير تجربةأرشيف', 'السجل التجاري')
+    listing = cd.list_text('مدي التطوير تجربةأرشيف')
+    row = cd.find('مدى التطوير تجربةأرشيف', 'سجل تجاري')
+    link = cd.send('مدى التطوير تجربةأرشيف', 'سجل تجاري', None)
+    with db() as c:
+        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةأرشيف%%'")
+        c.execute('DELETE FROM staff_documents WHERE sender=%s', (owner,))
+    assert 'حفظت «السجل التجاري»' in msg and 'من قبل' in again
+    assert 'السجل التجاري' in listing and 'ناقص' in listing and 'تفويض فسح' in listing
+    assert row and bytes(row['data']).startswith(b'%PDF') and f'/office/docs/{row["id"]}' in link
+
+
+def test_types_and_names():
+    from app import client_documents as cd
+    assert cd.type_of('شهادة الضريبة') == 'vat_certificate' and cd.type_of('العنوان الوطني') == 'national_address'
+    assert cd.key_of('شركة مدى التطوير') == cd.key_of('مدي التطوير')
