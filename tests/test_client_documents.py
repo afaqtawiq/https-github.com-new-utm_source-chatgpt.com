@@ -37,3 +37,22 @@ def test_types_and_names():
 def test_afaq_own_documents_types():
     from app import client_documents as cd
     assert cd.type_of('رخصة التخليص') == 'customs_license' and cd.type_of('رخصة النقل') == 'transport_license'
+
+
+def test_links_save_and_open():
+    try:
+        from app.storage import db
+        from app import client_documents as cd
+        cd.init_links()
+    except Exception as exc:
+        pytest.skip(f'database unavailable: {type(exc).__name__}')
+    url = 'https://www.dpworld.com/test-afaq-link'
+    with db() as c:
+        c.execute('DELETE FROM saved_links WHERE url=%s', (url,))
+    msg = cd.save_link('موانئ دبي', 'هذا الرابط ' + url, actor='المدير')
+    opened = cd.open_link('موانئ دبي')
+    with pytest.raises(ValueError):
+        cd.save_link('x', 'https://x.com/login?password=123')
+    with db() as c:
+        c.execute('DELETE FROM saved_links WHERE url=%s', (url,))
+    assert 'حفظت رابط' in msg and url in opened
