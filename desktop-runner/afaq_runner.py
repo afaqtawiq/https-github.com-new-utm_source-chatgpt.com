@@ -590,11 +590,35 @@ class Task:
             except Exception:
                 pass
 
+    BLOB_HOOK_JS = """() => {
+        if (window.__afaqHook) return true;
+        window.__afaqHook = true; window.__afaqBlobs = [];
+        const make = URL.createObjectURL.bind(URL);
+        URL.createObjectURL = function (b) {
+            try { if (b && (!b.type || /audio|ogg|opus/.test(b.type))) window.__afaqBlobs.push(b); } catch (e) {}
+            return make(b);
+        };
+        return true;
+    }"""
+    LAST_BLOB_JS = """async (n) => {
+        const list = window.__afaqBlobs || [];
+        if (list.length <= n) return null;
+        const blob = list[list.length - 1];
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        return btoa(bin);
+    }"""
+
     def wa_fetch_voices(self, page, group, msgs, limit=3):
-        """Owner, 15 Dec 2026: أمجد answers voice with voice in the transfers accounts group — the latest voice notes of
-        the group (not ours) are downloaded from the message menu («تنزيل») and sent with the read. Read-only."""
+        """Owner, 15 Dec 2026: أمجد answers voice with voice. A voice note has no «download» in WhatsApp Web, so the
+        note is played muted and its decoded audio is taken when WhatsApp hands it to the player. Read-only."""
         import base64
         got = 0
+        try:
+            page.evaluate(self.BLOB_HOOK_JS)
+            page.evaluate("() => document.querySelectorAll('audio').forEach(a => { a.muted = true; })")
+        except Exception:
+            return
         for m in [m for m in msgs if m.get('voice') and not m.get('mine')][::-1]:
             if got >= limit:
                 break
@@ -603,29 +627,30 @@ class Task:
                 if not row.count():
                     continue
                 row.scroll_into_view_if_needed(timeout=4000)
-                row.hover(timeout=4000)
-                menu = row.locator('[data-icon="down-context"], [data-icon="ic-chevron-down-menu"], [aria-label="قائمة السياق"], '
-                                   '[aria-label="Context menu"], [aria-label="Context Menu"]').first
-                menu.click(timeout=5000)
-                item = page.get_by_role('button', name=re.compile(r'تنزيل|Download')).first
-                if not item.count():
-                    item = page.get_by_text(re.compile(r'^(تنزيل|Download)$')).first
-                with page.expect_download(timeout=20000) as info:
-                    item.click(timeout=5000)
-                path = self.dir / ('voice-' + re.sub(r'\W', '', str(m['id']))[-16:] + '.ogg')
-                info.value.save_as(path)
-                data = path.read_bytes()
-                if 0 < len(data) <= 4 * 1024 * 1024:
-                    m['audio'] = base64.b64encode(data).decode()
-                    got += 1
-            except Exception as exc:
-                self.step('ما نزلت رسالة صوتية من «' + group + '»: ' + type(exc).__name__, False)
-                try:
-                    page.keyboard.press('Escape')
+                before = page.evaluate("() => (window.__afaqBlobs || []).length")
+                play = row.locator('[data-icon="audio-play"], [aria-label*="تشغيل"], [aria-label*="Play"]').first
+                play.click(timeout=5000)
+                data = None
+                for _ in range(16):
+                    self.wait(page, 0.5)
+                    data = page.evaluate(self.LAST_BLOB_JS, before)
+                    if data:
+                        break
+                try:  # stop it again
+                    pause = row.locator('[data-icon="audio-pause"], [aria-label*="إيقاف"], [aria-label*="Pause"]').first
+                    if pause.count():
+                        pause.click(timeout=3000)
                 except Exception:
                     pass
+                if data and len(data) < 5_600_000:
+                    m['audio'] = data
+                    got += 1
+                else:
+                    self.step('ما التقطت صوت الرسالة من «' + group + '»', False)
+            except Exception as exc:
+                self.step('ما نزلت رسالة صوتية من «' + group + '»: ' + type(exc).__name__, False)
         if got:
-            self.step('🎙️ نزلت ' + str(got) + ' رسالة صوتية من «' + group + '»')
+            self.step('🎙️ التقطت ' + str(got) + ' رسالة صوتية من «' + group + '»')
 
     def wa_send_audio(self, page, audio_b64):
         """Send a voice reply (OGG) in the open chat as an attached audio file — nothing else is clicked."""
