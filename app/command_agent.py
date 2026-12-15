@@ -1980,6 +1980,18 @@ def confirm_codes(text, messages):
         text += '\n\n⚠️ لم يُجهَّز أي أمر فعليًا بعد (لا يوجد رمز تأكيد) — اطلبه مرة أخرى بوضوح.'
     return text
 
+  
+def office_partial_result(messages, reason):
+    """Keep real tool results and codes if the final model answer is interrupted."""
+    tool_turns = [m['content'] for m in messages if m.get('role') == 'user' and isinstance(m.get('content'), list)
+                  and any(isinstance(item, dict) and item.get('type') == 'tool_result' for item in m['content'])]
+    if not tool_turns:
+        return None
+    last = '\n'.join(str(item.get('content') or '') for item in tool_turns[-1]
+                     if isinstance(item, dict) and item.get('type') == 'tool_result')
+    text = reason + '\nآخر نتيجة مؤكدة من الأدوات:\n' + last
+    return confirm_codes(office_conversation.bounded_result(text), messages)
+
 
 def run_agent(c, raw):
     if command_ai.LEGACY_MODEL_DISABLED.get():
@@ -2093,6 +2105,8 @@ def run_agent(c, raw):
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)[:160]
             print('COMMAND_AGENT_MODEL_FAILED', type(exc).__name__, detail, flush=True)
+            if office:
+                return office_partial_result(messages, 'تعذر إكمال صياغة الرد بعد استخدام الأدوات.')
             return None
         content = data.get('content') or []
         uses = [b for b in content if b.get('type') == 'tool_use']
@@ -2129,9 +2143,7 @@ def run_agent(c, raw):
             results.append({'type': 'tool_result', 'tool_use_id': use['id'], 'content': result_text})
         messages.append({'role': 'user', 'content': results})
     if office:
-        text = 'لم أتمكن من إنهاء كل أجزاء الطلب في هذه الجولة. آخر نتيجة مؤكدة من الأدوات:\n' + '\n'.join(
-            str(item.get('content') or '') for item in messages[-1].get('content', []) if isinstance(item, dict))
-        return confirm_codes(office_conversation.bounded_result(text), messages)
+        return office_partial_result(messages, 'لم أتمكن من إنهاء كل أجزاء الطلب في هذه الجولة.')
     return 'نفذت الخطوات المتاحة لكن الطلب طويل؛ قسّمه إلى أوامر أقصر.'
 
 
