@@ -151,6 +151,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'group': {'type': 'string'}, 'request': {'type': 'string'}}, 'required': ['group', 'request']}},
     {'name': 'ask_document', 'description': 'Answer a question from a FILE (PDF, Excel, CSV, Word, image) this team member sent or uploaded in this WhatsApp chat in the last 3 days — the file is read again for the answer: arrival date/ETA, ETD, vessel, bill of lading, shipper, consignee, containers, weights, amounts, anything in it. Use it whenever the message refers to a file/document/invoice/bill/policy that was just sent («شوف لي تاريخ وصول الشحنة», «كم الوزن في الملف», «من الشاحن في البوليصة»). name = part of the file name only when the user names a specific file. You CAN read files with this tool — never say you cannot read PDFs. If the file has no arrival date but has a bill of lading or container number, also call track_shipment with it.',
      'input_schema': {'type': 'object', 'properties': {'question': {'type': 'string'}, 'name': {'type': 'string'}}, 'required': ['question']}},
+    {'name': 'group_inbox', 'description': 'Read the automatically archived WhatsApp WORK GROUP document inbox for your department and the follow-up to confirmed customs release. With no id list outstanding documents and shipment statuses. With id and question read the actual archived document (even if received days ago). Read-only; cannot send anything, pay, close or submit. Use for «وارد القروبات»، «المستند رقم 12»، «وش المتبقي قبل الفسح».',
+     'input_schema': {'type': 'object', 'properties': {'id': {'type': 'integer'}, 'question': {'type': 'string'}}}},
     {'name': 'customer_waiting', 'description': '«لا أحد ينتظر»: promises made to customers (أرجع لك خلال ساعة…), customers waiting for a staff reply, upset customers, and IMPORTANT WhatsApp GROUP messages nobody answered. action list (default) shows them; action close with id closes a promise that was handled. e.g. «الوعود» «مين ينتظر رد» «العملاء المنزعجين» «تم الوعد 12».',
      'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['list', 'close']}, 'id': {'type': 'string'}}}},
     {'name': 'port_storage', 'description': 'Jeddah port terminal storage (أرضيات الميناء, separate from the shipping line detention): either calculate it for a container — give container (registered) or discharged date (YYYY-MM-DD or dd/mm) and size 20/40, optional until date — or, with topic=operators, return the terminal operators guide (RSGT / DP World Jeddah: portals, contacts, payment and gate-pass steps, port charges). e.g. «كم أرضيات الميناء لحاوية 40 نزلت 1/11», «كيف أدفع لموانئ دبي», «رقم بوابة البحر الأحمر».',
@@ -1412,6 +1414,28 @@ def tool_ask_document(c, a):
         return 'لا يوجد ملف أرسلته في آخر 3 أيام. أعد إرسال الملف واكتب سؤالك معه أو بعده.'
     question = _clean(a.get('question'), 1000) or 'لخص الملف'
     return transport_desk.run_async(lambda: staff_documents.answer(row, question), timeout=150)
+
+
+def tool_group_inbox(c, a):
+    from app import group_intake, staff_documents, transport_desk
+    if not _member().get('manager'):
+        return 'وارد مستندات القروبات متاح لمدراء المكتب فقط.'
+    dept = (OFFICE.get() or {}).get('key')
+    if dept == 'admin':
+        dept = None
+    doc_id = a.get('id')
+    if doc_id:
+        row = group_intake.read_document(int(doc_id), dept)
+        if not row:
+            return 'المستند لم يُحفظ بعد أو ليس ضمن نطاق قسمك.'
+        return transport_desk.run_async(lambda: staff_documents.answer(row, _clean(a.get('question'), 1000) or 'لخص المستند'),
+                                        timeout=150)
+    rows = group_intake.rows_for(dept, limit=12)
+    if not rows:
+        return 'لا توجد مستندات واردة في نطاق القسم حتى الآن.'
+    return '\n'.join(f"#{r['id']} {r['group_name'][:35]} · {r['filename'][:42]} · {r['status']} · "
+                     f"بوليصة {r['bill'] or '—'} · فسح: {r['fasah_stage'] or 'بانتظار التحقق'} · "
+                     f"{r['next_action'][:100]}" for r in rows)
 
 
 def tool_customer_waiting(c, a):

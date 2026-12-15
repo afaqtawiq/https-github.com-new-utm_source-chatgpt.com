@@ -26,7 +26,7 @@ router = APIRouter()
 RIYADH = dt.timezone(dt.timedelta(hours=3))
 _READY = False
 
-COMMON = ('search', 'list_recent', 'report', 'ask_document', 'group_files', 'client_docs', 'ask_colleague', 'shipment_file', 'shipment_file_update', 'shipment_workflow',
+COMMON = ('search', 'list_recent', 'report', 'ask_document', 'group_files', 'group_inbox', 'client_docs', 'ask_colleague', 'shipment_file', 'shipment_file_update', 'shipment_workflow',
           'clearance_handoff')
 DEPARTMENTS = {
     'clearance': {
@@ -550,6 +550,81 @@ def office_client_document(doc_id: int, request: Request):
                              'Cache-Control': 'no-store, private', 'X-Content-Type-Options': 'nosniff'})
 
 
+@router.get('/office/group-inbox', response_class=HTMLResponse)
+def office_group_inbox(request: Request, page: int = 1):
+    from app import group_intake, shipment_files
+    session = _admin(request)
+    page = max(1, min(page, 10000))
+    rows = group_intake.rows_for(limit=50, offset=(page - 1) * 50)
+    e = lambda value: html.escape(str(value or ''))
+    labels = {'download_pending': 'بانتظار التنزيل', 'unsupported': 'صيغة تحتاج مراجعة',
+              'received': 'محفوظ — بانتظار القراءة', 'processing': 'تجري القراءة', 'retry': 'إعادة المحاولة',
+              'assigned': 'مُسند للقسم', 'review': 'بانتظار الربط/المراجعة'}
+    fasah_labels = {'released': 'تم الفسح', 'duties_due': 'بانتظار سداد الرسوم', 'inspection': 'معاينة',
+                    'reviewed': 'تمت المراجعة', 'under_review': 'تحت المعالجة', 'not_arrived': 'لم تصل بعد',
+                    'draft': 'مسودة', 'cancelled': 'ملغي'}
+    body = ('<p><a href="/office">← المكتب</a></p><h1>صندوق مستندات قروبات العمل</h1>'
+            '<p class="muted">الأصل محفوظ، والقسم مسؤول عن المتابعة. لا يُعدّ الملف مفسوحًا إلا عند ورود حالة الفسح من سجل فسح.'
+            ' الرسائل الخارجية تنتظر اعتماد المدير.</p>')
+    for r in rows:
+        status = labels.get(r['status'], r['status'])
+        dept = DEPARTMENTS.get(r['department'], {}).get('person') or 'بانتظار التوزيع'
+        stage = 'فسح مؤكد' if r.get('released_at') else (fasah_labels.get(r.get('fasah_stage')) or
+                shipment_files.STAGE_AR.get(r.get('shipment_stage'), ('بانتظار الربط/حالة فسح', ''))[0])
+        if not r.get('released_at') and r.get('shipment_stage') in group_intake.POST_RELEASE:
+            stage = 'مرحلة الملف متقدمة — بانتظار تأكيد فسح مطابق'
+        body += (f'<div class="card" style="margin:12px 0"><h2>#{r["id"]} · {e(r["filename"] or "مرفق")}</h2>'
+                 f'<div class="muted">{e(r["group_name"])} · {e(r["sender_name"])} · {e(r["received_at"].astimezone(RIYADH).strftime("%d/%m %H:%M"))}</div>'
+                 f'<p><b>{e(status)}</b> — {e(dept)} · {e(stage)}</p>'
+                 f'<p>البوليصة: {e(r["bill"] or "لم تربط بعد")} · البيان: {e(r["declaration_no"] or "—")}</p>'
+                 f'<div class="msg">{e(r["summary"])}\n{e(r["next_action"])}\n{e(r["last_error"])}</div>')
+        if r['saved']:
+            body += f'<a class="btn" href="/office/group-inbox/{r["id"]}/file">عرض المستند الأصلي</a>'
+        if r['saved'] and r['status'] == 'review' and not r['bill']:
+            body += (f'<form method="post" action="/office/group-inbox/{r["id"]}/link" style="margin-top:10px">'
+                     f'<input type="hidden" name="csrf" value="{e(session.get("csrf") or "")}">'
+                     '<label>ربط ببوليصة موجودة: <input name="bill" maxlength="40" required></label> '
+                     '<button class="btn">ربط ومتابعة</button></form>')
+        if r.get('last_result'):
+            body += f'<details><summary>آخر متابعة التخليص</summary><div class="msg">{e(r["last_result"])}</div></details>'
+        body += '</div>'
+    if not rows:
+        body += '<p>لا توجد مستندات في هذه الصفحة.</p>'
+    if page > 1:
+        body += f'<a class="btn" href="/office/group-inbox?page={page-1}">السابق</a> '
+    if len(rows) == 50:
+        body += f'<a class="btn" href="/office/group-inbox?page={page+1}">التالي</a>'
+    return _page('وارد قروبات العمل', body)
+
+
+@router.get('/office/group-inbox/{doc_id}/file')
+def office_group_file(doc_id: int, request: Request):
+    from urllib.parse import quote
+    from app import group_intake
+    _admin(request)
+    row = group_intake.read_document(doc_id)
+    if not row:
+        raise HTTPException(404, 'المستند لم يُحفظ بعد')
+    return Response(bytes(row['data']), media_type=row['mime'], headers={
+        'Content-Disposition': "attachment; filename*=UTF-8''" + quote(row['filename'], safe=''),
+        'Cache-Control': 'no-store, private', 'X-Content-Type-Options': 'nosniff'})
+
+
+@router.post('/office/group-inbox/{doc_id}/link')
+async def office_group_link(doc_id: int, request: Request):
+    import secrets
+    from starlette.concurrency import run_in_threadpool
+    from app import group_intake
+    session = _admin(request)
+    form = parse_qs((await request.body()).decode('utf-8', 'replace'))
+    csrf = session.get('csrf') or ''
+    if not csrf or not secrets.compare_digest((form.get('csrf') or [''])[0], csrf):
+        raise HTTPException(403, 'أعد فتح الصفحة')
+    if not await run_in_threadpool(group_intake.link_existing, doc_id, (form.get('bill') or [''])[0]):
+        raise HTTPException(400, 'المستند أو البوليصة غير متاحة للربط؛ لا يمكن تغيير ربط موجود.')
+    return RedirectResponse('/office/group-inbox', status_code=303)
+
+
 @router.post('/office/api/tts')
 async def office_tts(request: Request):
     """The office manager's reply, spoken (owner, 8 Dec 2026: «اضغط على الموظف واتكلم معاه»). The browser falls back to
@@ -775,7 +850,7 @@ def office(request: Request):
         kpis = ''.join(f'<div class="kpi"><span>{e(label)}</span><b>{"—" if v is None else e(str(v))}</b></div>' for label, v in snapshot(key))
         cards += (f'<div class="card"><h2>{d["icon"]} {e(d["name"])}</h2><div class="muted">{e(d["manager"])} — {e(d["role"])}</div>'
                   f'{kpis}<a class="btn" href="/office/{key}">تحدث مع {e(d["manager"])}</a></div>')
-    body = ('<p><a href="/office">← المكتب ثلاثي الأبعاد</a> · <a href="/dashboard">النظام</a></p><h1>🏢 المكتب الافتراضي — آفاق طويق</h1>'
+    body = ('<p><a href="/office">← المكتب ثلاثي الأبعاد</a> · <a href="/dashboard">النظام</a> · <a href="/office/group-inbox">📥 وارد القروبات</a></p><h1>🏢 المكتب الافتراضي — آفاق طويق</h1>'
             '<p class="muted">كل قسم له مدير يعمل بأدوات قسمه فقط. تقدر تكلمه هنا أو على واتساب: «مدير المالية: …»، '
             'و«تقرير الأقسام» يرسل لك أرقام كل الأقسام. أي إرسال خارج الشركة يبقى بتأكيد «نفذ» على واتساب.</p>'
             f'<div class="grid">{cards}</div>')

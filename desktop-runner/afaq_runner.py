@@ -118,11 +118,13 @@ def verify(path):
     name = str(path).lower()
     if name.endswith('.pdf'):
         return data.startswith(b'%PDF') and b'%%EOF' in data[-2048:]
-    if name.endswith('.xlsx'):
+    if name.endswith(('.xlsx', '.docx')):
         import zipfile
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as z:
-                return z.testzip() is None and '[Content_Types].xml' in z.namelist()
+                entries = z.namelist()
+                return (z.testzip() is None and '[Content_Types].xml' in entries
+                        and (name.endswith('.xlsx') or 'word/document.xml' in entries))
         except zipfile.BadZipFile:
             return False
     if name.endswith('.csv'):
@@ -143,7 +145,8 @@ def verify(path):
 
 
 MIME = {'.pdf': 'application/pdf', '.csv': 'text/csv', '.txt': 'text/plain', '.png': 'image/png', '.jpg': 'image/jpeg',
-        '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
+        '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}
 
 
 # ---------- task execution ----------
@@ -407,33 +410,45 @@ class Task:
         const meta = row.querySelector('[data-pre-plain-text]');
         let text = Array.from(row.querySelectorAll('span.selectable-text')).map(s => s.innerText).join('\\n').trim();
         // 14 Dec 2026: a declaration arrives as «475005.pdf» with no caption — the file name is the message.
-        const FILE = /[^\\n\\/]{1,120}\\.(pdf|xlsx?|docx?|jpe?g|png)\\b/i;
+        const FILE = /[^\\n\\/]{1,120}\\.(pdf|xlsx?|docx?|csv|jpe?g|png|zip|rar|webp|tiff?)\\b/i;
+        const own = e => e.closest('[data-id]') === row && !e.closest('[data-testid*="quoted"], .quoted-message, footer');
         const files = new Set();
+        const ownFiles = new Set();
+        for (const el of row.querySelectorAll('[title], span.selectable-text')) {
+          if (!own(el)) continue;
+          const m = (el.getAttribute('title') || el.innerText || '').match(FILE);
+          if (m) ownFiles.add(m[0].trim());
+        }
         for (const el of row.querySelectorAll('[title]')) { const m = (el.getAttribute('title') || '').match(FILE); if (m) files.add(m[0].trim()); }
         for (const line of (row.innerText || '').split('\\n')) { const m = line.match(FILE); if (m) files.add(m[0].trim()); }
         if (files.size) text = (text ? text + '\\n' : '') + Array.from(files).filter(f => !text.includes(f)).join('\\n');
         text = text.trim();
         const media = (files.size || row.querySelector('img[src^="blob:"], [data-icon="audio-play"], [data-icon^="document"]')) ? 1 : 0;
         const isVoice = row.querySelector('[data-icon*="audio"], [data-icon*="ptt"], [role="slider"], [aria-label*="صوت"], [aria-label*="Voice"], [aria-label*="voice"], audio');
-        if (!text && !media && !isVoice) continue;
-        if (!meta && !media && !isVoice) continue;
         // 15 Dec 2026: voice notes were not seen at all (no caption, no «[time] sender:» line) — any player sign counts.
         const voice = row.querySelector('[data-icon*="audio"], [data-icon*="ptt"], [role="slider"], [aria-label*="صوت"], [aria-label*="Voice"], [aria-label*="voice"], audio') ? 1 : 0;
         const mine = (row.closest('.message-out') || row.querySelector('.message-out')) ? 1 : 0;
-        out.push({id: row.getAttribute('data-id'), meta: meta ? meta.getAttribute('data-pre-plain-text') : '', text, media: (media || voice) ? 1 : 0, voice, mine});
+        const isDocument = [...row.querySelectorAll('[data-icon^="document"], [data-testid*="document"], [data-testid="file-message"]')].some(own)
+           || (ownFiles.size && [...row.querySelectorAll('[data-icon="download"], [data-icon="media-download"]')].some(own));
+        const picture = [...row.querySelectorAll('img[src^="blob:"], [data-icon="image-download"]')].some(own);
+        if (!text && !media && !isVoice && !isDocument && !picture) continue;
+        if (!meta && !media && !isVoice && !isDocument && !picture) continue;
+        const attachment = voice ? 'voice' : isDocument ? 'document' : picture ? 'image' : '';
+        out.push({id: row.getAttribute('data-id'), meta: meta ? meta.getAttribute('data-pre-plain-text') : '', text, media: (media || voice || picture || isDocument) ? 1 : 0, voice, mine,
+                  attachment, filename: ownFiles.size === 1 ? Array.from(ownFiles)[0] : ''});
       }
       return out;
     }"""
 
-    def wa_open_chat(self, page, group):
+    def wa_open_chat(self, page, group, exact=False):
         """Open the chat whose NAME holds «group» and return that name. Owner, 14 Dec 2026: the last-message preview
         («📒 أمجد — كشف حسابات الشدريسي…» in the owner's chat) also carries a title, so a preview match opened the wrong
         chat. Previews are skipped, and the open chat's header must show the group's name."""
-        spans = page.locator('#pane-side span[title*="' + group + '"]')
+        spans = page.locator('#pane-side span[title' + ('=' if exact else '*=') + json.dumps(group, ensure_ascii=False) + ']')
         for i in range(min(spans.count(), 8)):
             span = spans.nth(i)
             name = (span.get_attribute('title') or '').strip()
-            if not name or len(name) > 80 or '—' in name or '\n' in name:
+            if not name or (name != group if exact else len(name) > 80 or '—' in name or '\n' in name):
                 continue
             try:  # 14 Dec 2026: a row out of view timed out the click and failed the whole read
                 span.scroll_into_view_if_needed(timeout=4000)
@@ -443,7 +458,7 @@ class Task:
             self.wait(page, 3)
             header = page.locator('#main header').first
             shown = header.inner_text(timeout=5000) if header.count() else ''
-            if group in shown.split('\n')[0] or name in shown:
+            if (shown.split('\n')[0].strip() == name if exact else group in shown.split('\n')[0] or name in shown):
                 return name
         return ''
 
@@ -471,7 +486,8 @@ class Task:
     def do_wa_group_read(self):
         """Read the latest messages of named WhatsApp groups from WhatsApp Web, read-only (owner, 13 Dec 2026: أمجد
         «لازم يقرا القروبات عشان يقدر يجمع المعلومات»). Nothing is typed in a group; only the group is opened."""
-        groups = [str(g)[:60] for g in (self.params.get('groups') or []) if str(g).strip()][:6]
+        archive = bool(self.params.get('archive'))
+        groups = [str(g)[:180 if archive else 60] for g in (self.params.get('groups') or []) if str(g).strip()][:6]
         if not groups and not self.params.get('unread'):
             raise ValueError('لا توجد قروبات للقراءة.')
         page = next((p for p in self.context.pages if 'web.whatsapp.com' in (p.url or '')), None)
@@ -490,7 +506,10 @@ class Task:
         import re as _re
         if self.params.get('unread'):  # owner 15 Dec 2026: all the work is on WhatsApp — follow every group with new messages
             names = page.evaluate(self.WA_UNREAD_JS) or []
-            groups = [str(n)[:60] for n in names if str(n).strip()][:6]
+            discovered = [str(n)[:180 if archive else 60] for n in names if str(n).strip()]
+            # A known work group is revisited even if a person has already
+            # opened its chat and WhatsApp cleared the unread badge.
+            groups = list(dict.fromkeys(groups + discovered if archive else discovered))[:6]
             if not groups:
                 path = self.dir / 'wa_groups.txt'
                 path.write_text('[]', encoding='utf-8')
@@ -499,9 +518,11 @@ class Task:
             # «مدي التطوير» typed for «مدى التطوير»: try the common Arabic spelling variants of the name too.
             variants = list(dict.fromkeys([group, _re.sub(r'ي(?=\s|$)', 'ى', group), group.replace('ى', 'ي'),
                                            _re.sub(r'ه(?=\s|$)', 'ة', group), group.replace('ة', 'ه')]))
+            if archive:
+                variants = [group]
             name = ''
             for v in variants:
-                name = self.wa_open_chat(page, v)
+                name = self.wa_open_chat(page, v, exact=True) if archive else self.wa_open_chat(page, v)
                 if name:
                     break
             if not name:
@@ -512,7 +533,8 @@ class Task:
                         page.keyboard.press('Control+A')
                         page.keyboard.insert_text(v)
                         self.wait(page, 2.5)
-                        name = next((n for n in (self.wa_open_chat(page, w) for w in variants) if n), '')
+                        name = next((n for n in ((self.wa_open_chat(page, w, exact=True) if archive else
+                                                  self.wa_open_chat(page, w)) for w in variants) if n), '')
                         if name:
                             break
                 except Exception:  # one group that can't be found never stops the others
@@ -521,6 +543,16 @@ class Task:
                 self.step('ما لقيت قروب «' + group + '» في واتساب ويب', False)
                 continue
             msgs = page.evaluate(self.WA_READ_JS) or []
+            if archive and not any('@g.us_' in str(m.get('id') or '') for m in msgs):
+                self.step('تعذر إثبات أن المحادثة قروب عمل: «' + name + '»', False)
+                continue
+            if archive:
+                # Persist the observed attachment ids BEFORE attempting a
+                # download; a failed/stopped runner must leave a retry record.
+                pending = result + [{'group': name, 'messages': msgs[-60:]}]
+                path = self.dir / 'wa_groups.txt'
+                path.write_text(json.dumps(pending, ensure_ascii=False), encoding='utf-8')
+                self.upload(path)
             # Owner, 14 Dec 2026: transfer receipts arrive as pictures — a picture of each recent image message goes
             # with the read so the server can read the receipt (amount, recipient, date).
             import base64
@@ -534,9 +566,19 @@ class Task:
                     pass
             if self.params.get('collect'):
                 self.wa_collect_files(page, name, msgs[-40:])
+            if archive:
+                # Archive only incoming group attachments. The manifest also
+                # carries failed/unattempted rows so the server can retry them.
+                known = set(self.params.get('archived_ids') or [])
+                self.wa_collect_files(page, name, [m for m in msgs[-60:] if self.wa_archive_candidate(m)
+                                                   and m.get('id') not in known], archive=True)
             if any(v in name for v in (self.params.get('voice_groups') or [])):
                 self.wa_fetch_voices(page, name, msgs[-5:])
             result.append({'group': name, 'messages': msgs[-60:]})
+            if archive:
+                path = self.dir / 'wa_groups.txt'
+                path.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+                self.upload(path)
             try:  # clear a search typed for this group, so the next group is looked up in the full chat list
                 box = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
                 if box.count() and (box.inner_text(timeout=2000) if box.get_attribute('contenteditable') else box.input_value(timeout=2000)).strip():
@@ -570,31 +612,54 @@ class Task:
         return btoa(bin);
     }"""
 
-    def wa_fetch_document(self, page, row, fname):
+    def wa_fetch_document(self, page, row, fname, archive=False):
         """The bytes of one document message. 15 Dec 2026: WhatsApp Web opens a PDF in a NEW TAB (blob:) instead of
         downloading it, so a download wait timed out on every file. Now: fetch the file into WhatsApp (arrow), open it,
         and take it from a real download, from the new tab's blob, or from the preview's own download button."""
         import base64
         downloads = []
-        page.on('download', downloads.append)
+        handler = downloads.append
+        page.on('download', handler)
         before = set(self.context.pages)
         try:
-            arrow = row.locator('[data-icon="audio-download"], [data-icon="media-download"], [data-icon="download"]').first
+            arrows = row.locator('[data-icon="media-download"], [data-icon="download"]' if archive else
+                                 '[data-icon="audio-download"], [data-icon="media-download"], [data-icon="download"]')
+            if archive and arrows.count() > 1:
+                return None
+            arrow = arrows.first
             if arrow.count():
                 arrow.click(timeout=6000)
                 self.wait(page, 4)
             if not downloads:
-                target = row.get_by_text(fname, exact=False).first
+                matches = row.get_by_text(fname, exact=archive)
+                if archive and matches.count() > 1:
+                    return None
+                target = matches.first
                 if not target.count():
-                    target = row.locator('[data-icon^="document"], [title$=".pdf"], [title$=".xlsx"]').first
+                    targets = row.locator('[data-icon^="document"], [title$=".pdf"], [title$=".xlsx"], [title$=".docx"], [title$=".csv"]')
+                    if archive and targets.count() != 1:
+                        return None
+                    target = targets.first
                 target.click(timeout=6000)
             for i in range(40):
                 if downloads:
+                    if archive and len(downloads) != 1:
+                        return None
                     tmp = self.dir / ('dl-' + str(len(list(self.dir.iterdir()))))
+                    if archive:
+                        # Allow browser duplicate-name suffixes, but never take
+                        # a visibly different document from a concurrent download.
+                        suggested = pathlib.Path(downloads[0].suggested_filename)
+                        original = pathlib.Path(fname)
+                        if (suggested.suffix.lower() != original.suffix.lower() or
+                            re.sub(r' \(\d+\)$', '', suggested.stem) != original.stem):
+                            return None
                     downloads[0].save_as(tmp)
                     return tmp.read_bytes()
                 new = [x for x in self.context.pages if x not in before]
                 if new:
+                    if archive and len(new) != 1:
+                        return None
                     tab = new[0]
                     try:
                         tab.wait_for_load_state('domcontentloaded', timeout=15000)
@@ -605,8 +670,17 @@ class Task:
                         page.bring_to_front()
                     return None
                 if i == 6:  # an in-page preview: press its download button
-                    btn = page.locator('[role="dialog"] [data-icon="download"], div[data-animate-modal-body] [data-icon="download"], '
-                                       'span[data-icon="download"]').last
+                    if archive:
+                        dialog = page.locator('[role="dialog"], div[data-animate-modal-body]').filter(has_text=fname)
+                        if dialog.count() != 1:
+                            continue
+                        buttons = dialog.locator('[data-icon="download"]')
+                        if buttons.count() != 1:
+                            continue
+                        btn = buttons.first
+                    else:
+                        btn = page.locator('[role="dialog"] [data-icon="download"], div[data-animate-modal-body] [data-icon="download"], '
+                                           'span[data-icon="download"]').last
                     if btn.count():
                         try:
                             btn.click(timeout=4000)
@@ -616,7 +690,7 @@ class Task:
             return None
         finally:
             try:
-                page.remove_listener('download', downloads.append)
+                page.remove_listener('download', handler)
             except Exception:
                 pass
             try:
@@ -860,46 +934,103 @@ class Task:
                 return True
         raise ValueError('أرفقت الصوت لكن ما ظهر في القروب')
 
-    def wa_collect_files(self, page, group, msgs, limit=15):
+    @staticmethod
+    def wa_archive_candidate(m):
+        mid = str(m.get('id') or '')
+        return (mid.startswith('false_') and '@g.us_' in mid and not m.get('mine')
+                and m.get('attachment') in ('document', 'image') and not m.get('voice'))
+
+    WA_ARCHIVE_IMAGE_JS = """async id => {
+        const rows = Array.from(document.querySelectorAll('#main [data-id]')).filter(r => r.getAttribute('data-id') === id);
+        if (rows.length !== 1) return null;
+        const r = rows[0];
+        const images = Array.from(r.querySelectorAll('img[src^="blob:"]')).filter(img =>
+            img.closest('[data-id]') === r && !img.closest('[data-testid*="quoted"], .quoted-message'));
+        if (images.length !== 1) return null;
+        const image = images[0], src = image.src;
+        const blob = await (await fetch(src)).blob();
+        if (!r.isConnected || !image.isConnected || image.src !== src || image.closest('[data-id]') !== r) return null;
+        if (!['image/png','image/jpeg'].includes(blob.type) || blob.size > 25 * 1024 * 1024) return null;
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let bin = '';
+        for (let i=0; i<buf.length; i+=0x8000) bin += String.fromCharCode(...buf.subarray(i,i+0x8000));
+        return {type:blob.type,b64:btoa(bin)};
+    }"""
+
+    def wa_collect_files(self, page, group, msgs, limit=15, archive=False):
         """Owner, 15 Dec 2026 (to نورة): «في مجموعة مدى التطوير جمعي لي البيان الجمركي وفاتورة الوكيل والسداد». The files of
         the group's latest messages (PDF/Excel documents and pictures) are downloaded and sent to the server. Read-only: a
         document is clicked only to download it; nothing is typed or sent in the group."""
         import base64
         import re as _re
         got = 0
-        for m in [m for m in msgs if m.get('media')][::-1]:
-            if got >= limit:
+        attempted = 0
+        candidates = [m for m in msgs if m.get('media') and (not archive or self.wa_archive_candidate(m))]
+        if archive:
+            retry_ids = set(self.params.get('pending_attachment_ids') or [])
+            candidates.sort(key=lambda m: m.get('id') in retry_ids)
+        for m in candidates if archive else candidates[::-1]:
+            if got >= limit or (archive and attempted >= limit):
                 break
+            self.poll()
             mid = str(m.get('id') or '').replace('"', '')
             row = page.locator('#main [data-id="' + mid + '"]').first
             try:
                 if not row.count():
                     continue
                 row.scroll_into_view_if_needed(timeout=4000)
-                fname = next((ln.strip() for ln in str(m.get('text') or '').splitlines()
-                              if _re.search(r'\.(pdf|xlsx)$', ln.strip(), _re.I)), '')
+                filename = str(m.get('filename') or '') if archive and m.get('attachment') == 'document' else ''
+                fname = filename or (next((ln.strip() for ln in str(m.get('text') or '').splitlines()
+                              if _re.search(r'\.(pdf|xlsx)$', ln.strip(), _re.I)), '') if not archive else '')
+                if archive and m.get('attachment') == 'document' and not fname:
+                    m['file_error'] = 'download_missing'
+                    continue
+                if archive and m.get('attachment') == 'image' and not row.locator('img[src^="blob:"]').count():
+                    arrows = row.locator('[data-icon="image-download"], [data-icon="media-download"]')
+                    if arrows.count() == 1:
+                        arrows.first.click(timeout=6000)
+                        self.wait(page, 2)
                 if fname:
-                    safe = _re.sub(r'[^\w.\-؀-ۿ ]', '_', fname)[:100]
+                    suffix = pathlib.Path(fname).suffix.lower()
+                    if archive and suffix not in ('.pdf', '.xlsx', '.docx', '.csv', '.jpg', '.jpeg', '.png'):
+                        m['file_error'] = 'unsupported'
+                        continue
+                    suffix = '.jpg' if suffix == '.jpeg' else suffix
+                    safe = _re.sub(r'[^\w.\-؀-ۿ ]', '_', pathlib.Path(fname).stem)[:80] + suffix
                     path = self.dir / safe
-                    data = self.wa_fetch_document(page, row, fname)
+                    attempted += 1
+                    data = self.wa_fetch_document(page, row, fname, archive=True) if archive else self.wa_fetch_document(page, row, fname)
                     if not data:
+                        m['file_error'] = 'download_failed'
                         self.step('ما نزل «' + fname + '» من «' + group + '»', False)
                         continue
                     path.write_bytes(data)
                     page.keyboard.press('Escape')
                 elif row.locator('img[src^="blob:"]').count():
-                    blob = page.evaluate(self.BLOB_JS, mid)
+                    attempted += 1
+                    blob = page.evaluate(self.WA_ARCHIVE_IMAGE_JS if archive else self.BLOB_JS, mid)
                     if not blob or not blob.get('b64'):
                         continue
                     ext = '.png' if 'png' in str(blob.get('type')) else '.jpg'
                     path = self.dir / ('wa-' + _re.sub(r'\W', '', mid)[-16:] + ext)
                     path.write_bytes(base64.b64decode(blob['b64']))
+                    data = path.read_bytes()
                 else:
+                    m['file_error'] = 'download_missing'
+                    continue
+                if archive and (not data or len(data) > 25 * 1024 * 1024 or not verify(path)):
+                    m['file_error'] = 'invalid_file'
                     continue
                 if self.upload(path):
                     m['file'] = path.name
+                    m['file_sha'] = hashlib.sha256(data).hexdigest()
                     got += 1
+                else:
+                    m['file_error'] = 'invalid_file'
+            except Stop:
+                raise
             except Exception as exc:  # one file that will not download never stops the others
+                m['file_error'] = 'download_failed'
                 self.step('تعذر تنزيل ملف من «' + group + '»: ' + type(exc).__name__, False)
                 try:
                     page.keyboard.press('Escape')

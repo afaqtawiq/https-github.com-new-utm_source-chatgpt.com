@@ -129,7 +129,7 @@ def release_text(number, kind, link):
 
 def after_task(task, params, f):
     """Turn a finished read into the manager message (with a «نفذ» code for the customer message when possible)."""
-    from app import customer_groups, fasah_tracking, transport_desk
+    from app import customer_groups, fasah_tracking, transport_desk, group_intake
     from app.daily_poster import base_url
     init()
     number, kind = str(params.get('number') or ''), params.get('which', 'import')
@@ -137,6 +137,11 @@ def after_task(task, params, f):
         status = c.execute('SELECT details FROM fasah_status WHERE number=%s AND kind=%s', (number, kind)).fetchone() \
             if c.execute("SELECT to_regclass('fasah_status') t").fetchone()['t'] else None
         name, phone = fasah_tracking.customer_for(c, number, (status or {}).get('details') or '')
+        managed = group_intake.managed_declaration(number, c)
+        # The new group-document workflow is internal. Do not use a fuzzy
+        # importer phone or send directly into a customer group.
+        if managed:
+            name, phone = (managed[0]['customer'], managed[0]['phone']) if len(managed) == 1 else ('', '')
         chat = transport_desk.manager_chat(c)
         if task['kind'] == 'fasah_release_notice':
             token = secrets.token_urlsafe(18)
@@ -148,7 +153,7 @@ def after_task(task, params, f):
             link = base_url() + '/fasah/notice/' + token + '.pdf'
             lines = [f'📄 إشعار فسح البيان {number} جاهز (رابط خاص صالح {LINK_DAYS} يومًا):', link]
             importer = name or fasah_tracking.party_hint(c, number, kind, (status or {}).get('details') or '')
-            sent = customer_groups.deliver(importer, release_text(number, kind, link), number, 'إشعار الفسح') if importer else ''
+            sent = customer_groups.deliver(importer, release_text(number, kind, link), number, 'إشعار الفسح') if importer and not managed else ''
             if sent:
                 lines.append(sent)
             if sent.startswith('✅'):
@@ -175,7 +180,7 @@ def after_task(task, params, f):
         lines = [f"💳 رسوم البيان {number}: " + (f"سداد {found['sadad_number']}" if found['sadad_number'] else 'رقم السداد غير ظاهر')
                  + (f" — {float(found['amount']):,.2f} ريال" if found['amount'] else '')]
         importer = name or fasah_tracking.party_hint(c, number, kind, (status or {}).get('details') or '')
-        sent = customer_groups.deliver(importer, message, number, 'طلب سداد الرسوم') if importer and found['sadad_number'] else ''
+        sent = customer_groups.deliver(importer, message, number, 'طلب سداد الرسوم') if importer and found['sadad_number'] and not managed else ''
         if sent:
             lines.append(sent)
         if sent.startswith('✅'):
@@ -187,7 +192,7 @@ def after_task(task, params, f):
             lines.append('رقم العميل غير معروف (رقم المستورد <الاسم> 05xxxxxxxx). نص الرسالة:\n' + message)
         if not sent.startswith('✅'):
             lines.append('تحقق من المبلغ ورقم السداد في فسح قبل الإرسال.')
-        if importer:
+        if importer and not managed:
             lines.append(customer_groups.delivery_order_line(importer, number))
         return '\n'.join(lines)
 
