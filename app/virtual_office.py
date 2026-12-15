@@ -142,6 +142,10 @@ DEPARTMENTS = {
                  'فاتورة شحنة مفتوحة (shipment_invoice) للعملاء بلا عقد فقط: «افتحي فاتورة لشحنة X» تفتحها فورًا بلا أسئلة، وكل مبلغ يُصرف أو خدمة تُقدم تُضاف لها '
                  '(المدفوع نيابة عن العميل بالتكلفة، وخدمات آفاق عليها 15%)، و«اقفلي الفاتورة» تصدر مطالبة واحدة PDF ترسل للعميل بعد «نفذ». '
                  'مطالبة بيان واحد: record_declaration_billing بقيمة الفاتورة والرسوم، وإن نقصت الرسوم فاقرئي تفاصيل البيان من فسح ولا تطلبيها من المالك. '
+                 'عند أمر «أصدري فاتورة»، «طلعي الفاتورة»، «اعملي/سوي الفاتورة» المقصود إصدار المطالبة الحالية فعلًا، وليس فتح فاتورة ثانية أو تلخيص المطلوب. '
+                 'حددي الشحنة أو البيان من كلام المالك والحوار أو ملف الشحنة. للعميل غير التعاقدي الذي له فاتورة مفتوحة ببنودها استدعي shipment_invoice(action=issue) لإقفالها وإظهار رابط PDF ورقم المطالبة. '
+                 'لعميل العقد استدعي record_declaration_billing برقم البيان: تتحقق الأداة من المسودة أو المطالبة السابقة وتعرض رابطها، أو تقرأ البيان من فسح إذا نقصت بياناته. لا تعيدي القيد ولا تفتحي فاتورة شحنة لعميل عقد. '
+                 'إن لم تتحدد الشحنة أو البيان بعد البحث، اسألي عن المعلومة الواحدة الفاصلة. إذا كانت مسودة تنتظر الترحيل فقولي ذلك وأعطي رابطها، ولا تصفي المطالبة بأنها فاتورة ضريبية نظامية؛ إن طلب فاتورة ضريبية تحديدًا فوضحي نوع المستند المتاح ولا تدّعي إصدارها. '
                  'جدول كشف استيراد (صورة أو PDF أو Excel) والمطلوب فرزه بين الجهات: شغّلي split_import_statement — تقرأ كل الصفوف '
                  'وتفرز الياسمين (فواتير AB) وAbid Fast Cargo (فواتير AFCT) وعمران (الباقي) وتستبعد البيانات المسجلة لعميل آخر، وتعطي PDF لكل جهة. لا تقولي «تعذر قراءة الصفوف» قبل تشغيلها.'),
         'tools': ('advance_settlement', 'split_import_statement', 'customer_statement', 'finance_post', 'finance_playbook', 'finance_overview', 'monthly_profit', 'billing_contract', 'shipment_invoice', 'receivables_aging', 'finance_checks', 'documents_total', 'fasah_count', 'billing_gap', 'declaration_info', 'record_declaration_billing', 'customer_balance', 'record_payment', 'record_expense', 'expenses_list', 'collect_invoice', 'collections_followup', 'party_statement', 'fasah_billing',
@@ -241,7 +245,7 @@ def _fold(text):
 
 
 COMMAND_VERBS = (r'(?:(?:ممكن|لو\s+سمحت[ي]?|اذا\s+تقدر[ي]?|ياريت|يا\s+ريت)\s+)?'
-                 r'(?:ارسل|ارسلي|ارسلها|ابعث|ابعتي|سجل|سجلي|اعطني|عطني|اديني|جهز|جهزي|طلع|طلعي|اطلع|افتح|افتحي|ابغي|ابي|ابغاك|ابغيك|عايز|عاوز|عايزك|عاوزك|عايزه|داير|محتاج|احتاج|ودي|عاوزين|وش|ايش|شنو|كم|كشف|راجع|راجعي|شيك|شيكي|تابع|تابعي|وضح|وضحي|فسر|اشرح|اعمل|اعملي|اعطيني|احسب|احسبي|اكتب|اكتبي|حدد|حددي|شوف|شوفي|وريني|وين|فين|متي|كيف|هل|ليش|ليه|تراجع|تراجعي|ترسل|ترسلي|تجهز|تجهزي|تشيك|تشوف|تتابع|تحسب|توضح|تعطيني|تعمل|تفتح|تطلع|تكتب|تحدد|تسجل|تقول|لا\s+ترسل|لا\s+ترسلي|ما\s+ترسل|ما\s+ترسلي|وقف|وقفي|الغ)\b')
+                 r'(?:اصدر|اصدري|اصدار|انشي|انشيي|سوي|سويلي|سويها|تصدري|تصدر|اقفل|اقفلي|اغلق|اغلقي|ارسل|ارسلي|ارسلها|ابعث|ابعتي|سجل|سجلي|اعطني|عطني|اديني|جهز|جهزي|طلع|طلعي|اطلع|افتح|افتحي|ابغي|ابي|ابغاك|ابغيك|عايز|عاوز|عايزك|عايزاك|عاوزك|عاوزاك|عايزه|داير|محتاج|احتاج|ودي|عاوزين|وش|ايش|شنو|كم|كشف|راجع|راجعي|شيك|شيكي|تابع|تابعي|وضح|وضحي|فسر|اشرح|اعمل|اعملي|اعطيني|احسب|احسبي|اكتب|اكتبي|حدد|حددي|شوف|شوفي|وريني|وين|فين|متي|كيف|هل|ليش|ليه|تراجع|تراجعي|ترسل|ترسلي|تجهز|تجهزي|تشيك|تشوف|تتابع|تحسب|توضح|تعطيني|تعمل|تفتح|تطلع|تكتب|تحدد|تسجل|تقول|لا\s+ترسل|لا\s+ترسلي|ما\s+ترسل|ما\s+ترسلي|وقف|وقفي|الغ)\b')
 
 
 def route(raw):
@@ -521,6 +525,19 @@ def office_asset(path: str):
 def office_state(request: Request):
     _admin(request)
     return JSONResponse(json.loads(json.dumps(_state(), ensure_ascii=False, default=str)))
+
+
+@router.get('/office/invoices/{job_id}.pdf')
+def office_invoice_pdf(job_id: int, request: Request):
+    """Preview an already closed shipment payment request; never creates or sends one."""
+    _admin(request)
+    from app import job_files
+    data = job_files.closed_pdf(job_id)
+    if data is None:
+        raise HTTPException(404, 'لا توجد مطالبة شحنة مقفلة بهذا الرقم.')
+    return Response(data, media_type='application/pdf', headers={
+        'Content-Disposition': f'attachment; filename="shipment-claim-{job_id}.pdf"',
+        'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer'})
 
 
 @router.get('/office/api/report')

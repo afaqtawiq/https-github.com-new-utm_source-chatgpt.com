@@ -234,6 +234,42 @@ def create_documents(d, items, actor, *, on_created=None):
     return ids
 
 
+def existing_claim_text(number, kind='import', newly_recorded=False):
+    """Read the actual financial documents for an existing declaration; never create or post."""
+    number = re.sub(r'\D', '', str(number or ''))
+    if not number:
+        return None
+    init()
+    from app import finance_service as service, finance_core as core
+    with db() as c:
+        row = c.execute('SELECT status, finance_ids FROM billing_declarations WHERE number=%s AND kind=%s',
+                        (number, kind)).fetchone()
+        if not row:
+            return None
+        ids = json.loads(row['finance_ids'] or '[]')
+        docs = c.execute(service.DOCUMENT_SELECT + ' WHERE d.id = ANY(%s) ORDER BY d.id', (ids,)).fetchall() if ids else []
+    out = [f'المطالبات المرتبطة بالبيان {number}:' if newly_recorded else f'البيان {number} مسجل سابقًا؛ لم يُنشأ قيد مكرر.']
+    if row['status'] != 'drafted':
+        out.append(f'حالة تسجيل البيان: {row["status"]}؛ يحتاج مراجعة قبل أي إصدار أو إعادة تسجيل. /billing')
+    claims = [d for d in docs if d['kind'] == 'claim' and d['status'] not in ('void','reversed')]
+    if not claims:
+        out.append('لا توجد مطالبة عميل نشطة مرتبطة بهذا البيان؛ راجعي سجل الفوترة /billing')
+    states = {'draft': 'مسودة بانتظار المراجعة والترحيل', 'reviewed': 'مراجعة بانتظار الترحيل',
+              'posted': 'مرحّلة'}
+    for d in claims:
+        doc_id = d['id']
+        out.append(f"مطالبة #{doc_id} — {d['counterparty_name']}: {core.display_minor(d['amount_minor'],d['currency'])} {d['currency']} — {states.get(d['status'],d['status'])}")
+        out.append(f'المستند المالي: /finance/documents/{doc_id}')
+        if d['status'] == 'posted':
+            try:
+                service.customer_claim_data(doc_id)
+            except Exception:
+                out.append('معاينة PDF غير جاهزة؛ تحقق من تفاصيل المطالبة في المستند المالي.')
+            else:
+                out.append(f'تحميل المطالبة PDF: /finance/documents/{doc_id}/claim.pdf')
+    return '\n'.join(out)
+
+
 def record(d, actor):
     """Record one declaration once and create its finance drafts. Returns (items, finance_ids, message); returned IDs mean the set completed."""
     init()
