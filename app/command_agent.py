@@ -144,6 +144,8 @@ TOOLS = [
                                                        'list': {'type': 'boolean'}}}},
     {'name': 'ask_eta_by_email', 'description': 'Email the DESTINATION SHIPPING AGENT (وكيل الوجهة / الوكيل الملاحي في جدة, e.g. GOODRICH ARABIA) asking for the ETA and the arrival notice of a B/L. The agent and its email come from the B/L the team sent or from agent = the name given, using the Jeddah shipping-agents directory. Sent from the official mailbox only after the confirmation code. Use when tracking has no confirmed arrival date, or «راسل الوكيل واسأله عن موعد الوصول».',
      'input_schema': {'type': 'object', 'properties': {'ref': {'type': 'string'}, 'agent': {'type': 'string'}}, 'required': ['ref']}},
+    {'name': 'group_files', 'description': 'COLLECT the files of a WhatsApp GROUP of the agent number (e.g. «مجموعة مدى التطوير»: the customs declaration, the shipping agent invoice, payment receipts) when the manager asks to gather / read / record documents that are IN A GROUP, not in this chat. The work computer opens the group in WhatsApp Web, reads its latest messages and downloads their PDFs, Excel files and pictures (read-only, nothing is written in the group); the files are then kept as if the manager sent them and the SAME request is finished automatically with them (open the shipment invoice, record every invoice and payment…), with the answer sent to the manager. Never answer that you cannot see other groups — call this. group = the group name as written by the manager; request = the full original request to finish once the files arrive.',
+     'input_schema': {'type': 'object', 'properties': {'group': {'type': 'string'}, 'request': {'type': 'string'}}, 'required': ['group', 'request']}},
     {'name': 'ask_document', 'description': 'Answer a question from a FILE (PDF, Excel, CSV, Word, image) this team member sent or uploaded in this WhatsApp chat in the last 3 days — the file is read again for the answer: arrival date/ETA, ETD, vessel, bill of lading, shipper, consignee, containers, weights, amounts, anything in it. Use it whenever the message refers to a file/document/invoice/bill/policy that was just sent («شوف لي تاريخ وصول الشحنة», «كم الوزن في الملف», «من الشاحن في البوليصة»). name = part of the file name only when the user names a specific file. You CAN read files with this tool — never say you cannot read PDFs. If the file has no arrival date but has a bill of lading or container number, also call track_shipment with it.',
      'input_schema': {'type': 'object', 'properties': {'question': {'type': 'string'}, 'name': {'type': 'string'}}, 'required': ['question']}},
     {'name': 'customer_waiting', 'description': '«لا أحد ينتظر»: promises made to customers (أرجع لك خلال ساعة…), customers waiting for a staff reply, upset customers, and IMPORTANT WhatsApp GROUP messages nobody answered. action list (default) shows them; action close with id closes a promise that was handled. e.g. «الوعود» «مين ينتظر رد» «العملاء المنزعجين» «تم الوعد 12».',
@@ -1357,6 +1359,15 @@ def tool_track_shipment(c, a):
 def tool_ask_eta_by_email(c, a):
     from app import eta_inquiry
     return eta_inquiry.prepare(_clean(a.get('ref'), 40), _clean(a.get('agent'), 80), lambda action: _pending(c, action))
+
+
+def tool_group_files(c, a):
+    from app import group_files, staff_documents
+    chat = CHAT.get()
+    scope = OFFICE.get() or {}
+    owner = staff_documents.SENDER.get() or (chat[0] if chat else None)
+    return group_files.start(a.get('group'), a.get('request'), scope.get('key') or 'finance', _member().get('name') or 'المدير',
+                             owner, chat if chat and chat != OFFICE_CHAT else None)
 
 
 def tool_ask_document(c, a):

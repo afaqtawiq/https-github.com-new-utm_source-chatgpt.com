@@ -26,7 +26,7 @@ router = APIRouter()
 RIYADH = dt.timezone(dt.timedelta(hours=3))
 _READY = False
 
-COMMON = ('search', 'list_recent', 'report', 'ask_document', 'ask_colleague', 'shipment_file', 'shipment_file_update', 'shipment_workflow',
+COMMON = ('search', 'list_recent', 'report', 'ask_document', 'group_files', 'ask_colleague', 'shipment_file', 'shipment_file_update', 'shipment_workflow',
           'clearance_handoff')
 DEPARTMENTS = {
     'clearance': {

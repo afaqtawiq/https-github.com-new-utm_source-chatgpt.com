@@ -884,12 +884,15 @@ def after_read(tid):
         with db() as c:
             row = c.execute("""SELECT data FROM runner_files WHERE task_id=%s AND mime='text/plain' ORDER BY id DESC LIMIT 1""",
                             (tid,)).fetchone()
+            task = c.execute('SELECT params_json FROM runner_tasks WHERE id=%s', (tid,)).fetchone()
+        params = json.loads((task or {}).get('params_json') or '{}')
+        asked = [str(g) for g in params.get('groups') or []] if params.get('collect') else []
         groups = json.loads(bytes(row['data']).decode('utf-8')) if row else []
         new = 0
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
             work = any(w in name for w in READ_GROUPS)
-            if not work and not any(w.lower() in name.lower() for w in WATCH_GROUPS):
+            if not work and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
                 continue  # only the work groups asked for (14 Dec 2026: a chat preview matched)
             for m in g.get('messages') or []:
                 if not isinstance(m, dict) or not m.get('id'):
@@ -908,6 +911,9 @@ def after_read(tid):
                                               who, body, int(m.get('media') or 0), at))
         read, stored = sync()
         print('SHADRISI_READ', tid, new, read, stored, flush=True)
+        if params.get('collect'):  # a department asked for this group's files (group_files)
+            from app import group_files
+            group_files.after(tid)
     except Exception as exc:
         print('SHADRISI_READ', tid, type(exc).__name__, str(exc)[:160], flush=True)
 
