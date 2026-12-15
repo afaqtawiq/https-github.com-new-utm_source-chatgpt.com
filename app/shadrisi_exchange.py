@@ -889,13 +889,14 @@ def after_read(tid):
             task = c.execute('SELECT params_json FROM runner_tasks WHERE id=%s', (tid,)).fetchone()
         params = json.loads((task or {}).get('params_json') or '{}')
         asked = [str(g) for g in params.get('groups') or []] if params.get('collect') else []
+        every = bool(params.get('unread'))  # wa_follow: all groups with new messages go to the departments
         groups = json.loads(bytes(row['data']).decode('utf-8')) if row else []
         new = 0
         replies = []
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
             work = any(w in name for w in READ_GROUPS)
-            if not work and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
+            if not work and not every and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
                 continue  # only the work groups asked for (14 Dec 2026: a chat preview matched)
             if work:
                 try:  # أمجد answers new messages of the transfers accounts group (owner, 15 Dec 2026)
@@ -921,7 +922,8 @@ def after_read(tid):
                         pic = read_picture(m['shot'])
                         if pic:
                             body = (body + '\n' if body else '') + '[صورة إشعار تحويل]\n' + pic
-                new += bool(group_watch.store('waweb', 'waweb:' + name, name, mid, 'incoming', '',
+                mine = bool(m.get('mine')) or str(m.get('id')).startswith('true_')  # our own message is not a request
+                new += bool(group_watch.store('waweb', 'waweb:' + name, name, mid, 'outgoing' if mine else 'incoming', '',
                                               who, body, int(m.get('media') or 0), at))
         read, stored = sync()
         print('SHADRISI_READ', tid, new, read, stored, flush=True)

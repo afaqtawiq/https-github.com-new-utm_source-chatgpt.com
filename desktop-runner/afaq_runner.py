@@ -452,11 +452,27 @@ class Task:
         replies queued behind them. A task you asked for waits 10 minutes; an automatic one waits one minute."""
         return 60 if (self.params.get('auto') or self.params.get('track')) else 10 * 60
 
+    WA_UNREAD_JS = """() => {
+      const rows = [...document.querySelectorAll('#pane-side [role="listitem"], #pane-side [role="row"]')];
+      const out = [];
+      for (const r of rows) {
+        const badge = [...r.querySelectorAll('[aria-label]')].some(e => /غير مقروءة|unread/i.test(e.getAttribute('aria-label') || ''));
+        if (!badge) continue;
+        const t = r.querySelector('span[title]');
+        const name = t ? t.getAttribute('title') : '';
+        // a group preview names the sender before the text («أحمد: ...»); a one-to-one chat is the agent's own job
+        const prev = [...r.querySelectorAll('span[title]')].slice(1).map(e => e.getAttribute('title') || '').join(' ');
+        const group = r.querySelector('[data-icon*="default-group"]') || /^[^:]{1,40}:\\s/.test(prev) || /^[^:]{1,40}:\\s/.test(r.innerText.split('\\n').slice(1).join(' '));
+        if (name && group) out.push(name);
+      }
+      return out.slice(0, 6);
+    }"""
+
     def do_wa_group_read(self):
         """Read the latest messages of named WhatsApp groups from WhatsApp Web, read-only (owner, 13 Dec 2026: أمجد
         «لازم يقرا القروبات عشان يقدر يجمع المعلومات»). Nothing is typed in a group; only the group is opened."""
         groups = [str(g)[:60] for g in (self.params.get('groups') or []) if str(g).strip()][:6]
-        if not groups:
+        if not groups and not self.params.get('unread'):
             raise ValueError('لا توجد قروبات للقراءة.')
         page = next((p for p in self.context.pages if 'web.whatsapp.com' in (p.url or '')), None)
         if page is None:
@@ -472,6 +488,13 @@ class Task:
             raise ValueError('واتساب ويب غير مسجّل الدخول على جهاز العمل: امسح رمز QR من جوال رقم الوكيل في نافذة كروم الخاصة بالبرنامج.')
         result = []
         import re as _re
+        if self.params.get('unread'):  # owner 15 Dec 2026: all the work is on WhatsApp — follow every group with new messages
+            names = page.evaluate(self.WA_UNREAD_JS) or []
+            groups = [str(n)[:60] for n in names if str(n).strip()][:6]
+            if not groups:
+                path = self.dir / 'wa_groups.txt'
+                path.write_text('[]', encoding='utf-8')
+                return self.upload(path)
         for group in groups:
             # «مدي التطوير» typed for «مدى التطوير»: try the common Arabic spelling variants of the name too.
             variants = list(dict.fromkeys([group, _re.sub(r'ي(?=\s|$)', 'ى', group), group.replace('ى', 'ي'),

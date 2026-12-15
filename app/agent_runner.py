@@ -243,13 +243,16 @@ def create_task(kind, params, actor=''):
             params.pop('purpose')
     if kind == 'wa_group_read':
         collect = bool(params.get('collect'))
+        unread = bool(params.get('unread'))
         voice = [str(g)[:60] for g in (params.get('voice_groups') or []) if str(g).strip()][:3]
         params = {'groups': [str(g)[:60] for g in (params.get('groups') or []) if str(g).strip()][:6]}
         if voice:  # groups whose latest voice notes are downloaded with the read (أمجد answers voice with voice)
             params['voice_groups'] = voice
         if collect:  # a department asked for the group's files (group_files)
             params['collect'] = True
-        if not params['groups']:
+        if unread:  # every 5 min: the work computer reads the groups with unread messages (wa_follow)
+            params['unread'] = True
+        if not params['groups'] and not unread:
             return None, 'حدد القروبات المطلوب قراءتها.'
     if kind == 'fasah_authorizations':
         params['pages'] = max(1, min(int(re.sub(r'\D', '', str(params.get('pages') or '10')) or 10), 30))
