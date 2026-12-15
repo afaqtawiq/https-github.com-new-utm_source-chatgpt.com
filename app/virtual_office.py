@@ -437,6 +437,7 @@ def _admin(request):
 STYLE = '''<style>body{font-family:Tahoma,Arial;background:#06121d;color:#eef6fb;margin:0}.w{max-width:1300px;margin:auto;padding:20px}
 a{color:#7cc4ff}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
 .card{background:#102536;border:1px solid #28475d;border-radius:16px;padding:16px}.card h2{margin:0 0 6px;font-size:19px}
+.staff-heading{display:flex;align-items:center;gap:12px;margin-bottom:10px}.staff-heading h1,.staff-heading h2{margin:0}.staff-portrait{width:72px;height:72px;flex:0 0 auto;object-fit:cover;border:2px solid #375a70;border-radius:50%}.staff-name{color:#eef6fb;font-weight:bold;margin-top:4px}
 .muted{color:#9fb4c4;font-size:13px}.kpi{display:flex;justify-content:space-between;border-bottom:1px solid #1d3a4f;padding:6px 0}
 .kpi b{font-size:18px}.btn{display:inline-block;margin-top:10px;padding:8px 12px;border-radius:10px;background:#22c55e;color:#04130a;
 font-weight:bold;text-decoration:none;border:0;cursor:pointer}.msg{background:#0b1c29;border-radius:12px;padding:10px;margin:8px 0;white-space:pre-wrap}
@@ -453,6 +454,9 @@ def _page(title, body):
 ASSETS = Path(__file__).resolve().parent / 'office_assets'
 TEMPLATE = Path(__file__).resolve().parent / 'office_3d.html'
 TYPES = {'.js': 'application/javascript', '.glb': 'model/gltf-binary'}
+# Synthetic staff portraits are separate from private uploaded photos.
+# Serve both only through the existing authenticated photo endpoint.
+PORTRAITS = ASSETS / 'portraits'
 
 
 def _state(session=None):
@@ -612,10 +616,12 @@ def _photo_table(c):
 
 
 def photo(key):
-    """(mime, bytes, version) of a manager's photo: an uploaded one, else STAFF_PHOTO_<KEY> (base64 JPEG) from the server
-    settings; None when there is none."""
+    """Prefer a private uploaded photo, then the server setting, then a generated avatar."""
     import base64
+    import hashlib
     import os
+    if key not in DEPARTMENTS:
+        return None
     try:
         from app.storage import db
         with db() as c:
@@ -631,8 +637,14 @@ def photo(key):
             data = base64.b64decode(raw)
             return ('image/png' if data[:4] == b'\x89PNG' else 'image/jpeg'), data, 'env' + str(len(raw))
         except ValueError:
-            return None
-    return None
+            pass
+    # Fictional headshots are only a default; never replace an uploaded image
+    # or store generated artwork in the staff_photos database.
+    try:
+        data = (PORTRAITS / (key + '.jpg')).read_bytes()
+    except OSError:
+        return None
+    return 'image/jpeg', data, 'generated-' + hashlib.sha256(data).hexdigest()[:12]
 
 
 def photo_version(key):
@@ -641,6 +653,18 @@ def photo_version(key):
     except Exception:
         return ''
     return got[2] if got else ''
+
+
+def portrait_markup(key):
+    """Portrait for the compact office card view, using the same private endpoint."""
+    version = photo_version(key)
+    if not version:
+        return ''
+    label = 'صورة تمثيلية مولّدة' if version.startswith('generated-') else 'صورة الموظف'
+    name = html.escape(DEPARTMENTS[key].get('person', ''), quote=True)
+    from urllib.parse import quote
+    return (f'<img class="staff-portrait" src="/office/api/photo/{quote(key, safe="")}?v={quote(version, safe="")}"'
+            f' alt="{name} — {label}" title="{label}" width="72" height="72">')
 
 
 def square_jpeg(data, size=320):
@@ -773,7 +797,8 @@ def office(request: Request):
     cards = ''
     for key, d in DEPARTMENTS.items():
         kpis = ''.join(f'<div class="kpi"><span>{e(label)}</span><b>{"—" if v is None else e(str(v))}</b></div>' for label, v in snapshot(key))
-        cards += (f'<div class="card"><h2>{d["icon"]} {e(d["name"])}</h2><div class="muted">{e(d["manager"])} — {e(d["role"])}</div>'
+        cards += (f'<div class="card"><div class="staff-heading">{portrait_markup(key)}<div><h2>{d["icon"]} {e(d["name"])}</h2>'
+                  f'<div class="staff-name">{e(d.get("person", ""))}</div></div></div><div class="muted">{e(d["manager"])} — {e(d["role"])}</div>'
                   f'{kpis}<a class="btn" href="/office/{key}">تحدث مع {e(d["manager"])}</a></div>')
     body = ('<p><a href="/office">← المكتب ثلاثي الأبعاد</a> · <a href="/dashboard">النظام</a></p><h1>🏢 المكتب الافتراضي — آفاق طويق</h1>'
             '<p class="muted">كل قسم له مدير يعمل بأدوات قسمه فقط. تقدر تكلمه هنا أو على واتساب: «مدير المالية: …»، '
@@ -795,7 +820,8 @@ def department_page(key: str, request: Request):
                  f'{e(m["created_at"].astimezone(RIYADH).strftime("%d/%m %H:%M"))}</span>\n{e(m["command"])}</div>'
                  f'<div class="msg him">{e(m["reply"])}</div>')
     kpis = ''.join(f'<div class="kpi"><span>{e(label)}</span><b>{"—" if v is None else e(str(v))}</b></div>' for label, v in snapshot(key))
-    body = (f'<p><a href="/office">← المكتب الافتراضي</a></p><h1>{d["icon"]} {e(d["manager"])}</h1>'
+    body = (f'<p><a href="/office">← المكتب الافتراضي</a></p><div class="staff-heading">{portrait_markup(key)}'
+            f'<div><h1>{d["icon"]} {e(d["manager"])}</h1><div class="staff-name">{e(d.get("person", ""))}</div></div></div>'
             f'<p class="muted">{e(d["role"])}</p><div class="grid"><div class="card"><h2>أرقام القسم الآن</h2>{kpis}</div>'
             f'<div class="card"><h2>اكتب لمدير القسم</h2><form method="post" action="/office/{key}">'
             f'<input type="hidden" name="csrf" value="{e(session.get("csrf") or "")}">'
