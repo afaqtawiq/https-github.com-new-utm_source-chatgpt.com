@@ -68,16 +68,11 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { officeLayout, officeContains, localWalk, createOfficeDecor, WALL_Z, SIDE_WALK, WING_LEFT, MEETING_ENTRY_X, MEETING_Z } from 'three/addons/office/RoomDecor.js';
 
 const CFG = JSON.parse(document.getElementById('config').textContent);
 const COLORS = {clearance:0x3b82f6, transport:0xf59e0b, containers:0x06b6d4, finance:0x22c55e, sales:0xec4899, service:0xa855f7, email:0xef4444, admin:0x94a3b8, exchange:0x14b8a6, archive:0x8b5cf6};
-// Every manager has a private glass office: five along the back wall (أمجد's is the fifth), four along the front, a corridor between them.
-const OFFICE_X = [-12, -7.5, -3, 1.5], OFFICE_W = 4.5, BACK_Z = -5, FRONT_Z = 5.2, WALL_Z = 1.3;
-const DESKS_FALLBACK = [[10.5, BACK_Z], [10.5, FRONT_Z]];
-const DESKS = {clearance:[OFFICE_X[0], BACK_Z], transport:[OFFICE_X[1], BACK_Z], containers:[OFFICE_X[2], BACK_Z], finance:[OFFICE_X[3], BACK_Z],
-  sales:[OFFICE_X[0], FRONT_Z], service:[OFFICE_X[1], FRONT_Z], admin:[OFFICE_X[2], FRONT_Z], email:[OFFICE_X[3], FRONT_Z],
-  exchange:[6, BACK_Z], archive:[6, FRONT_Z]};
-const MEETING = new THREE.Vector3(10.5, 0, 3);
+const layout = officeLayout(CFG.departments), DESKS = layout.desks;
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 // ---------- renderer / camera ----------
@@ -85,59 +80,29 @@ const host = document.getElementById('scene');
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.outputColorSpace = THREE.SRGBColorSpace; host.appendChild(renderer.domElement);
+renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.04; host.appendChild(renderer.domElement);
 const labels = new CSS2DRenderer({element: document.getElementById('labels')}); labels.setSize(innerWidth, innerHeight);
-const scene = new THREE.Scene(); scene.background = new THREE.Color(0xdfe7ee); scene.fog = new THREE.Fog(0xdfe7ee, 40, 80);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0xe5e3de);
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 200);
-const persp = {pos: new THREE.Vector3(-2, 12, 20), target: new THREE.Vector3(-1, 0.5, 0)};
-const overhead = {pos: new THREE.Vector3(-1, 34, 0.01), target: new THREE.Vector3(-1, 0, 0)};
+const persp = {pos: new THREE.Vector3(layout.centerX-1, 17, Math.max(27, layout.width*.78)), target: new THREE.Vector3(layout.centerX, 0.6, 0)};
+const overhead = {pos: new THREE.Vector3(layout.centerX, Math.max(38, layout.width*1.15), 0.01), target: new THREE.Vector3(layout.centerX, 0, 0)};
 if (innerWidth < innerHeight) {   // phone held upright: look along the room's long side
-  camera.fov = 62; camera.updateProjectionMatrix(); persp.pos.set(-26, 18.5, 0.5); persp.target.set(-4.5, 0, 0);
-  overhead.pos.set(-1, 52, 0.01);
+  camera.fov = 62; camera.updateProjectionMatrix(); persp.pos.set(layout.centerX-Math.max(29,layout.width*.9), 26, 10); persp.target.set(layout.centerX, 0, 0);
+  overhead.pos.set(layout.centerX, Math.max(64, layout.width/(innerWidth/innerHeight)), 0.01);
 }
 camera.position.copy(persp.pos);
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.copy(persp.target); controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2.1; controls.minDistance = 6; controls.maxDistance = 45;
+controls.target.copy(persp.target); controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2.1; controls.minDistance = 6; controls.maxDistance = Math.max(90,overhead.pos.y+10);
 
 // ---------- light ----------
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7a66, 1.1));
-const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(-8, 18, -14); sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, {left:-20, right:20, top:15, bottom:-15}); scene.add(sun);
+scene.add(new THREE.HemisphereLight(0xffffff, 0xb1a58f, 1.65));
+const sun = new THREE.DirectionalLight(0xfff5e6, 2.0); sun.position.set(layout.centerX-8, 22, -14); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, {left:-layout.width*.75, right:layout.width*.75, top:23, bottom:-23}); sun.target.position.set(layout.centerX,0,0); sun.shadow.normalBias=.025; scene.add(sun, sun.target);
 
-// ---------- room ----------
+// ---------- architecture and private offices ----------
 const mat = (c, o = {}) => new THREE.MeshStandardMaterial(Object.assign({color:c, roughness:.85}, o));
-const box = (w, h, d, m, x, y, z, shadow = true) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(x, y, z); b.castShadow = shadow; b.receiveShadow = true; scene.add(b); return b; };
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 20), mat(0xb88a5a, {roughness:.7})); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
-for (let i = -14; i <= 14; i += 1.2) box(0.02, 0.005, 20, mat(0xa47648), i, 0.003, 0, false);       // wood planks
-box(30, 4.2, 0.3, mat(0xeef1f3), 0, 2.1, -10); const leftWall = box(0.3, 4.2, 20, mat(0xc9c2b8), -15, 2.1, 0); if (innerWidth < innerHeight) leftWall.visible = false; box(0.3, 4.2, 20, mat(0xeef1f3), 15, 2.1, 0);
-const glass = mat(0x9cc8ee, {roughness:.1, metalness:.1, transparent:true, opacity:.55, emissive:0x4a80b0, emissiveIntensity:.25});
-for (let x = -12; x <= 6; x += 4.5) { box(3.6, 2.6, 0.06, glass, x, 2.1, -9.82, false); box(3.8, 0.12, 0.1, mat(0x222831), x, 3.45, -9.8); box(3.8, 0.12, 0.1, mat(0x222831), x, 0.75, -9.8); box(0.1, 2.8, 0.1, mat(0x222831), x, 2.1, -9.78); }
-// meeting room (glass walls, long table, chairs)
-box(0.08, 3.2, 6, glass, 7, 1.6, 2, false); box(0.12, 3.2, 0.12, mat(0x222831), 7, 1.6, 5, false); box(6.6, 3.2, 0.08, glass, 10.8, 1.6, -1, false);
-box(6, 0.02, 8.4, mat(0x2f6f6a), 10.8, 0.01, 3.5, false);
-box(4.6, 0.08, 1.6, mat(0x5b3a24), 10.5, 0.76, 3); box(0.16, 0.74, 0.16, mat(0x333), 8.6, 0.37, 3); box(0.16, 0.74, 0.16, mat(0x333), 12.4, 0.37, 3);
-const seats = [];
-for (let i = 0; i < 4; i++) { seats.push(new THREE.Vector3(8.8 + i * 1.15, 0, 1.6)); seats.push(new THREE.Vector3(8.8 + i * 1.15, 0, 4.4)); }
-seats.forEach(s => { const back = s.z > 3 ? 1 : -1; box(0.55, 0.08, 0.5, mat(0x1f2937), s.x, 0.46, s.z + back * 0.15); box(0.55, 0.6, 0.08, mat(0x1f2937), s.x, 0.8, s.z + back * 0.42); });
-const screenTv = box(2.6, 1.5, 0.06, mat(0x0b1620, {emissive:0x1e3a5f, emissiveIntensity:.6}), 10.5, 2.2, -0.9, false);
-// plants, shelves, cooler
-const plant = (x, z, s = 1) => { box(0.5 * s, 0.5 * s, 0.5 * s, mat(0xf1f1f1), x, 0.25 * s, z); const l = new THREE.Mesh(new THREE.SphereGeometry(0.55 * s, 10, 8), mat(0x3f8f3a)); l.position.set(x, 0.95 * s, z); l.castShadow = true; scene.add(l); };
-plant(13.8, -9.2, 1.2); plant(3.9, 9.4);
-// corridor lounge (sofa + coffee table) where people take a break
-box(1.9, 0.42, 0.8, mat(0x334155), 5.2, 0.21, 8.9); box(1.9, 0.55, 0.18, mat(0x334155), 5.2, 0.6, 9.3); box(0.9, 0.35, 0.6, mat(0x6b4a32), 5.2, 0.18, 7.7);
-const LOUNGE = new THREE.Vector3(5.2, 0, 7.1);
-box(0.5, 1.2, 0.5, mat(0xdfe6ee), 6.5, 0.6, 9.4); box(0.35, 0.45, 0.35, mat(0x7cc4ff, {transparent:true, opacity:.8}), 6.5, 1.45, 9.4);
-const COOLER = new THREE.Vector3(6.5, 0, 8.4);
-
-// ---------- private offices ----------
-const deskMat = mat(0x6b4a32, {roughness:.55}), frameMat = mat(0x2b3138, {metalness:.5, roughness:.4});
-const officeGlass = mat(0xcfe6f5, {roughness:.08, metalness:.1, transparent:true, opacity:.22, depthWrite:false});
-const post = (x, z, h = 2.6) => box(0.08, h, 0.08, frameMat, x, h / 2, z, false);
-const pane = (w, x, z, alongX, color) => {            // glass pane + frosted band in the department colour + top rail
-  box(alongX ? w : 0.04, 2.5, alongX ? 0.04 : w, officeGlass, x, 1.27, z, false);
-  box(alongX ? w : 0.05, 0.16, alongX ? 0.05 : w, mat(color, {transparent:true, opacity:.55}), x, 1.15, z, false);
-  box(alongX ? w : 0.08, 0.08, alongX ? 0.08 : w, frameMat, x, 2.56, z, false);
-};
+const decor = createOfficeDecor(scene, layout, {maxAnisotropy:renderer.capabilities.getMaxAnisotropy()});
+const seats = decor.seats;
 const SIGNS = {};
 function signTexture(name, title, icon, color, img) {
   const c = document.createElement('canvas'); c.width = 512; c.height = 128; const g = c.getContext('2d');
@@ -164,38 +129,14 @@ function setSignPhoto(d) {
   im.src = url;
 }
 function buildOffice(d) {
-  const [x, z] = DESKS[d.key], back = z < 0, color = COLORS[d.key], hex = '#' + color.toString(16).padStart(6, '0');
-  const x0 = x - OFFICE_W / 2, x1 = x + OFFICE_W / 2, zw = back ? -WALL_Z : WALL_Z, zFar = back ? -10 : 10, door = x + 1.45;
-  // floor finish + rug
-  box(OFFICE_W - 0.1, 0.015, Math.abs(zFar - zw) - 0.1, mat(0x8f6a46, {roughness:.6}), x, 0.008, (zw + zFar) / 2, false);
-  box(2.8, 0.02, 2.2, mat(color, {roughness:.95}), x, 0.02, z, false);
-  // side partitions (shared ones are drawn twice at the same spot: harmless) and the corridor wall with a door
-  for (const sx of [x0, x1]) { pane(Math.abs(zFar - zw), sx, (zw + zFar) / 2, false, color); post(sx, zw); }
-  pane(door - 0.5 - x0, (x0 + door - 0.5) / 2, zw, true, color); pane(x1 - (door + 0.5), (door + 0.5 + x1) / 2, zw, true, color);
-  post(door - 0.5, zw); post(door + 0.5, zw); box(1.08, 0.12, 0.1, frameMat, door, 2.2, zw, false);
-  const leaf = box(0.04, 2.1, 0.95, officeGlass, door - 0.5 + 0.02, 1.07, zw + (back ? 0.5 : -0.5), false);   // door left open
-  // name plate above the door, readable from the corridor (and from the camera for the front row)
+  const [x, z] = DESKS[d.key], hex = '#' + COLORS[d.key].toString(16).padStart(6, '0');
+  decor.privateOffice(x,z);
+  const zw = z < 0 ? -WALL_Z : WALL_Z;
   const tex = signTexture(d.person || d.manager, d.manager, d.icon || '', hex); SIGNS[d.key] = tex; setSignPhoto(d);
-  for (const side of [1, -1]) {
-    const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.45), new THREE.MeshBasicMaterial({map: tex}));
-    plate.position.set(x - 0.55, 2.3, zw + side * 0.06); plate.rotation.y = side > 0 ? 0 : Math.PI; scene.add(plate);
+  for (const side of [1,-1]) {
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.8,.45), new THREE.MeshBasicMaterial({map:tex,toneMapped:false}));
+    plate.position.set(x-.55,2.30,zw+side*.06); plate.rotation.y = side > 0 ? 0 : Math.PI; scene.add(plate);
   }
-  // executive desk, monitor, laptop, papers, lamp
-  box(2.0, 0.07, 0.95, deskMat, x, 0.76, z + 0.35); box(0.07, 0.73, 0.9, deskMat, x - 0.95, 0.37, z + 0.35); box(0.07, 0.73, 0.9, deskMat, x + 0.95, 0.37, z + 0.35);
-  box(1.9, 0.5, 0.05, deskMat, x, 0.45, z + 0.78);
-  const scr = box(0.62, 0.38, 0.03, mat(0x0b1220, {emissive:color, emissiveIntensity:.35}), x - 0.62, 1.06, z + 0.5); scr.rotation.y = 0.5;
-  box(0.05, 0.22, 0.05, frameMat, x - 0.64, 0.9, z + 0.54); box(0.45, 0.03, 0.32, mat(0xb8bec6, {metalness:.6, roughness:.3}), x + 0.45, 0.81, z + 0.3);
-  box(0.3, 0.02, 0.22, mat(0xf8fafc), x - 0.7, 0.8, z + 0.25); box(0.03, 0.3, 0.03, frameMat, x + 0.82, 0.94, z + 0.6); box(0.16, 0.1, 0.16, mat(0xfde68a, {emissive:0xfbbf24, emissiveIntensity:.5}), x + 0.82, 1.1, z + 0.6);
-  // manager chair (high back) and a guest chair across the desk
-  box(0.6, 0.1, 0.55, mat(0x111827), x, 0.47, z - 0.42); box(0.6, 0.85, 0.1, mat(0x111827), x, 0.95, z - 0.72); box(0.08, 0.42, 0.08, frameMat, x, 0.21, z - 0.42);
-  box(0.5, 0.08, 0.45, mat(0x475569), x + 0.3, 0.45, z + 1.35); box(0.5, 0.5, 0.07, mat(0x475569), x + 0.3, 0.72, z + 1.58);
-  // shelf / cabinet against the far wall, plant, wall frame
-  const shelfH = back ? 1.9 : 0.85, sz = zFar + (back ? 0.35 : -0.35);      // tall bookcase at the back, low credenza at the front (keeps the view open)
-  box(1.6, shelfH, 0.4, mat(0x5b3a24), x - 1.2, shelfH / 2, sz);
-  for (let y = 0.45; y < shelfH; y += 0.45) box(1.5, 0.04, 0.36, mat(0x3b2a1e), x - 1.2, y, sz, false);
-  for (let i = 0; i < 5; i++) box(0.1, 0.3, 0.26, mat([0x1e3a8a, 0x991b1b, 0x065f46, 0xb45309, 0x334155][i]), x - 1.75 + i * 0.22, shelfH + (back ? -0.62 : 0.15), sz, false);
-  plant(x1 - 0.45, zFar + (back ? 0.45 : -0.45), 0.9);
-  box(0.9, 0.6, 0.03, mat(color, {roughness:.4}), x + 0.9, 1.75, zFar + (back ? 0.17 : -0.17), false);
 }
 
 // ---------- people (real 3D humans, CC0 "Ultimate Animated Character Pack" by Quaternius) ----------
@@ -305,13 +246,12 @@ function standUp(p, then) {
 }
 
 function build() {
-  // 15 Dec 2026: a new department without a desk stopped the whole office on «جاري تجهيز المكتب» — give it a spare desk.
   for (const d of CFG.departments) {
-    if (!DESKS[d.key]) DESKS[d.key] = DESKS_FALLBACK.shift() || [14, 0];
     if (COLORS[d.key] === undefined) COLORS[d.key] = 0x64748b;
     if (!LOOK[d.key]) LOOK[d.key] = /female/.test(d.model || '') ? {skin: 0xd6a27e, hijab: 0x2b2b30} : {skin: 0xc68a5f, ghutra: 'white'};
   }
   for (const d of CFG.departments) buildOffice(d);
+  decor.finish();
   for (const d of CFG.departments) {
     const [x, z] = DESKS[d.key]; const p = makePerson(d);
     p.home = new THREE.Vector3(x, 0, z); p.root.position.copy(p.home); scene.add(p.root);   // the sit animation leans back onto the chair
@@ -323,7 +263,7 @@ function build() {
     people[d.key] = p; sitDown(p, true); renderTag(p);
   }
   const l = document.getElementById('loading'); l && l.remove();
-  window.__office = {camera, controls, people, scene, THREE};
+  window.__office = {camera, controls, people, scene, THREE, layout, decor};
 }
 const photoUrl = d => '/office/api/photo/' + encodeURIComponent(d.key) + '?v=' + encodeURIComponent(d.photo || '');
 const photoTitle = d => String(d.photo || '').startsWith('generated-') ? 'صورة تمثيلية مولّدة' : 'صورة الموظف';
@@ -350,7 +290,12 @@ function renderTag(p, bubble) {
 
 // ---------- walking ----------
 function walkTo(p, points, then) {
-  standUp(p, () => { p.path = points.map(v => v.clone()); p.then = then; play(p, 'Walk'); renderTag(p); });
+  clearTimeout(p.breakTimer); p.breakTimer = null; p.path = []; p.then = null;
+  const token = p.motionEpoch = (p.motionEpoch || 0) + 1;
+  standUp(p, () => {
+    if (p.motionEpoch !== token) return;
+    p.path = points.map(v => v.clone()); p.then = then; play(p, 'Walk'); renderTag(p);
+  });
 }
 function step(p, dt) {
   if (!p.path.length) return;
@@ -361,35 +306,61 @@ function step(p, dt) {
   const want = Math.atan2(dir.x, dir.z); let diff = want - p.root.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
   p.root.rotation.y += diff * Math.min(1, dt * 8);
 }
-const AISLE_Z = 0, V = (x, z) => new THREE.Vector3(x, 0, z);
-// Back-row people go around their desk's side; front-row people step straight into the aisle.
-function leave(p) { const h = p.home; return [V(h.x + 1.45, h.z), V(h.x + 1.45, AISLE_Z)]; }       // out through the office door
-function arrive(p) { const h = p.home; return [V(h.x + 1.45, AISLE_Z), V(h.x + 1.45, h.z), h.clone()]; }
+const AISLE_Z = 0, V = (x,z) => new THREE.Vector3(x,0,z);
+function leave(p) {
+  const h = p.home, pos = p.root.position;
+  if (!officeContains(h,pos.x,pos.z)) return [V(pos.x,AISLE_Z)];
+  return [V(h.x+SIDE_WALK,pos.z),V(h.x+SIDE_WALK,AISLE_Z)];
+}
+function arrive(p) {
+  const h = p.home;
+  return [V(h.x+SIDE_WALK,AISLE_Z),V(h.x+SIDE_WALK,h.z),h.clone()];
+}
 function faceFront(p) { p.root.rotation.y = 0; }
-function backToDesk(p) { p.away = false; sitDown(p); renderTag(p); }
+function backToDesk(p) { p.root.position.copy(p.home); p.away=false; sitDown(p); renderTag(p); }
 let meeting = false;
 function wander(p, dt) {
   if (meeting || p.busy || p.path.length || p.away || current === p.key) return;
   p.next -= dt; if (p.next > 0) return;
-  p.next = 35 + Math.random() * 50; p.away = true;
-  const spot = Math.random() < .5 ? COOLER.clone() : LOUNGE.clone();
-  walkTo(p, [...leave(p), V(spot.x, AISLE_Z), spot], () => setTimeout(() => {
-    if (meeting) return; walkTo(p, [V(spot.x, AISLE_Z), ...arrive(p)], () => backToDesk(p)); }, 3000));
+  p.next = 20 + Math.random()*30; p.away = true;
+  const {out,back} = localWalk(p.home,Math.random()<.5);
+  walkTo(p,out.map(([x,z])=>V(x,z)),()=>{
+    p.breakTimer = setTimeout(()=>{
+      p.breakTimer=null;
+      if (meeting) return;
+      walkTo(p,back.map(([x,z])=>V(x,z)),()=>backToDesk(p));
+    },2200);
+  });
 }
 
-// ---------- meeting ----------
+// ---------- requested team meeting (the only automatic cross-office trip) ----------
+function seatApproach(s) { return s.z + (s.z > MEETING_Z ? .70 : -.70); }
+function returnFromMeeting(p) {
+  const pos = p.root.position, h = p.home;
+  if (officeContains(h,pos.x,pos.z)) return [V(h.x+SIDE_WALK,pos.z),V(h.x+SIDE_WALK,h.z),h.clone()];
+  if (pos.x >= WING_LEFT && pos.z < -WALL_Z) {
+    const behind = pos.z + (pos.z > MEETING_Z ? .70 : -.70);
+    return [V(pos.x,behind),V(MEETING_ENTRY_X,behind),V(MEETING_ENTRY_X,AISLE_Z),...arrive(p)];
+  }
+  return [V(pos.x,AISLE_Z),...arrive(p)];
+}
 document.getElementById('meeting').onclick = async () => {
   const btn = document.getElementById('meeting');
   if (meeting && !(panel.classList.contains('open') && current === null)) { openPanel(null); return; }
-  if (meeting) { meeting = false; btn.textContent = '👥 اجتماع الفريق';
-    Object.values(people).forEach(p => { const s = p.seat || V(7.7, 6.6);
-      walkTo(p, [V(7.7, s.z), V(7.5, 6.6), V(6, 6.6), V(6, AISLE_Z), ...arrive(p)], () => backToDesk(p)); });
-    return; }
-  meeting = true; btn.textContent = '↩️ إنهاء الاجتماع';
-  Object.values(people).forEach((p, i) => { const s = seats[i % seats.length]; p.seat = s; p.away = true;
-    const start = p.root.position.distanceTo(p.home) < 0.2 ? leave(p) : [V(p.root.position.x, AISLE_Z)];
-    walkTo(p, [...start, V(6, AISLE_Z), V(6, 6.6), V(7.5, 6.6), V(7.7, s.z), s.clone()],
-      () => { p.root.rotation.y = s.z > 3 ? Math.PI : 0; p.seated = true; play(p, 'SitDown', {once: true}); renderTag(p); }); });
+  if (meeting) {
+    meeting=false; btn.textContent='👥 اجتماع الفريق';
+    Object.values(people).forEach(p=>walkTo(p,returnFromMeeting(p),()=>backToDesk(p)));
+    return;
+  }
+  meeting=true; btn.textContent='↩️ إنهاء الاجتماع';
+  Object.values(people).forEach((p,i)=>{
+    const s = seats[i % seats.length]; p.seat=s; p.away=true;
+    const pos = p.root.position;
+    const start = pos.x>=WING_LEFT && pos.z < -WALL_Z ?
+      [V(MEETING_ENTRY_X,pos.z),V(MEETING_ENTRY_X,AISLE_Z)] : leave(p);
+    walkTo(p,[...start,V(MEETING_ENTRY_X,AISLE_Z),V(MEETING_ENTRY_X,seatApproach(s)),V(s.x,seatApproach(s)),s.clone()],
+      ()=>{p.root.rotation.y=s.z>MEETING_Z?Math.PI:0; p.seated=true; play(p,'SitDown',{once:true}); renderTag(p);});
+  });
   openPanel(null);
   try { const r = await fetch('/office/api/report'); const data = await r.json(); addMsg('him', data.text, 'اجتماع الأقسام', '#22c55e'); }
   catch (e) { addMsg('him', 'تعذر جلب أرقام الأقسام الآن.', 'اجتماع الأقسام'); }
