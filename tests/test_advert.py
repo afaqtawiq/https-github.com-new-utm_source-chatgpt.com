@@ -103,3 +103,18 @@ def test_real_montage_two_formats_has_voice_video_and_bounded_duration(tmp_path,
         assert any(s['codec_type']=='audio' and s['codec_name']=='aac' for s in meta['streams'])
         assert len(item['data']) < r.MAX_EXPORT
         assert (item['width'],item['height']) == r.SIZES[ratio]
+
+
+def test_caption_phrases_and_original_music(tmp_path):
+    phrases = r.narration_captions('شُحْنَتُكَ مِنَ الميناء إلى مستودعك مع آفاق طويق', 4.0)
+    assert len(phrases) == 2 and phrases[0][1] == 0 and phrases[-1][2] == 4.0
+    assert phrases[0][2] == phrases[1][1] and 'شُ' not in phrases[0][0]
+    for ratio in r.SIZES:
+        image = Image.open(io.BytesIO(r.subtitle_image(ratio, phrases[0][0])))
+        assert image.mode == 'RGBA' and image.width < r.SIZES[ratio][0]
+    import wave
+    bed = tmp_path/'bed.wav'
+    r.sound_bed(bed, 3)
+    with wave.open(str(bed)) as audio:
+        assert audio.getframerate() == 22050 and audio.getnframes() == 66150
+        assert any(audio.readframes(22050))
