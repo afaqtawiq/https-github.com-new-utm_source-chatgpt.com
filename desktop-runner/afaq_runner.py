@@ -414,11 +414,13 @@ class Task:
         if (files.size) text = (text ? text + '\\n' : '') + Array.from(files).filter(f => !text.includes(f)).join('\\n');
         text = text.trim();
         const media = (files.size || row.querySelector('img[src^="blob:"], [data-icon="audio-play"], [data-icon^="document"]')) ? 1 : 0;
-        if (!text && !media) continue;
-        if (!meta && !media) continue;
-        const voice = row.querySelector('[data-icon="audio-play"], [data-icon="ptt-status"], [data-icon*="ptt"], [aria-label*="رسالة صوتية"], [aria-label*="Voice message"]') ? 1 : 0;
+        const isVoice = row.querySelector('[data-icon*="audio"], [data-icon*="ptt"], [role="slider"], [aria-label*="صوت"], [aria-label*="Voice"], [aria-label*="voice"], audio');
+        if (!text && !media && !isVoice) continue;
+        if (!meta && !media && !isVoice) continue;
+        // 15 Dec 2026: voice notes were not seen at all (no caption, no «[time] sender:» line) — any player sign counts.
+        const voice = row.querySelector('[data-icon*="audio"], [data-icon*="ptt"], [role="slider"], [aria-label*="صوت"], [aria-label*="Voice"], [aria-label*="voice"], audio') ? 1 : 0;
         const mine = (row.closest('.message-out') || row.querySelector('.message-out')) ? 1 : 0;
-        out.push({id: row.getAttribute('data-id'), meta: meta ? meta.getAttribute('data-pre-plain-text') : '', text, media, voice, mine});
+        out.push({id: row.getAttribute('data-id'), meta: meta ? meta.getAttribute('data-pre-plain-text') : '', text, media: (media || voice) ? 1 : 0, voice, mine});
       }
       return out;
     }"""
@@ -512,6 +514,15 @@ class Task:
             if any(v in name for v in (self.params.get('voice_groups') or [])):
                 self.wa_fetch_voices(page, name, msgs[-5:])
             result.append({'group': name, 'messages': msgs[-60:]})
+            try:  # clear a search typed for this group, so the next group is looked up in the full chat list
+                box = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
+                if box.count() and (box.inner_text(timeout=2000) if box.get_attribute('contenteditable') else box.input_value(timeout=2000)).strip():
+                    box.click(timeout=3000)
+                    page.keyboard.press('Control+A')
+                    page.keyboard.press('Backspace')
+                    self.wait(page, 1)
+            except Exception:
+                pass
             self.step('📖 قرأت ' + str(len(msgs[-60:])) + ' رسالة من قروب «' + name + '»')
         if not result:
             raise ValueError('ما لقيت أي قروب من القروبات المطلوبة في واتساب ويب.')

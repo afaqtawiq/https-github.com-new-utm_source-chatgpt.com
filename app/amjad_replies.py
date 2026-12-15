@@ -23,7 +23,8 @@ PROMPT = """رسالة جديدة في قروب واتساب «{group}» من «
 «{text}»
 
 أنت أمجد، محاسب حسابات الشدريسي، وترد في القروب نفسه. رد فقط إذا الرسالة موجهة لك أو تسأل عن شيء من حسابات الشدريسي
-(رصيد الجنيه، حوالة، سعر الريال اليوم، الكشف، مبيعات أو سداد عميل، أو تطلب تسجيل عملية). إذا كانت سلامًا عابرًا أو كلامًا بين
+(رصيد الجنيه، حوالة، سعر الريال اليوم، الكشف، مبيعات أو سداد عميل، أو تطلب تسجيل عملية). وإذا ذُكر اسمك (أمجد) أو كانت
+سؤالًا عن الحسابات فرد دائمًا ولا تكتب SKIP. إذا كانت سلامًا عابرًا أو كلامًا بين
 الأعضاء أو لا تحتاج ردًا منك فاكتب كلمة SKIP فقط. ردك يُرسل كما هو في القروب: قصير (سطر إلى ثلاثة)، بالعامية المهذبة، الأرقام
 من أداة shadrisi فقط بلا تخمين، ولا تذكر توزيع الأرباح بين الشركاء إلا إذا سُئلت عنه صراحة. إذا طلب تسجيل عملية فقل إنها
 ستُسجل تلقائيًا من رسالته إذا كانت كاملة، أو اذكر الناقص منها."""
@@ -55,6 +56,8 @@ def candidates(name, messages, seen, parse_meta, now=None):
             continue
         text = str(m.get('text') or '').strip()
         if not text and not m.get('audio'):
+            if m.get('voice'):
+                print('AMJAD_VOICE_NO_AUDIO', mid[-24:], flush=True)
             continue
         out.append({'id': mid, 'who': who or '', 'text': text, 'audio': m.get('audio') or '', 'voice': bool(m.get('voice'))})
     return out
@@ -134,5 +137,6 @@ def handle(group, items):
         with db() as c:
             c.execute('UPDATE amjad_group_replies SET status=%s, reply=%s, task_id=%s WHERE message_id=%s',
                       (status[:40], reply[:2000], tid, it['id']))
-        print('AMJAD_REPLY', group[:30], status, 'voice' if it['audio'] else 'text', flush=True)
+        print('AMJAD_REPLY', group[:30], status, 'voice' if it['audio'] else 'text', '«' + it['text'][:50].replace('\n', ' ') + '»',
+              ('→ ' + reply[:60].replace('\n', ' ')) if reply else '', flush=True)
     return done

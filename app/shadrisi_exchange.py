@@ -35,7 +35,7 @@ OTHERS = ('أمل عبدالعزيز', 'فهد عبدالعزيز', 'آية مح
 # The agent's number is a WhatsApp Business App (coexistence) number: the Zernio API cannot see its groups, so the
 # groups are read and written through WhatsApp Web on the work computer (owner, 13 Dec 2026).
 # Owner (14 Dec 2026): «عايز امجد يقرا قروبات العمل التلاتة».
-READ_GROUPS = ('حسابات الشدريسي', 'تحاويل شدر', 'حسابات تحاويل الشدريسي', 'حسابات تحاويل شدر')
+READ_GROUPS = ('حسابات الشدريسي', 'تحاويل شدر', 'حسابات تحاويل الشدريسي')
 # Owner, 14 Dec 2026: «قروب abid بيترسل فيه كل شي وموظفة المالية ما تعرف اي شي وتسجل البيان علي عمران — القروب فاتح في
 # واتساب الوكيل». Zernio does not see groups (coexistence), so the WhatsApp Web read covers the Abid group too: every
 # declaration number written there is marked Abid Fast Cargo by group_watch.store → billing_rules.mark_from_group.
