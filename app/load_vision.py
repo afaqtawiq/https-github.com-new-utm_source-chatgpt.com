@@ -448,6 +448,7 @@ async def handle_pdf(c, payload, sender, index):
         from app import statement_import as si
         got = await media_bytes(payload, index, {'application/pdf', 'application/octet-stream', 'binary/octet-stream', ''}
                                 | si.XLSX | si.CSV, 15 * 1024 * 1024)
+        print('WA_PDF_FETCH', '…' + str(sender)[-4:], bool(got), (len(got[0]) if got else 0), flush=True)
         if not got:
             raise ValueError('تعذر تنزيل الملف؛ أعد إرساله.')
         from app import staff_documents

@@ -113,6 +113,15 @@ async def receive(request: Request):
     metadata = p.get("metadata") or {}
     account = p.get("account") or {}
     message = p.get("message") or {}
+    try:  # 15 Dec 2026: files the owner sent never reached the archive — trace every inbound message with files
+        _att = message.get('attachments') if isinstance(message.get('attachments'), list) else []
+        if _att:
+            print('WA_IN_FILES', str(((message.get('sender') or {}).get('phoneNumber')) or '')[-4:],
+                  [(str(a.get('type') or '')[:10], str(a.get('mimeType') or '')[:30]) for a in _att if isinstance(a, dict)][:4],
+                  'dir=' + str(message.get('direction') or ''), 'standby=' + str(bool(metadata.get('standby'))),
+                  'group=' + str(bool((p.get('conversation') or {}).get('isGroup') or message.get('isGroup'))), flush=True)
+    except Exception:
+        pass
     if metadata.get("standby") or message.get("direction") in ("outbound", "outgoing"):
         return {"ok":True,"ignored":"standby_or_outbound"}
     if account.get("platform") != "whatsapp":
@@ -133,6 +142,8 @@ async def receive(request: Request):
         group_watch.capture(p)
     takeover = await takeover_inbound(p) if takeover_inbound is not None else None
     if takeover and takeover.get('held'):
+        if message.get('attachments'):
+            print('WA_IN_FILES_HELD_FOR_OPERATOR', flush=True)
         return {'ok': True, 'held_for_operator': True, 'automatic_retry_of_send': False}
     # Overwrite any webhook-supplied value; only the database snapshot grants scope.
     p.pop('_takeover_generation', None)
@@ -147,6 +158,8 @@ async def receive(request: Request):
         elif queued is not None:
             return queued
     attachments = message.get('attachments')
+    if isinstance(attachments, list) and attachments:
+        print('WA_IN_FILES_ROUTE', 'queued=' + str(queued)[:80], 'takeover=' + str(bool(takeover)), flush=True)
     if queued is not None and queued.get('team_agent') is True and isinstance(attachments, list) and attachments:
         # Team documents (PDFs, photos) take minutes to read: the provider gives up after ~5 s (499) and a restart
         # used to roll the whole message back (owner, 25 Nov 2026: Promate documents never reached Faisal).
