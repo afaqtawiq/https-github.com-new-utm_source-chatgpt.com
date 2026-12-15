@@ -144,6 +144,9 @@ TOOLS = [
                                                        'list': {'type': 'boolean'}}}},
     {'name': 'ask_eta_by_email', 'description': 'Email the DESTINATION SHIPPING AGENT (وكيل الوجهة / الوكيل الملاحي في جدة, e.g. GOODRICH ARABIA) asking for the ETA and the arrival notice of a B/L. The agent and its email come from the B/L the team sent or from agent = the name given, using the Jeddah shipping-agents directory. Sent from the official mailbox only after the confirmation code. Use when tracking has no confirmed arrival date, or «راسل الوكيل واسأله عن موعد الوصول».',
      'input_schema': {'type': 'object', 'properties': {'ref': {'type': 'string'}, 'agent': {'type': 'string'}}, 'required': ['ref']}},
+    {'name': 'client_docs', 'description': 'ARCHIVE of the documents of the companies that authorized Afaq (سلمى): save = keep the file this person just sent/uploaded (name = part of its file name when several were sent) under the company and the document type (سجل تجاري، شهادة ضريبية، شهادة زكاة، عنوان وطني، تفويض فسح، خطاب تفويض، هوية المفوض، رخصة، عقد…), expires = YYYY-MM-DD only if written on the document; list = documents of one company (or all companies) and what is missing; send = a copy of a company document to this chat as PDF («أبغى سجل مدى التطوير» «أرسل لي الضريبي حق Abid»).',
+     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['save', 'list', 'send']}, 'company': {'type': 'string'},
+        'doc_type': {'type': 'string'}, 'name': {'type': 'string'}, 'expires': {'type': 'string'}, 'note': {'type': 'string'}}, 'required': ['action']}},
     {'name': 'group_files', 'description': 'COLLECT the files of a WhatsApp GROUP of the agent number (e.g. «مجموعة مدى التطوير»: the customs declaration, the shipping agent invoice, payment receipts) when the manager asks to gather / read / record documents that are IN A GROUP, not in this chat. The work computer opens the group in WhatsApp Web, reads its latest messages and downloads their PDFs, Excel files and pictures (read-only, nothing is written in the group); the files are then kept as if the manager sent them and the SAME request is finished automatically with them (open the shipment invoice, record every invoice and payment…), with the answer sent to the manager. Never answer that you cannot see other groups — call this. group = the group name as written by the manager; request = the full original request to finish once the files arrive.',
      'input_schema': {'type': 'object', 'properties': {'group': {'type': 'string'}, 'request': {'type': 'string'}}, 'required': ['group', 'request']}},
     {'name': 'ask_document', 'description': 'Answer a question from a FILE (PDF, Excel, CSV, Word, image) this team member sent or uploaded in this WhatsApp chat in the last 3 days — the file is read again for the answer: arrival date/ETA, ETD, vessel, bill of lading, shipper, consignee, containers, weights, amounts, anything in it. Use it whenever the message refers to a file/document/invoice/bill/policy that was just sent («شوف لي تاريخ وصول الشحنة», «كم الوزن في الملف», «من الشاحن في البوليصة»). name = part of the file name only when the user names a specific file. You CAN read files with this tool — never say you cannot read PDFs. If the file has no arrival date but has a bill of lading or container number, also call track_shipment with it.',
@@ -1359,6 +1362,23 @@ def tool_track_shipment(c, a):
 def tool_ask_eta_by_email(c, a):
     from app import eta_inquiry
     return eta_inquiry.prepare(_clean(a.get('ref'), 40), _clean(a.get('agent'), 80), lambda action: _pending(c, action))
+
+
+def tool_client_docs(c, a):
+    from app import client_documents, staff_documents
+    chat = CHAT.get()
+    act = a.get('action')
+    try:
+        if act == 'save':
+            owner = staff_documents.SENDER.get() or (chat[0] if chat else None)
+            exp = a.get('expires') if re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(a.get('expires') or '')) else None
+            return client_documents.save(owner, a.get('company'), a.get('doc_type'), a.get('name'), exp, a.get('note'),
+                                         _member().get('name') or '')
+        if act == 'send':
+            return client_documents.send(a.get('company'), a.get('doc_type'), chat if chat and chat != OFFICE_CHAT else None)
+        return client_documents.list_text(a.get('company'))
+    except ValueError as exc:
+        return 'تعذر: ' + str(exc)
 
 
 def tool_group_files(c, a):
