@@ -76,3 +76,26 @@ def test_office_sees_files_sent_on_whatsapp(monkeypatch):
         c.execute("DELETE FROM staff_documents WHERE sender='966500009991'")
         c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةسلة%%'")
     assert 'سجل سلة الرحائب.pdf' in inbox and 'حفظت' in msg
+
+
+def test_save_recent_classifies_unnamed_files(monkeypatch):
+    try:
+        from app.storage import db
+        from app import client_documents as cd, staff_documents
+        staff_documents.init(); cd.init()
+    except Exception as exc:
+        pytest.skip(f'database unavailable: {type(exc).__name__}')
+    owner = 'office:test-sr'
+    monkeypatch.setattr(cd, '_pdf_text', lambda data: 'شهادة تسجيل في ضريبة القيمة المضافة' if b'vat' in data else 'إثبات عنوان العنوان الوطني')
+    with db() as c:
+        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةحفظ%%'")
+        c.execute("DELETE FROM staff_documents WHERE sender LIKE 'office:%%' OR sender='966500009992'")
+    staff_documents.save(owner, '', 'application/pdf', b'%PDF-1.4 vat %%EOF')
+    staff_documents.save(owner, '', 'application/pdf', b'%PDF-1.4 addr %%EOF')
+    msg = cd.save_recent(owner, 'سلة الرحائب تجربةحفظ')
+    again = cd.save_recent(owner, 'سلة الرحائب تجربةحفظ')
+    with db() as c:
+        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةحفظ%%'")
+        c.execute("DELETE FROM staff_documents WHERE sender=%s", (owner,))
+    assert 'شهادة ضريبة القيمة المضافة' in msg and 'العنوان الوطني' in msg and 'حفظت' in msg
+    assert 'محفوظ من قبل' in again

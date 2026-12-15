@@ -28,6 +28,7 @@ TYPES = (
     ('import_license', 'رخصة/سجل مستورد', r'مستورد|استيراد|import'),
     ('saber_account', 'حساب سابر', r'سابر|saber'),
     ('contract', 'عقد', r'عقد|contract'),
+    ('sfda_license', 'رخصة الغذاء والدواء', r'غذاء|غذائي|sfda|food'),
     ('bank_letter', 'خطاب بنكي/آيبان', r'بنك|ايبان|آيبان|iban'),
 )
 LABEL = {k: v for k, v, _ in TYPES}
@@ -285,3 +286,94 @@ def open_link(name):
     if len(best) > 1 and len({r['url'] for r in best}) > 1:
         return 'عندي أكثر من رابط قريب:\n' + '\n'.join(f'• {r["name"]}: {r["url"]}' for r in best[:6])
     return f'🔗 {best[0]["name"]} — اضغط لفتحه:\n{best[0]["url"]}'
+
+
+# ---------- save everything just sent, classified from the file itself (owner, 15 Dec 2026: WhatsApp files arrive unnamed) ----------
+CONTENT = (
+    ('vat_certificate', r'ضريبة\s*القيمة\s*المضافة|VAT\s*Registration|Value\s*Added\s*Tax'),
+    ('national_address', r'إثبات\s*عنوان|اثبات\s*عنوان|العنوان\s*الوطني|National\s*Address'),
+    ('sfda_license', r'رخصة\s*منشأة\s*غذائية|الغذاء\s*والدواء|Food\s*(and|&)\s*Drug|Food\s*Establishment'),
+    ('customs_license', r'رخصة\s*(مزاولة\s*)?(مهنة\s*)?التخليص|Customs\s*Broker'),
+    ('transport_license', r'رخصة\s*(نقل|النقل)|هيئة\s*النقل|Transport\s*General\s*Authority'),
+    ('zakat_certificate', r'شهادة\s*(ال)?زكاة|Zakat\s*Certificate'),
+    ('chamber_certificate', r'الغرفة\s*التجارية|Chamber\s*of\s*Commerce'),
+    ('fasah_authorization', r'تفويض|Authori[sz]ation'),
+    ('commercial_registration', r'السجل\s*التجاري|سجل\s*تجاري|Commercial\s*Regist'),
+)
+
+
+def _pdf_text(data):
+    import subprocess
+    import tempfile
+    if not data.startswith(b'%PDF'):
+        return ''
+    with tempfile.NamedTemporaryFile(suffix='.pdf') as f:
+        f.write(data)
+        f.flush()
+        try:
+            return subprocess.run(['pdftotext', '-l', '2', '-enc', 'UTF-8', f.name, '-'], capture_output=True, text=True,
+                                  timeout=30).stdout[:20000]
+        except Exception:
+            return ''
+
+
+def classify(row):
+    """The document type from its own content (text layer), then its name; AI reading only when both say nothing."""
+    text = _pdf_text(bytes(row['data'])) + ' ' + str(row.get('filename') or '')
+    for kind, pattern in CONTENT:
+        if re.search(pattern, text, re.I):
+            return kind
+    if str(row.get('filename') or '').strip():
+        kind = type_of(row['filename'])
+        if kind != 'other':
+            return kind
+    try:
+        from app import staff_documents
+        answer = staff_documents.answer(row, 'ما نوع هذا المستند الرسمي؟ أجب بكلمتين فقط من: سجل تجاري، شهادة ضريبة، شهادة زكاة، '
+                                             'عنوان وطني، رخصة الغذاء والدواء، رخصة تخليص، رخصة نقل، غرفة تجارية، تفويض، هوية، عقد، أخرى.')
+        import asyncio
+        if asyncio.iscoroutine(answer):
+            answer = asyncio.run(answer)
+        return type_of(str(answer))
+    except Exception:
+        return 'other'
+
+
+def save_recent(owner, company, minutes=180, actor=''):
+    """Every file sent in the last `minutes` and not archived yet → under `company`, each by its detected type."""
+    company = ' '.join(str(company or '').split())[:120]
+    if len(company) < 2:
+        raise ValueError('اكتب اسم الشركة صاحبة المستندات.')
+    init()
+    rows = [r for r in recent(owner, hours=max(1, int(minutes) // 60 + 1)) if
+            (r['created_at'] is None or True)]
+    import datetime as _dt
+    cutoff = utcnow() - _dt.timedelta(minutes=int(minutes))
+    rows = [r for r in rows if r['created_at'] >= cutoff]
+    if not rows:
+        return f'ما وصلني أي ملف في آخر {minutes} دقيقة. أرسل المستندات على واتساب الوكيل أو ارفعها هنا بالمشبك.'
+    out, seen = [], set()
+    with db() as c:
+        same = _find_company(c, company)
+        if same:
+            company = same['company']
+        ck = key_of(company)
+        for r in reversed(rows):  # oldest first
+            data = bytes(r['data'])
+            digest = hashlib.sha256(data).hexdigest()
+            if digest in seen:
+                continue
+            seen.add(digest)
+            if c.execute('SELECT 1 FROM client_documents WHERE company_key=%s AND sha256=%s', (ck, digest)).fetchone():
+                out.append(f'• (محفوظ من قبل) {r["filename"] or "ملف"}')
+                continue
+            kind = classify(r)
+            title = LABEL.get(kind, 'مستند')
+            fname = r['filename'] or f'{title} - {company}.pdf'
+            row = c.execute('''INSERT INTO client_documents(company,company_key,doc_type,title,filename,mime,data,sha256,note,added_by,created_at)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(company_key,sha256) DO NOTHING RETURNING id''',
+                            (company, ck, kind, title, fname, r['mime'] or '', data, digest, 'حُفظ تلقائيًا من آخر الملفات المرسلة',
+                             str(actor or '')[:80], utcnow())).fetchone()
+            if row:
+                out.append(f'• {title} (رقم {row["id"]})')
+    return f'📁 حفظت لـ{company} {sum(1 for x in out if "محفوظ من قبل" not in x)} مستند:\n' + '\n'.join(out) + '\n\n' + list_text(company)
