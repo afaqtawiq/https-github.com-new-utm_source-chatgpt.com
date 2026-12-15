@@ -19,7 +19,7 @@ import httpx
 
 from app.customs_policy import CUSTOMS_FIRST_POLICY
 
-from app import command_ai
+from app import command_ai, office_conversation
 from app import whatsapp_admin as admin
 
 MODEL = os.getenv('COMMAND_AGENT_MODEL') or os.getenv('COMMAND_AI_MODEL', 'claude-sonnet-5')
@@ -337,7 +337,7 @@ HONESTY = ('\nالصدق في الحالة (المالك 3 ديسمبر 2026: «
 
 GM_POLICY = ('\nأنت «المدير العام» لمكتب آفاق طويق، والمالك يتواصل معك أنت فقط (طلب المالك، 23 نوفمبر 2026). '
              'الموظفون تحتك: فيصل (التخليص وفسح)، خالد (النقل والسائقين)، سلطان (الحاويات والملاحة والتتبع)، نورة (المالية والكشوفات)، '
-             'ريم (المبيعات والتسويق)، لمى (خدمة العملاء)، دانة (البريد)، هند (الإدارة). '
+             'ريم (المبيعات والتسويق)، لمى (خدمة العملاء)، دانة (البريد)، هند (الإدارة)، أمجد (الشدريسي والتحاويل)، سلمى (المستندات والأرشيف). '
              'كل طلب من عمل قسم: وزّعه على الموظف المختص بأداة ask_colleague (ولأكثر من موظف إذا احتاج)، ونفّذ بنفسك ما تملك أداته مباشرة. '
              'ثم ارجع للمالك برد واحد مرتب: ✅ ما تم، 📌 النتيجة بالأرقام، ⏳ ما ينتظر قراره أو رمز «نفذ». '
              'لا تطلب من المالك أن يكلم موظفًا أو قسمًا بنفسه، ولا تنقل له ردود الموظفين حرفيًا؛ لخّصها. '
@@ -1727,7 +1727,7 @@ def tool_ask_colleague(c, a):
     if re.match(r'\s*نفذ\b', request or ''):
         return 'رموز التأكيد يكتبها المالك بنفسه؛ لا تُحوَّل لزميل.'
     if not key or not request:
-        return 'اذكر اسم الزميل (فيصل، خالد، سلطان، نورة، ريم، لمى، دانة، هند) والطلب.'
+        return 'اذكر اسم الزميل (فيصل، خالد، سلطان، نورة، ريم، لمى، دانة، هند، أمجد، سلمى) والطلب.'
     me = OFFICE.get() or {}
     if me.get('key') == key:
         return 'هذا قسمك؛ نفّذ الطلب بأدواتك.'
@@ -1954,7 +1954,7 @@ def scoped_tools():
 
 def call_model(messages, system):
     key = os.getenv('ANTHROPIC_API_KEY', '')
-    body = {'model': MODEL, 'max_tokens': 1200, 'system': system, 'tools': scoped_tools(), 'messages': messages}
+    body = {'model': MODEL, 'max_tokens': 2000 if OFFICE.get() else 1200, 'system': system, 'tools': scoped_tools(), 'messages': messages}
     with httpx.Client(timeout=float(os.getenv('COMMAND_AGENT_TIMEOUT', '100'))) as client:
         response = client.post('https://api.anthropic.com/v1/messages', json=body,
                                headers={'x-api-key': key, 'anthropic-version': '2023-06-01'})
@@ -1980,6 +1980,18 @@ def confirm_codes(text, messages):
         text += '\n\n⚠️ لم يُجهَّز أي أمر فعليًا بعد (لا يوجد رمز تأكيد) — اطلبه مرة أخرى بوضوح.'
     return text
 
+  
+def office_partial_result(messages, reason):
+    """Keep real tool results and codes if the final model answer is interrupted."""
+    tool_turns = [m['content'] for m in messages if m.get('role') == 'user' and isinstance(m.get('content'), list)
+                  and any(isinstance(item, dict) and item.get('type') == 'tool_result' for item in m['content'])]
+    if not tool_turns:
+        return None
+    last = '\n'.join(str(item.get('content') or '') for item in tool_turns[-1]
+                     if isinstance(item, dict) and item.get('type') == 'tool_result')
+    text = reason + '\nآخر نتيجة مؤكدة من الأدوات:\n' + last
+    return confirm_codes(office_conversation.bounded_result(text), messages)
+
 
 def run_agent(c, raw):
     if command_ai.LEGACY_MODEL_DISABLED.get():
@@ -2001,7 +2013,12 @@ def run_agent(c, raw):
         routed = virtual_office.route(raw)
         if routed:
             key, rest = routed
-            token = OFFICE.set(virtual_office.scope(key))
+            scope = virtual_office.scope(key)
+            try:
+                scope['history'] = virtual_office.conversation_history(key, _member().get('name') or '', 'واتساب')
+            except Exception:
+                scope['history'] = []
+            token = OFFICE.set(scope)
             try:
                 reply = run_agent(c, rest)
             finally:
@@ -2025,19 +2042,29 @@ def run_agent(c, raw):
     system = SYSTEM + HONESTY + CUSTOMS_FIRST_POLICY + ('\nالمرسل: ' + (member.get('name') or 'عضو الفريق') + ('، وهو المدير.' if member.get('manager') else '، ليس المدير؛ رسائل العملاء الخارجية تحتاج تأكيد المدير.'))
     if member.get('manager') and not OFFICE.get():
         system += GM_POLICY
-    if OFFICE.get():
-        system += OFFICE.get()['system']
+    office = OFFICE.get()
+    if office:
+        system += office['system']
+        # A specific department receives the current author's dialogue, not the
+        # latest unrelated colleague/customer/group job in that department.
         try:
             from app import virtual_office
-            turns = [(str(m['command'])[:1500], str(m['reply'])[:2500]) for m in virtual_office.history(OFFICE.get()['key'], 6)]
+            selected = office.get('history')
+            if selected is None:
+                selected = virtual_office.conversation_history(office['key'], member.get('name') or '', 'واتساب')
+            turns = office_conversation.history_turns(selected)
         except Exception:
-            pass
+            turns = []
     # Owner (24 Nov 2026): «ليش ما يفهم الكلام مثل كلود» — the agent only saw 400-character fragments of the last
     # turns in its instructions, so a short answer to its own question looked like a new, unclear request.
     # The conversation now goes in as real turns, and a short reply is read as the answer to the last question.
-    system += ('\nإذا قال المدير «العميل» أو «هذا» أو «اللي أرسلتوا له» دون اسم أو رقم، فهو يقصد آخر عميل في التنبيهات أو في آخر '
-               'محادثات العملاء: حدّده بنفسك واذكر رقمه في ردك، وراجع رد الوكيل عليه وقيّمه بصراحة (هل أجاب على طلب العميل '
-               'فعلًا؟)، واقترح الرد الصحيح جاهزًا للإرسال. لا تسأل «أي عميل؟» إلا إذا لم يوجد أي عميل في السياق.')
+    if office:
+        system += ('\nفي المكتب ارجع أولًا لآخر طلب واضح في هذا الحوار مع المخاطب نفسه. لا تعتبر آخر عميل من تنبيه أو قسم آخر هو المقصود دون دليل. '
+                   'حدّد العميل أو الشحنة من السياق وأدوات القسم؛ إذا وجدت عدة نتائج محتملة اسأل عن المعلومة الفاصلة فقط.')
+    else:
+        system += ('\nإذا قال المدير «العميل» أو «هذا» أو «اللي أرسلتوا له» دون اسم أو رقم، فهو يقصد آخر عميل في التنبيهات أو في آخر '
+                   'محادثات العملاء: حدّده بنفسك واذكر رقمه في ردك، وراجع رد الوكيل عليه وقيّمه بصراحة (هل أجاب على طلب العميل '
+                   'فعلًا؟)، واقترح الرد الصحيح جاهزًا للإرسال. لا تسأل «أي عميل؟» إلا إذا لم يوجد أي عميل في السياق.')
     system += ('\nافهم كل رسالة في سياق المحادثة السابقة: إذا كانت ردًا على سؤال سألته أنت (مثل تحديد جهة، اعتماد كشف، '
                'نعم/لا، رقم)، فاعتبرها إجابة وأكمل التنفيذ مباشرة بالأدوات، ولا تسأل «هل تقصد سؤالًا أم تنفيذ شيء؟». '
                'اسأل فقط عن معلومة ناقصة فعلًا، سؤالًا واحدًا محددًا.')
@@ -2071,13 +2098,15 @@ def run_agent(c, raw):
     for command, answer in turns:
         if command.strip() and answer.strip():
             messages += [{'role': 'user', 'content': command}, {'role': 'assistant', 'content': answer}]
-    messages.append({'role': 'user', 'content': raw[:2000]})
+    messages.append({'role': 'user', 'content': office_conversation.bounded_request(raw) if office else raw[:2000]})
     for _ in range(6):
         try:
             data = call_model(messages, system)
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)[:160]
             print('COMMAND_AGENT_MODEL_FAILED', type(exc).__name__, detail, flush=True)
+            if office:
+                return office_partial_result(messages, 'تعذر إكمال صياغة الرد بعد استخدام الأدوات.')
             return None
         content = data.get('content') or []
         uses = [b for b in content if b.get('type') == 'tool_use']
@@ -2088,13 +2117,19 @@ def run_agent(c, raw):
                 # legacy «هل تقصد سؤالًا…» reply that drops the whole context.
                 done = [str(r.get('content') or '') for r in messages[-1]['content'] if isinstance(r, dict)]
                 text = '\n\n'.join(d for d in done if d.strip())
+            if office:
+                # Keep the result's final details and append every real confirmation
+                # code after any length limit, not before it.
+                return confirm_codes(office_conversation.bounded_result(text, 6000), messages) or None
             return confirm_codes(text, messages)[:3500] or None
         messages.append({'role': 'assistant', 'content': content})
         results = []
         for use in uses:
             name, args = use.get('name'), use.get('input') or {}
             handler = HANDLERS.get(name)
-            if not handler:
+            if office and name not in office['tools']:
+                output = 'هذه الأداة خارج صلاحيات قسمك؛ اطلب من الزميل المختص وفق صلاحياته أو وضّح ما ينقص.'
+            elif not handler:
                 output = 'أداة غير معروفة.'
             else:
                 try:
@@ -2104,8 +2139,11 @@ def run_agent(c, raw):
                 except Exception as exc:
                     c.execute('ROLLBACK TO SAVEPOINT command_agent_tool')
                     output = 'تعذر تنفيذ الأداة: ' + type(exc).__name__
-            results.append({'type': 'tool_result', 'tool_use_id': use['id'], 'content': str(output)[:3000]})
+            result_text = office_conversation.bounded_result(output) if office else str(output)[:3000]
+            results.append({'type': 'tool_result', 'tool_use_id': use['id'], 'content': result_text})
         messages.append({'role': 'user', 'content': results})
+    if office:
+        return office_partial_result(messages, 'لم أتمكن من إنهاء كل أجزاء الطلب في هذه الجولة.')
     return 'نفذت الخطوات المتاحة لكن الطلب طويل؛ قسّمه إلى أوامر أقصر.'
 
 

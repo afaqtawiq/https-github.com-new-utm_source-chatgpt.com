@@ -21,6 +21,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from app.storage import db, utcnow
+from app import office_conversation
 
 router = APIRouter()
 RIYADH = dt.timezone(dt.timedelta(hours=3))
@@ -236,19 +237,18 @@ def init():
 
 
 def _fold(text):
-    text = re.sub(r'[ً-ٰـ]', '', str(text or ''))
-    return text.translate(str.maketrans('أإآة', 'اااه')).strip()
+    return office_conversation.fold_with_offsets(text)[0].strip()
 
 
-COMMAND_VERBS = (r'(?:ارسل|ارسلي|ارسلها|سجل|سجلي|اعطني|عطني|جهز|جهزي|طلع|طلعي|اطلع|افتح|افتحي|ابغى|ابي|وش|كم|كشف|راجع|راجعي)'
-                 r'(?:\s|$)')
+COMMAND_VERBS = (r'(?:(?:ممكن|لو\s+سمحت[ي]?|اذا\s+تقدر[ي]?|ياريت|يا\s+ريت)\s+)?'
+                 r'(?:ارسل|ارسلي|ارسلها|ابعث|ابعتي|سجل|سجلي|اعطني|عطني|اديني|جهز|جهزي|طلع|طلعي|اطلع|افتح|افتحي|ابغي|ابي|ابغاك|ابغيك|عايز|عاوز|عايزك|عاوزك|عايزه|داير|محتاج|احتاج|ودي|عاوزين|وش|ايش|شنو|كم|كشف|راجع|راجعي|شيك|شيكي|تابع|تابعي|وضح|وضحي|فسر|اشرح|اعمل|اعملي|اعطيني|احسب|احسبي|اكتب|اكتبي|حدد|حددي|شوف|شوفي|وريني|وين|فين|متي|كيف|هل|ليش|ليه|تراجع|تراجعي|ترسل|ترسلي|تجهز|تجهزي|تشيك|تشوف|تتابع|تحسب|توضح|تعطيني|تعمل|تفتح|تطلع|تكتب|تحدد|تسجل|تقول|لا\s+ترسل|لا\s+ترسلي|ما\s+ترسل|ما\s+ترسلي|وقف|وقفي|الغ)\b')
 
 
 def route(raw):
     """«مدير المالية: …», «قسم النقل، …», «الحاويات: …» → (department key, the rest). None otherwise.
     A bare department word without «مدير/قسم» or a colon is NOT routed, so ordinary sentences are unaffected."""
     text = str(raw or '').strip()
-    folded = _fold(text)
+    folded, offsets = office_conversation.fold_with_offsets(text)
     for key, d in DEPARTMENTS.items():
         for alias in sorted(set(d['aliases']) | {d['name'], d['manager']}, key=len, reverse=True):
             a = re.escape(_fold(alias))
@@ -262,7 +262,8 @@ def route(raw):
                 # Owner (13 Dec 2026) wrote «امجد ارسل لي الكشف»: the person's name then a request verb routes too.
                 m = m or re.match(r'^' + n + r'\s+(?=' + COMMAND_VERBS + r')', folded)
             if m:
-                return key, text[m.end():].strip() or 'وش وضع القسم اليوم؟'
+                end = offsets[m.end()-1] if m.end() else 0
+                return key, text[end:].strip() or 'وش وضع القسم اليوم؟'
     return None
 
 
@@ -283,7 +284,7 @@ def scope(key):
               f'إذا احتاج الطلب قسمًا آخر ({others}) فاطلبه من الزميل مباشرة بأداة ask_colleague وارجع للمالك بالنتيجة، '
               'ولا تحيل المالك لزميل. كل بريد يخرج من البريد الرسمي تراه دانة، وردود الوكلاء ترجع لمن أرسل. '
               'ربط الحسابات والإعدادات التقنية (مثل رموز الخدمات في Railway) يتولاها المالك نفسه؛ لا تحيلها لمدير آخر. '
-              'مدراء المكتب (فيصل، خالد، سلطان، نورة، ريم، لمى، دانة، هند) موظفون افتراضيون داخل الوكيل وليس لهم جوالات؛ '
+              'مدراء المكتب (' + '، '.join(x.get('person','') for x in DEPARTMENTS.values()) + ') موظفون افتراضيون داخل الوكيل وليس لهم جوالات؛ '
               'الفريق البشري هو المسجل في list_employees، فلا تطلب تسجيل مدير افتراضي كموظف. '
               'لكل شحنة ملف مشترك (shipment_file): صاحبها وجواله وإيميله والحاويات والبيان والمرحلة والخطوة التالية — '
               'ارجع له أولًا لأي سؤال عن عميل أو شحنة، وحدّثه (shipment_file_update) عند أي تقدم. '
@@ -294,7 +295,7 @@ def scope(key):
               'إذا أعادت أداة نتيجة بديلة (مثل فتح الصفحة على جهاز آفاق طويق) فاعرضها كما هي ولا تقل إن الأمر غير متاح. '
               + ('\nمرجعك المهني: لأي سؤال تخليص عملي شغّل clearance_expert، ولأي سؤال نظامي أو عن المواد والمدد والموانئ شغّل zatca_rules، '
                  'ولأرضيات الميناء port_storage، وللتفاويض fasah_authorizations — وأجب منها لا من الذاكرة.' if key == 'clearance' else '')
-              + '\nأرقام القسم الآن:\n' + snapshot_text(key))
+              + office_conversation.GUIDANCE + '\nأرقام القسم الآن:\n' + snapshot_text(key))
     return {'key': key, 'tools': names, 'system': system}
 
 
@@ -317,6 +318,19 @@ def history(key, limit=20):
     with db() as c:
         return list(reversed(c.execute('SELECT * FROM office_messages WHERE department=%s ORDER BY id DESC LIMIT %s',
                                        (key, limit)).fetchall()))
+
+
+def conversation_history(key, author, channel, limit=8):
+    # Query only this caller's relevant channels; keep the audit/history table intact.
+    if not author or (channel not in office_conversation.DIRECT_CHANNELS and channel != 'زميل'):
+        return []
+    channels = sorted(office_conversation.DIRECT_CHANNELS if channel in office_conversation.DIRECT_CHANNELS else {channel})
+    init()
+    with db() as c:
+        rows = c.execute('''SELECT author, channel, command, reply FROM office_messages
+            WHERE department=%s AND lower(btrim(author))=lower(btrim(%s)) AND channel=ANY(%s)
+            ORDER BY id DESC LIMIT %s''', (key, str(author), channels, limit)).fetchall()
+    return office_conversation.matching_history(reversed(rows), author, channel, limit)
 
 
 # ---------- live numbers per department ----------
@@ -905,15 +919,21 @@ def ask(key, text, author, manager=True, channel='المنصة', owner=None, att
     owner = whose uploaded files ask_document reads; attached = (filename, kind) of a file sent with this message."""
     from app import command_agent, staff_documents
     from app.team import CONTEXT, ROLE
-    past = [{'command': m['command'], 'reply': m['reply']} for m in history(key, 4)]
-    prompt = (MEETING_NOTE + text) if meeting else text
+    past = conversation_history(key, author, 'اجتماع' if meeting else channel)
+    prompt = text or ('اقرأ الملف ولخص لي أهم ما فيه.' if attached else '')
+    if meeting:
+        prompt = MEETING_NOTE + prompt
     if attached:
-        prompt = (text or 'اقرأ الملف ولخص لي أهم ما فيه.') + (
+        prompt += (
             f"\n\n[أرفق المالك الآن ملف «{attached[0]}» ({KIND_AR.get(attached[1], attached[1])}). اقرأه بأداة ask_document قبل الرد. "
             'لا تسجل أو ترسل شيئًا بناءً عليه إلا إذا طلب ذلك صراحة.]')
     role = ROLE.set({'name': author, 'manager': manager})
     ctx = CONTEXT.set({'history': past})
-    scope_token = command_agent.OFFICE.set(scope(key))
+    office_scope = scope(key)
+    office_scope['history'] = past
+    if meeting:
+        office_scope['system'] += '\n' + MEETING_NOTE
+    scope_token = command_agent.OFFICE.set(office_scope)
     doc_token = staff_documents.SENDER.set(owner) if owner else None
     chat = chat or (owner_chat() if channel == 'المنصة' else None)
     chat_token = command_agent.CHAT.set(chat) if chat else None
