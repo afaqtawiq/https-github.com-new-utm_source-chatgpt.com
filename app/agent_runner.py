@@ -403,6 +403,8 @@ async def step(tid: int, request: Request):
             return {'stop': True}
         c.execute('INSERT INTO runner_steps(task_id,ok,text,url,screenshot,created_at) VALUES(%s,%s,%s,%s,%s,%s)',
                   (tid, bool(body.get('ok', True)), str(body.get('text') or '')[:1000], url[:300] or None, data, utcnow()))
+    if task['kind'].startswith('wa_'):  # 15 Dec 2026: WhatsApp Web steps in the log, to see where a read/post stops
+        print('RUNNER_STEP', tid, task['kind'], 'ok' if body.get('ok', True) else 'FAIL', str(body.get('text') or '')[:160], flush=True)
     return {'stop': task['status'] != 'running'}
 
 
