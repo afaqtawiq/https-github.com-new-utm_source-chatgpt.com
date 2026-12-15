@@ -144,10 +144,10 @@ const people = {};
 const models = {};
 let clips = [];
 const SCALE = 0.72;                               // the pack shares one rig: one scale gives ~1.78 m people
-// Saudi office staff: men in a white thobe with a shemagh/ghutra and agal, women in an abaya with a hijab.
+// Saudi office staff: Faisal wears his business suit and visible natural hair; others keep their existing clothing.
 // The pack's big cartoon head is scaled down to adult proportions (HEAD) so they read as real people.
 const HEAD = 0.5;
-const LOOK = {clearance: {skin: 0xc68a5f, ghutra: 'red'}, transport: {skin: 0xb5764b, ghutra: 'white'},
+const LOOK = {clearance: {skin: 0xc59275, suit: true, hair: 0x241b17, jacket: 0x30333b, shirt: 0xd4e0f1, tie: 0x233957}, transport: {skin: 0xb5764b, ghutra: 'white'},
   containers: {skin: 0xd09a70, ghutra: 'red'}, finance: {skin: 0xe0ac86, hijab: 0x15151a},
   sales: {skin: 0xd8a07a, hijab: 0x1f2a44}, service: {skin: 0xc58b63, hijab: 0x4a1f2b},
   admin: {skin: 0xe2b28f, hijab: 0x3b2f4a}, email: {skin: 0xd6a27e, hijab: 0x2b2b30},
@@ -176,6 +176,10 @@ function headBox(root) {                          // world box of the vertices d
 }
 function dress(p, look) {                         // headwear built around the real head, then parented to the Head bone
   const head = p.root.getObjectByName('Head'); if (!head) return;
+  // The business-suit GLB already has modeled hair and a complete suit.
+  // Do not attach traditional headwear over Faisal's hair. Keep head scaling
+  // on the same animated bone, just like all the other staff.
+  if (look.suit) { p.head = head; return; }
   const hb = headBox(p.root); if (hb.isEmpty()) return;
   const c = hb.getCenter(new THREE.Vector3()), size = hb.getSize(new THREE.Vector3()), a = size.x / 2, b = size.y / 2, d = size.z / 2;
   const g = new THREE.Group(); g.position.copy(c);
@@ -216,8 +220,16 @@ function makePerson(d) {
     o.castShadow = true; o.frustumCulled = false;
     const recolor = m => { m = m.clone(); const n = m.name || '';
       if (n === 'Skin') m.color.setHex(look.skin || 0xd09a70);
-      else if (n === 'Hair' || n === 'Hat') m.visible = false;               // covered by the ghutra / hijab
-      else if (CLOTHES.has(n)) { m.color.setHex(look.ghutra ? 0xf3f2ec : 0x16161b); if (m.map) m.map = null; }   // thobe / abaya
+      else if (n === 'Hair') { m.visible = !!look.suit; if (look.suit) m.color.setHex(look.hair); }
+      else if (n === 'Hat') m.visible = false;
+      else if (CLOTHES.has(n)) {
+        // Preserve separate jacket, shirt and tie primitives on the existing
+        // suit model. Only Faisal changes; other departments keep their look.
+        const suitColor = n === 'Shirt' ? look.shirt : (n === 'Details' || n === 'Detail') ? look.tie :
+          n === 'Belt' ? 0x201b1b : look.jacket;
+        m.color.setHex(look.suit ? suitColor : look.ghutra ? 0xf3f2ec : 0x16161b);
+        if (m.map) m.map = null;
+      }
       else if (n === 'Face') m.color.setHex(0x1d1a18);             // eyes and brows dark, not white
       m.roughness = 0.75; return m; };
     o.material = Array.isArray(o.material) ? o.material.map(recolor) : recolor(o.material);
