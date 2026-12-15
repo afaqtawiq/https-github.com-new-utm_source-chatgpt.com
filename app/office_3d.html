@@ -69,12 +69,13 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
 const CFG = JSON.parse(document.getElementById('config').textContent);
-const COLORS = {clearance:0x3b82f6, transport:0xf59e0b, containers:0x06b6d4, finance:0x22c55e, sales:0xec4899, service:0xa855f7, email:0xef4444, admin:0x94a3b8, exchange:0x14b8a6};
+const COLORS = {clearance:0x3b82f6, transport:0xf59e0b, containers:0x06b6d4, finance:0x22c55e, sales:0xec4899, service:0xa855f7, email:0xef4444, admin:0x94a3b8, exchange:0x14b8a6, archive:0x8b5cf6};
 // Every manager has a private glass office: five along the back wall (أمجد's is the fifth), four along the front, a corridor between them.
 const OFFICE_X = [-12, -7.5, -3, 1.5], OFFICE_W = 4.5, BACK_Z = -5, FRONT_Z = 5.2, WALL_Z = 1.3;
+const DESKS_FALLBACK = [[10.5, BACK_Z], [10.5, FRONT_Z]];
 const DESKS = {clearance:[OFFICE_X[0], BACK_Z], transport:[OFFICE_X[1], BACK_Z], containers:[OFFICE_X[2], BACK_Z], finance:[OFFICE_X[3], BACK_Z],
   sales:[OFFICE_X[0], FRONT_Z], service:[OFFICE_X[1], FRONT_Z], admin:[OFFICE_X[2], FRONT_Z], email:[OFFICE_X[3], FRONT_Z],
-  exchange:[6, BACK_Z]};
+  exchange:[6, BACK_Z], archive:[6, FRONT_Z]};
 const MEETING = new THREE.Vector3(10.5, 0, 3);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -202,7 +203,7 @@ const LOOK = {clearance: {skin: 0xc68a5f, ghutra: 'red'}, transport: {skin: 0xb5
   containers: {skin: 0xd09a70, ghutra: 'red'}, finance: {skin: 0xe0ac86, hijab: 0x15151a},
   sales: {skin: 0xd8a07a, hijab: 0x1f2a44}, service: {skin: 0xc58b63, hijab: 0x4a1f2b},
   admin: {skin: 0xe2b28f, hijab: 0x2b2b30}, email: {skin: 0xd6a27e, hijab: 0x7a6650},
-  exchange: {skin: 0xa86b45, ghutra: 'white'}};
+  exchange: {skin: 0xa86b45, ghutra: 'white'}, archive: {skin: 0xd9a47f, hijab: 0x3b2f4a}};
 const CLOTHES = new Set(['Shirt', 'Pants', 'Black', 'Details', 'Detail', 'Belt']);
 let shemaghTex = null;
 function shemagh() {                               // red-and-white check, like a real shemagh
@@ -297,6 +298,12 @@ function standUp(p, then) {
 }
 
 function build() {
+  // 15 Dec 2026: a new department without a desk stopped the whole office on «جاري تجهيز المكتب» — give it a spare desk.
+  for (const d of CFG.departments) {
+    if (!DESKS[d.key]) DESKS[d.key] = DESKS_FALLBACK.shift() || [14, 0];
+    if (COLORS[d.key] === undefined) COLORS[d.key] = 0x64748b;
+    if (!LOOK[d.key]) LOOK[d.key] = /female/.test(d.model || '') ? {skin: 0xd6a27e, hijab: 0x2b2b30} : {skin: 0xc68a5f, ghutra: 'white'};
+  }
   for (const d of CFG.departments) buildOffice(d);
   for (const d of CFG.departments) {
     const [x, z] = DESKS[d.key]; const p = makePerson(d);
