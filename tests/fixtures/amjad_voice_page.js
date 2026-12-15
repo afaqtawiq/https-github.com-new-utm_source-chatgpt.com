@@ -13,13 +13,15 @@ class Element {
         if (parent) parent.children.push(this);
     }
     get id() { return this.attrs.id || ''; }
+    get parentElement() { return this.parent; }
+    get src() { return this.attrs.src || ''; }
     getAttribute(key) { return this.attrs[key] ?? null; }
     matches(s) {
         if (s === '[data-id]') return this.getAttribute('data-id') !== null;
         if (s === '[aria-controls]') return this.getAttribute('aria-controls') !== null;
         if (s === 'button') return this.tag === 'button';
         if (s === '[role="button"]') return this.attrs.role === 'button';
-        if (s === 'audio' || s === 'video') return this.tag === s;
+        if (s === 'audio' || s === 'video' || s === 'source') return this.tag === s;
         if (s.startsWith('#')) return this.id === s.slice(1);
         if (s.startsWith('[data-icon')) return ['play', 'audio-play', 'ptt-play'].includes(this.attrs['data-icon']);
         if (s.startsWith('[aria-label')) return /^(play|تشغيل)( |$)/i.test(this.attrs['aria-label'] || '');
@@ -165,7 +167,9 @@ async function test(name, fn) {
     await test('invalid type, empty, too large, and non-local URL are refused', async () => {
         const p = page(), a = new Audio(p.row('A'));
         for (const [bytes, type] of [[Buffer.from('video'), 'video/mp4'],
-               [Buffer.from('nonsense'), ''], [Buffer.alloc(0), 'audio/wav'],
+               [Buffer.from('nonsense'), ''], [Buffer.from('video'), 'audio/wav'],
+               [Buffer.from('not audio'), 'audio/mpeg'], [wav(1), 'audio/mp4'],
+               [wav(1).subarray(0, 44), 'audio/wav'], [Buffer.alloc(0), 'audio/wav'],
                [Buffer.alloc(4200000), 'audio/wav'], [Buffer.from('not audio'), 'application/ogg'],
                [Buffer.from('not audio'), 'audio/ogg']]) {
             a.src = objectURL(bytes, type);
@@ -186,6 +190,15 @@ async function test(name, fn) {
         for (const type of ['audio/ogg; codecs=opus', 'application/ogg']) {
             a.src = objectURL(opus, type); assert.equal(start('A'), 'ready');
             assert.deepEqual(await read('A'), expected('A', opus)); cleanup('A');
+        }
+        // A second, non-audio logical stream must not pass just because the
+        // first stream is audio or the MIME claims to be audio.
+        const video = Buffer.from(opus);
+        video.writeUInt32LE(2, 14); video.write('theora!!', 28);
+        for (const bytes of [Buffer.concat([opus, video]), opus.subarray(0, 40)]) {
+            a.src = objectURL(bytes, 'audio/ogg');
+            assert.equal(start('A'), 'ready');
+            assert.deepEqual(await read('A'), {status: 'invalid'}); cleanup('A');
         }
     });
     await test('pending, failed click and failed fetch all restore target state', async () => {
@@ -214,6 +227,54 @@ async function test(name, fn) {
         global.fetch = async (...args) => { const res = await nativeFetch(...args); a.src = first; return res; };
         assert.deepEqual(await read('A'), {status: 'unbound'});
         cleanup('A');
+    });
+    await test('orphaned or replaced child source cannot expose stale currentSrc', async () => {
+        const p = page(), a = new Audio(p.row('A'));
+        const first = objectURL(wav(1)), second = objectURL(wav(2));
+        a.src = first; delete a.attrs.src;
+        assert.equal(start('A'), 'ready');
+        assert.deepEqual(await read('A'), {status: 'pending'}); cleanup('A');
+        const child = new Element('source', {src: second}, a);
+        assert.equal(start('A'), 'ready');
+        assert.deepEqual(await read('A'), {status: 'pending'});
+        a.currentSrc = second;
+        assert.deepEqual(await read('A'), expected('A', wav(2)));
+        // The source may change between returning the bytes and finally.
+        child.attrs.src = first;
+        assert.equal(cleanup('A'), false);
+        // A player with multiple not-yet-selected sources may only select
+        // from the sources present when capture began.
+        a.currentSrc = '';
+        new Element('source', {src: second}, a);
+        assert.equal(start('A'), 'ready');
+        const third = objectURL(wav(3));
+        child.attrs.src = third; a.currentSrc = third;
+        assert.deepEqual(await read('A'), {status: 'unbound'});
+        cleanup('A');
+    });
+    await test('already bound source is pinned before read, even across other playback', async () => {
+        const p = page(), a = new Audio(p.row('A')), b = new Audio(p.row('B'));
+        a.src = objectURL(wav(1)); b.src = objectURL(wav(2));
+        assert.equal(start('A'), 'ready');
+        a.src = b.src; await b.play();
+        assert.deepEqual(await read('A'), {status: 'unbound'});
+        cleanup('A'); assert.equal(b.paused, false);
+    });
+    await test('expired, reassigned or unrestored sessions cannot commit', async () => {
+        const p = page(), r = p.row('A'), a = new Audio(r);
+        p.button(r, () => { a.src = objectURL(wav(1)); a.play(); });
+        assert.equal(start('A'), 'ready');
+        assert.deepEqual(await read('A'), expected('A', wav(1)));
+        a.pause = () => {}; // Media state did not actually change.
+        assert.equal(cleanup('A'), false);
+        assert.equal(a.muted, false);
+        // A subsequent cleanup (e.g. watchdog already closed the session)
+        // must not claim that restoration succeeded.
+        assert.equal(cleanup('A'), null);
+        assert.equal(start('A'), 'ready');
+        assert.deepEqual(await read('A'), expected('A', wav(1)));
+        a.src = objectURL(wav(2));
+        assert.equal(cleanup('A'), false);
     });
     await test('navigation or cleanup during a fetch discards its result', async () => {
         const p = page(), r = p.row('A'), a = new Audio(r);
