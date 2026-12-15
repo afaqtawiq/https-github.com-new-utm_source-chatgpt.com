@@ -69,3 +69,25 @@ def after(tid):
         print('GROUP_FILES_DELIVER', type(exc).__name__, str(exc)[:120], flush=True)
     print('GROUP_FILES', tid, group, len(names), flush=True)
     return reply
+
+
+def failed(tid, error=''):
+    """The work computer could not open the group or read it: tell the requester at once, with what to do."""
+    from app import owner_briefing, virtual_office
+    with db() as c:
+        task = c.execute('SELECT params_json FROM runner_tasks WHERE id=%s', (tid,)).fetchone()
+        ask = c.execute("SELECT resume_json FROM group_file_requests WHERE task_id=%s", (tid,)).fetchone() \
+            if c.execute("SELECT to_regclass('group_file_requests') t").fetchone()['t'] else None
+    group = (json.loads((task or {}).get('params_json') or '{}').get('groups') or [''])[0]
+    resume = json.loads(ask['resume_json']) if ask else {}
+    reason = str(error or '').strip()[:200] or 'سبب غير معروف'
+    reply = (f'⚠️ ما قدرت أجمع ملفات قروب «{group}» (مهمة #{tid}): {reason}\n'
+             'إذا اسم القروب في واتساب الوكيل مختلف، اكتب لي اسمه كما يظهر بالضبط؛ أو أرسل لي الملفات هنا مباشرة.')
+    virtual_office.log(resume.get('key') or 'finance', 'المنصة', resume.get('author') or '', '📥 ' + group, reply)
+    try:
+        from app.transport_desk import run_async
+        run_async(lambda: owner_briefing.deliver(reply), timeout=60)
+    except Exception as exc:
+        print('GROUP_FILES_DELIVER', type(exc).__name__, str(exc)[:120], flush=True)
+    print('GROUP_FILES_FAILED', tid, group, reason[:120], flush=True)
+    return reply
