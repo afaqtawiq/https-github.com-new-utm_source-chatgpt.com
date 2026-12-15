@@ -43,6 +43,9 @@ def test_close_creates_one_claim_and_send_code(monkeypatch):
     monkeypatch.setattr(finance_service, 'create_document', lambda form, actor: forms.append(form) or 99)
     out = j.close('مواقيد', 1, lambda action: 'AB12CD')
     assert 'نفذ AB12CD' in out and forms[0]['amount'] == '514.83' and forms[0]['kind'] == 'claim'
+    assert '/office/invoices/' in out and '/finance/documents/99' in out
+    again = j.close('مواقيد', 1, lambda action: 'SHOULDNOT')
+    assert 'سبق تجهيزها' in again and '/finance/documents/99' in again and len(forms) == 1
     assert 'لا توجد فاتورة مفتوحة' in j.show('')
 
 
@@ -59,3 +62,86 @@ def test_contract_customers_never_get_a_shipment_invoice(monkeypatch):
     assert 'فتحت فاتورة' in j.open_job('مواقيد', 'BL1', '', 'نورة')
     assert 'ألغيت فاتورة الشحنة' in j.cancel('مواقيد', 'نورة')
     assert 'لا توجد فاتورة مفتوحة' in j.show('')
+
+
+def test_noura_recognizes_issue_request_and_uses_existing_invoice(monkeypatch):
+    from app import virtual_office as vo, command_agent as ca, billing_rules
+    from app import prospect_autopilot
+    assert vo.route('نورة اصدري فاتورة مواقيد') == ('finance', 'اصدري فاتورة مواقيد')
+    assert vo.route('نورة ممكن تصدري فاتورة عابد') == ('finance', 'ممكن تصدري فاتورة عابد')
+    monkeypatch.setattr(prospect_autopilot, 'system_user', lambda: 1)
+    monkeypatch.setattr(j, 'close', lambda hint, actor, code: 'issued ' + hint)
+    assert ca.tool_shipment_invoice(None, {'action': 'issue', 'job': 'مواقيد'}) == 'issued مواقيد'
+    monkeypatch.setattr(billing_rules, 'existing_claim_text', lambda number, kind: 'مطالبة موجودة #42' if number == '475005' else None)
+    def no_record(*args, **kwargs):
+        raise AssertionError('must reuse existing contract claim')
+    monkeypatch.setattr(billing_rules, 'record', no_record)
+    assert ca.tool_record_declaration_billing(None, {'number': '475005'}) == 'مطالبة موجودة #42'
+
+
+def test_closed_reference_reuse_and_ambiguous_matches():
+    rows = [
+        {'id': 11, 'customer': 'مواقيد', 'ref': 'BL123', 'finance_id': 91, 'status': 'closed'},
+        {'id': 12, 'customer': 'مواقيد', 'ref': 'BL456', 'finance_id': 92, 'status': 'closed'},
+    ]
+    class Rows:
+        def fetchall(self): return rows
+    class DB:
+        def execute(self, *args): return Rows()
+    assert j.find_closed(DB(), '') == (None, [])
+    assert j.find_closed(DB(), 'مواقيد')[0] is None
+    assert j.find_closed(DB(), 'BL123')[0]['id'] == 11
+    assert j.find_closed(DB(), '#12')[0]['id'] == 12
+    assert '/office/invoices/11.pdf' in j._closed_text(rows[0], [])
+
+
+def test_existing_contract_invoice_reports_status_without_posting(monkeypatch):
+    from contextlib import nullcontext
+    from app import billing_rules as b, finance_service as fs, finance_core as fc
+    docs = [{'id': 42, 'kind': 'claim', 'status': 'draft', 'counterparty_name': 'Abid', 'amount_minor': 50000, 'currency': 'SAR'},
+            {'id': 43, 'kind': 'payable', 'status': 'draft', 'counterparty_name': 'Other', 'amount_minor': 10000, 'currency': 'SAR'}]
+    class Rows:
+        def fetchone(self): return {'status': 'drafted', 'finance_ids': '[42,43]'}
+        def fetchall(self): return docs
+    class DB:
+        def execute(self, *args): return Rows()
+    monkeypatch.setattr(b, 'init', lambda: None)
+    monkeypatch.setattr(b, 'db', lambda: nullcontext(DB()))
+    monkeypatch.setattr(fs, 'customer_claim_data', lambda doc_id: ({}, {}))
+    out = b.existing_claim_text('475005')
+    assert 'مسجل سابقًا' in out and 'مسودة' in out and '/finance/documents/42' in out
+    assert '/claim.pdf' not in out and '/finance/documents/43' not in out
+    docs[0]['status'] = 'posted'
+    assert '/finance/documents/42/claim.pdf' in b.existing_claim_text('475005')
+
+
+def test_legacy_contract_shipment_cannot_be_closed(monkeypatch):
+    # Old incorrectly opened shipment: never close it into a second contract claim.
+    from contextlib import nullcontext
+    from app import finance_service
+    monkeypatch.setattr(j, 'init', lambda: None)
+    monkeypatch.setattr(j, 'db', lambda: nullcontext(object()))
+    monkeypatch.setattr(j, 'find', lambda *args: ({'id': 9, 'customer': 'Abid', 'ref': '475005'}, []))
+    monkeypatch.setattr(j, 'contract_customer', lambda name: 'Abid')
+    monkeypatch.setattr(finance_service, 'create_document', lambda *args: (_ for _ in ()).throw(AssertionError('double billing')))
+    assert 'لم يُنشأ قيد' in j.close('Abid', 1, lambda action: 'BAD')
+
+
+def test_office_invoice_pdf_requires_admin_and_only_reads(monkeypatch):
+    from app import virtual_office as vo
+    from fastapi import HTTPException
+    monkeypatch.setattr(vo, '_admin', lambda request: {})
+    monkeypatch.setattr(j, 'closed_pdf', lambda job_id: b'%PDF' if job_id == 1 else None)
+    assert vo.office_invoice_pdf(1, None).body == b'%PDF'
+    try:
+        vo.office_invoice_pdf(2, None)
+        assert False
+    except HTTPException as e:
+        assert e.status_code == 404
+    def deny(request): raise HTTPException(403)
+    monkeypatch.setattr(vo, '_admin', deny)
+    try:
+        vo.office_invoice_pdf(1, None)
+        assert False
+    except HTTPException as e:
+        assert e.status_code == 403
