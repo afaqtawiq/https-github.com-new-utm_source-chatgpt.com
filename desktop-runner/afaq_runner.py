@@ -24,6 +24,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from urllib.parse import urlparse
 
 import requests
@@ -373,32 +374,115 @@ class Task:
         self.wait(page, 0.8)
         before = {r['id'] for r in page.evaluate(self.WA_ROWS_JS) or []}
         page.keyboard.press('Enter')
+        expanded = set()
         for _ in range(6):
             self.wait(page, 2)
-            if self.wa_posted(lines, before, page.evaluate(self.WA_ROWS_JS) or []):
+            rows = page.evaluate(self.WA_ROWS_JS) or []
+            if self.wa_posted(lines, before, rows):
                 break
+            # A shared first line is not proof. Open only a new outgoing
+            # candidate's Read more control, then compare the complete body.
+            candidates = set(self.wa_expandable(lines, before, rows)) - expanded
+            if candidates:
+                expanded.update(candidates)
+                page.evaluate(self.WA_ROWS_JS, list(candidates))
+                self.wait(page, 0.5)
+                if self.wa_posted(lines, before, page.evaluate(self.WA_ROWS_JS) or []):
+                    break
         else:
             raise ValueError('كتبت الرسالة لكن ما ظهرت في القروب؛ أعيد المحاولة بالخاص.')
         self.step('✍️ كتبت رسالة المكتب في القروب')
         return True
 
-    WA_ROWS_JS = """() => Array.from(document.querySelectorAll('#main [data-id]'))
-      .map(r => ({id: r.getAttribute('data-id'), text: r.innerText || ''}))"""
+    WA_ROWS_JS = r"""(expandIds = []) => {
+      const excluded = 'header, footer, [data-testid*="quoted"], [data-testid*="reply-preview"], ' +
+        '[data-testid*="reaction"], [data-testid*="link-preview"]';
+      const rows = [];
+      for (const row of document.querySelectorAll('#main [data-id]')) {
+        const id = (row.getAttribute('data-id') || '').trim();
+        if (!id || row.closest(excluded) || row.parentElement.closest('[data-id]')) continue;
+        const owned = el => el.closest('[data-id]') === row && !el.closest(excluded);
+        const directions = [...row.querySelectorAll('.message-out, .message-in')].filter(owned);
+        for (let el = row; el && el.id !== 'main'; el = el.parentElement) {
+          if (el.matches('.message-out, .message-in')) directions.push(el);
+        }
+        const outgoing = directions.some(el => el.classList.contains('message-out'));
+        const incoming = directions.some(el => el.classList.contains('message-in'));
+        // Missing or contradictory direction is never evidence of a send.
+        let direction = outgoing === incoming ? null : outgoing ? 'outgoing' : 'incoming';
+        // When a serialized from-me flag is present, require it to agree.
+        if ((id.startsWith('false_') && outgoing) || (id.startsWith('true_') && incoming)) direction = null;
+
+        const isMore = el => el.matches('button, [role="button"], [data-testid="read-more"], [data-testid="read-more-button"]') &&
+          /^(read more|قراءة المزيد|اقرأ المزيد|عرض المزيد)$/i.test((el.innerText || '').trim());
+        const more = [...row.querySelectorAll('button, [role="button"], [data-testid="read-more"], [data-testid="read-more-button"]')]
+          .find(el => owned(el) && isMore(el) && el.getClientRects().length);
+        if (more && direction === 'outgoing' && expandIds.includes(id)) more.click();
+
+        // Use the message body only, not sender, time, quoted messages,
+        // reactions, composer, etc. Reconstruct image-rendered emoji from alt.
+        const emojiSelector = 'img.emoji[alt], img[data-emoji][alt], [role="img"][data-emoji][aria-label]';
+        const emoji = el => el.getAttribute('alt') || el.getAttribute('aria-label') || '';
+        const bodyText = node => {
+          if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
+          if (node.nodeType !== Node.ELEMENT_NODE || !owned(node) || isMore(node)) return '';
+          if (node.matches('br')) return '\n';
+          if (node.matches('img, [role="img"]')) return node.matches(emojiSelector) ? emoji(node) : '';
+          return [...node.childNodes].map(bodyText).join('');
+        };
+        const roots = [...row.querySelectorAll('.selectable-text, [data-testid="msg-text"]')].filter(owned);
+        const outer = roots.filter(el => !roots.some(other => other !== el && other.contains(el)));
+        let text = outer.map(bodyText).join('\n');
+        if (!outer.length) {
+          // Jumbo emoji can be rendered without a selectable-text span.
+          text = [...row.querySelectorAll(emojiSelector)]
+            .filter(el => owned(el) && !el.closest('button, [role="button"]')).map(emoji).join('');
+        }
+        rows.push({id, direction, text, truncated: Boolean(more)});
+      }
+      return rows;
+    }"""
+
+    @staticmethod
+    def _wa_normalize(text):
+        """Normalize presentation differences, without discarding digits, punctuation or emoji."""
+        text = unicodedata.normalize('NFC', str(text or ''))
+        text = re.sub(r'[\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufe0e\ufe0f]', '', text)
+        return re.sub(r'\s+', ' ', text).strip()
+
+    @staticmethod
+    def _wa_expected(lines):
+        text = '\n'.join(lines)
+        # WhatsApp removes paired formatting marks when displaying a message.
+        # Keep the literal variant too, and never erase an all-mark message.
+        formatted = re.sub(r'(?<!\w)([*_~])(?=\S)(.+?)(?<=\S)\1(?!\w)',
+                           lambda m: m[2] if m[2].strip('*_~` ').strip() else m[0], text, flags=re.S)
+        formatted = re.sub(r'```(.+?)```', r'\1', formatted, flags=re.S)
+        return {value for value in map(Task._wa_normalize, (text, formatted)) if value}
+
+    @staticmethod
+    def _wa_new_outgoing(before, rows):
+        return (row for row in rows if row.get('id') and row['id'] not in before
+                and row.get('direction') == 'outgoing')
 
     @staticmethod
     def wa_posted(lines, before, rows):
-        """Is the text just written in a NEW message of the open chat? 15 Dec 2026: the statement ends with «⚠️ …» and
-        WhatsApp Web draws emoji as pictures, hides the end of a long text behind «Read more» and removes * and _ marks,
-        so looking for the last line as typed reported posted messages as failed. Letters and digits only are compared,
-        any line counts, and the compose box or an older identical message never does."""
-        def plain(t):
-            return re.sub(r'[\W_]+', '', str(t or ''))
-        probes = [plain(l)[:40] for l in lines]
-        probes = [p for p in probes if len(p) >= 6] or [p for p in probes if p]
-        new = [r for r in rows if r.get('id') not in before]
-        if not probes:  # only emoji or signs: a new message is the proof
-            return bool(new)
-        return any(p in plain(r.get('text')) for r in new for p in probes)
+        """Only a new outgoing row with the complete matching body confirms a text post."""
+        expected = Task._wa_expected(lines)
+        return any(not row.get('truncated') and Task._wa_normalize(row.get('text')) in expected
+                   for row in Task._wa_new_outgoing(before, rows))
+
+    @staticmethod
+    def wa_expandable(lines, before, rows):
+        """A partial body can select a Read more control, but cannot confirm the post."""
+        expected = Task._wa_expected(lines)
+        ids = []
+        for row in Task._wa_new_outgoing(before, rows):
+            if row.get('truncated'):
+                prefix = Task._wa_normalize(row.get('text')).rstrip('… .')
+                if prefix and any(text.startswith(prefix) for text in expected):
+                    ids.append(row['id'])
+        return ids
 
     WA_READ_JS = """() => {
       const out = [];
