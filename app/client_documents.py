@@ -1,4 +1,4 @@
-"""Archive of the documents of the companies that authorized Afaq (owner, 15 Dec 2026):
+"""Archive of the documents of Afaq Tuwaiq itself and of the companies that authorized Afaq (owner, 15 Dec 2026):
 «مطلوب واحد من موظفين المكتب يجمع المستندات عندو ويسجلها: أسماء المستندات مثلًا سجل تجاري مدى التطوير، في حالة طلبنا منه
 المستند يزودنا بنسخة منه — يستلم القسم كامل، يحفظ مستندات الشركات المفوضة عندنا».
 
@@ -14,6 +14,8 @@ import re
 from app.storage import db, utcnow
 
 TYPES = (
+    ('customs_license', 'رخصة التخليص الجمركي', r'رخص\S*\s*(ال)?تخليص|مخلص|customs\s*(broker|licen)'),
+    ('transport_license', 'رخصة النقل', r'رخص\S*\s*(ال)?نقل|نقل\s*بري|transport\s*licen'),
     ('commercial_registration', 'السجل التجاري', r'سجل\s*تجار|السجل|commercial\s*reg|\bCR\b'),
     ('vat_certificate', 'شهادة ضريبة القيمة المضافة', r'ضريب|vat|tax'),
     ('zakat_certificate', 'شهادة الزكاة', r'زكا'),
@@ -113,8 +115,11 @@ def list_text(company=None):
                 exp = f' — ينتهي {r["expires_on"]}' if r['expires_on'] else ''
                 lines.append(f'• {r["title"]} (رقم {r["id"]}، {r["filename"]}){exp}')
             have = {r['title'] for r in rows}
-            missing = [LABEL[k] for k in ('commercial_registration', 'vat_certificate', 'national_address', 'fasah_authorization')
-                       if LABEL[k] not in have]
+            ours = bool(re.search(r'افاق|آفاق|afaq', same['company'], re.I))  # Afaq's own file (owner, 15 Dec 2026)
+            need = (('commercial_registration', 'vat_certificate', 'zakat_certificate', 'national_address', 'customs_license',
+                     'transport_license', 'chamber_certificate') if ours else
+                    ('commercial_registration', 'vat_certificate', 'national_address', 'fasah_authorization'))
+            missing = [LABEL[k] for k in need if LABEL[k] not in have]
             if missing:
                 lines.append('ناقص: ' + '، '.join(missing))
             return '\n'.join(lines)
@@ -177,3 +182,61 @@ def send(company, doc_type, chat):
     if isinstance(result, dict) and result.get('status') in ('sent', 'accepted', 'public_link_warning'):
         return f'✅ أرسلت لك نسخة على واتساب: {caption}\n(ومن المكتب: /office/docs/{row["id"]})'
     return f'{caption}\nما تأكد الإرسال — حمّله من المكتب: /office/docs/{row["id"]}'
+
+
+# ---------- saved website links (owner, 15 Dec 2026: «تحفظ روابط المواقع زي هاباغ لويد وموانئ دبي… لما أقول لها افتحي») ----------
+SECRETY = re.compile(r'(pass(word)?|pwd|token|otp|secret|session|api[_-]?key)=', re.I)
+
+
+def init_links():
+    with db() as c:
+        c.execute('''CREATE TABLE IF NOT EXISTS saved_links(id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL,
+            url TEXT NOT NULL UNIQUE, note TEXT NOT NULL DEFAULT '', added_by TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL)''')
+
+
+def _url(value):
+    m = re.search(r'https?://[^\s<>"\']+', str(value or ''))
+    if not m:
+        m = re.search(r'\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s<>"\']*)?', str(value or ''), re.I)
+        return ('https://' + m.group(0)) if m else ''
+    return m.group(0).rstrip('.,،)')
+
+
+def save_link(name, url, note='', actor=''):
+    url = _url(url)
+    if not url:
+        raise ValueError('أرسل الرابط كاملًا، مثل: https://www.hapag-lloyd.com')
+    if SECRETY.search(url):
+        raise ValueError('الرابط فيه كلمة مرور أو رمز دخول؛ ما أحفظ بيانات الدخول — أرسل رابط الصفحة بدونها.')
+    name = ' '.join(str(name or '').split())[:80] or re.sub(r'^https?://(www\.)?', '', url).split('/')[0]
+    init_links()
+    with db() as c:
+        row = c.execute('''INSERT INTO saved_links(name,name_key,url,note,added_by,created_at) VALUES(%s,%s,%s,%s,%s,%s)
+            ON CONFLICT(url) DO UPDATE SET name=EXCLUDED.name, name_key=EXCLUDED.name_key, note=EXCLUDED.note RETURNING id''',
+                        (name, key_of(name), url, str(note or '')[:200], str(actor or '')[:80], utcnow())).fetchone()
+    return f'🔗 حفظت رابط «{name}» (رقم {row["id"]}): {url}\nقل «افتحي {name}» وأعطيك الرابط.'
+
+
+def links_text():
+    init_links()
+    with db() as c:
+        rows = c.execute('SELECT id, name, url FROM saved_links ORDER BY name').fetchall()
+    if not rows:
+        return 'ما عندي روابط محفوظة للحين — أرسل لي رابط الموقع واسمه (مثل: هاباغ لويد https://…) وأحفظه.'
+    return '🔗 الروابط المحفوظة:\n' + '\n'.join(f'• {r["name"]}: {r["url"]}' for r in rows)
+
+
+def open_link(name):
+    init_links()
+    key = key_of(name)
+    with db() as c:
+        rows = c.execute('SELECT name, name_key, url FROM saved_links ORDER BY id DESC').fetchall()
+    words = set(key.split())
+    best = [r for r in rows if r['name_key'] == key] or [r for r in rows if key and (key in r['name_key'] or r['name_key'] in key)] \
+        or [r for r in rows if words & set(r['name_key'].split())] \
+        or [r for r in rows if key.replace(' ', '') and key.replace(' ', '') in r['url'].lower().replace('-', '')]
+    if not best:
+        return f'ما عندي رابط باسم «{name}». ' + links_text()
+    if len(best) > 1 and len({r['url'] for r in best}) > 1:
+        return 'عندي أكثر من رابط قريب:\n' + '\n'.join(f'• {r["name"]}: {r["url"]}' for r in best[:6])
+    return f'🔗 {best[0]["name"]} — اضغط لفتحه:\n{best[0]["url"]}'
