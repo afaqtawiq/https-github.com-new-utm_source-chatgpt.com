@@ -15,7 +15,7 @@ try {
   await writeFile(decorPath,source.replace("from 'three'",'from '+JSON.stringify(pathToFileURL(three).href)));
   const THREE=await import(pathToFileURL(three).href);
   const mod=await import(pathToFileURL(decorPath).href);
-  const {officeLayout,officeContains,localWalk,conferenceSeats,createOfficeDecor,OFFICE_W,WALL_Z,SIDE_WALK,MEETING_ENTRY_X,MEETING_Z,WING_LEFT}=mod;
+  const {officeLayout,officeContains,localWalk,conferenceSeats,createOfficeDecor,OFFICE_W,WALL_Z,SIDE_WALK,MEETING_ENTRY_X,MEETING_Z,WING_LEFT,WING_RIGHT,FAR_Z}=mod;
   const keys=['clearance','transport','containers','finance','sales','service','email','exchange','archive','admin'];
   const layout=officeLayout(keys);
   assert.equal(Object.keys(layout.desks).length,10);
@@ -92,6 +92,24 @@ try {
       }
     }
   }
+  // The zoomed meeting view must include all ten chairs on narrow phones as well.
+  for(const [width,height] of [[320,380],[390,550],[1280,680]]) {
+    const portrait=width<height, camera=new THREE.PerspectiveCamera(portrait?50:45,width/height,.1,200);
+    const ctx=vm.createContext({THREE,camera,layout});vm.runInContext(fit+place,ctx);
+    const bounds=[WING_LEFT-.15,WING_RIGHT+.15,-FAR_Z-.15,-WALL_Z+.15];
+    const view={pos:new THREE.Vector3(),target:new THREE.Vector3()};
+    ctx.fitRoom(view,new THREE.Vector3(...(portrait?[-1,1.3,.06]:[-.06,.85,1])),
+      new THREE.Vector3((WING_LEFT+WING_RIGHT)/2,1.1,(-FAR_Z-WALL_Z)/2),bounds);
+    camera.position.copy(view.pos);camera.lookAt(view.target);camera.updateMatrixWorld();
+    const placed=[];
+    for(const [x,z] of seats){
+      const p=new THREE.Vector3(x,1.5,z).project(camera);
+      assert(Math.abs(p.x)<1&&Math.abs(p.y)<1,'meeting seat visible');
+      const r=ctx.placeLabel((1+p.x)*width/2,(1-p.y)*height/2,88,33,width,height,placed);
+      assert(placed.every(o=>r.x+r.w<=o.x||o.x+o.w<=r.x||r.y+r.h<=o.y||o.y+o.h<=r.y),'meeting names do not overlap');
+      placed.push(r);
+    }
+  }
   const motion=html.slice(html.indexOf('function walkTo('),html.indexOf('// ---------- requested team meeting'));
   assert(html.includes('step(p, dt); wander(p, dt);'),'frame must still schedule automatic movement');
   let timerId=0;
@@ -117,5 +135,40 @@ try {
   assert(timers.has(stale));
   ctx.walkTo(p,[new THREE.Vector3(p.home.x+SIDE_WALK,0,0)],()=>{});
   assert(!timers.has(stale),'meeting cancels pending break return');
-  console.log('10 private rooms; 10 meeting seats; instanced geometry; automatic movement and cancellation OK');
+  // Run the real meeting button handler, not just the local wandering helpers.
+  const meetingCode=html.slice(html.indexOf('function seatApproach('),html.indexOf('// ---------- view toggle ----------'));
+  const els={'meeting':{textContent:'',disabled:false},'meeting-tools':{hidden:true},'meeting-status':{textContent:''},'meeting-chat':{}};
+  const workers=Object.fromEntries(keys.map(k=>[k,make(k)]));
+  let panelOpen=true, opened=0, focusCalls=0;
+  const meetingCtx=vm.createContext({
+    THREE,officeContains,localWalk,SIDE_WALK,WALL_Z,WING_LEFT,MEETING_ENTRY_X,MEETING_Z,
+    people:workers,seats:decor.seats,current:null,meetingFocus:false,
+    document:{getElementById(id){return els[id];}},
+    panel:{classList:{remove(){panelOpen=false;},contains(){return panelOpen;}}},
+    fitViewport(){focusCalls++;},openPanel(){opened++;panelOpen=true;},
+    fetch:async()=>({json:async()=>({text:'report'})}),addMsg(){},
+    setTimeout,clearTimeout,standUp(p,then){p.seated=false;then();},
+    sitDown(p){p.seated=true;},play(){},renderTag(){}
+  });
+  vm.runInContext(motion+meetingCode,meetingCtx);
+  els.meeting.onclick();
+  assert(!panelOpen&&opened===0,'meeting starts without covering the 3D view');
+  assert(!els['meeting-tools'].hidden);
+  assert(els['meeting-status'].textContent.includes('0/10'));
+  for(const w of Object.values(workers))assert(w.path.length&&w.travelSpeed===6);
+  function moveTeam(seconds){for(let i=0;i<seconds*20;i++)for(const w of Object.values(workers))meetingCtx.step(w,.05);}
+  moveTeam(15);
+  assert(Object.values(workers).every(w=>w.atMeeting&&w.seated&&w.root.position.equals(w.seat)));
+  assert.equal(new Set(Object.values(workers).map(w=>w.root.position.toArray().join(','))).size,10);
+  assert(els['meeting-status'].textContent.includes('10/10'));
+  assert(meetingCtx.meetingFocus&&focusCalls>=2,'camera focuses after last attendee arrives');
+  await els['meeting-chat'].onclick();assert(panelOpen&&opened===1);
+  els.meeting.onclick();assert(els['meeting-tools'].hidden&&!panelOpen&&!meetingCtx.meetingFocus);
+  moveTeam(15);assert(Object.values(workers).every(w=>w.root.position.equals(w.home)&&w.seated&&!w.away));
+  // Ending or restarting halfway through a trip must not strand anyone.
+  els.meeting.onclick();moveTeam(1);els.meeting.onclick();moveTeam(15);
+  assert(Object.values(workers).every(w=>w.root.position.equals(w.home)&&!w.atMeeting));
+  els.meeting.onclick();moveTeam(1);els.meeting.onclick();moveTeam(1);els.meeting.onclick();moveTeam(15);
+  assert(Object.values(workers).every(w=>w.atMeeting&&w.root.position.equals(w.seat)));
+  console.log('10 private rooms; 10 meeting seats; actual meeting button, visible arrivals, camera focus, chat, return and interruption OK');
 } finally {await rm(temp,{recursive:true,force:true});}
