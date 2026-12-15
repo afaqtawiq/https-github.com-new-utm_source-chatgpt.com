@@ -68,6 +68,23 @@ def run():
         only_hints = vp.extra_platforms(8, 'https://example.com/v.mp4', caption)
     assert not sent and all(v.startswith('⚪') for v in only_hints.values()) and 'لينكدإن' in only_hints
 
+    # A missing TikTok account must not block verified YouTube, and a publishing receipt is not a success.
+    attempts = []
+    def one_verified(key, required):
+        if required == ('tiktok',):
+            raise ValueError('not connected')
+        return {'youtube': {'accountId': IDS['youtube']}}
+    def one_post(key, method, path, *, payload=None, request_id=None):
+        attempts.append(payload)
+        return {'post': {'_id': '8' * 24, 'status': 'publishing', 'platforms': [
+            {'platform': 'youtube', 'accountId': IDS['youtube'], 'status': 'publishing'}]}}
+    with patch('app.social_zernio.verified_accounts', one_verified), \
+         patch('app.social_zernio.provider_request', one_post), patch('app.social_publishing.connection', lambda: ('k', {})), \
+         patch('app.prospect_autopilot.system_user', lambda: uid):
+        outcome = vp.youtube_tiktok(9, 'https://example.com/v.mp4', caption, 'test', True)
+    assert outcome.startswith('publishing') and 'tiktok' in outcome and len(attempts) == 1
+    assert [p['platform'] for p in attempts[0]['platforms']] == ['youtube']
+
     # 4) The whole publish: Meta, YouTube/TikTok (AI disclosure for cinematic videos) and the rest, one report.
     vid = vp.save(b'mp4', 'video/mp4', caption, 'test', ai_generated=True)
     seen, reports = {}, []

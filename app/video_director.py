@@ -44,7 +44,8 @@ scenes 2-3 show the service and the benefit for the customer, scene 4 the result
 Rules: physically correct trucks, containers, cranes, forklifts and roads; safe operations; Saudi landscapes and ports;
 no text, logos, flags, government emblems, uniforms with insignia or legible documents inside images; no faces in close-up;
 no prices, numbers, durations, guarantees, statistics, approvals, competitor or person names in text, voice or caption.
-Camera: slow, stable, cinematic (dolly, tracking, crane, push-in); one move per shot; no sudden turns."""
+Camera: slow, stable, cinematic (dolly, tracking, crane, push-in); one move per shot; no sudden turns.
+Narration should sound natural when spoken, with short rhythmic phrases for on-screen Arabic subtitles; avoid filler and repetition."""
 BANNED = re.compile(r'\d|ريال|٪|%|نضمن|مضمون|ضمان|أرخص|ارخص|الأرخص|الأفضل في|رقم ١|[A-Za-z]')
 DIACRITICS = re.compile(r'[ً-ْٰ]')
 
@@ -167,7 +168,7 @@ def start(topic, actor='', fmt='vertical'):
     lines = [f'🎬 فيديو سينمائي #{job} — {plan["title"]}',
              ('(القصة الافتراضية المعتمدة لآفاق — ما قدرت أكتب قصة جديدة للموضوع)' if fallback else 'القصة:'),
              storyboard_text(plan), '',
-             'الإنتاج: لقطات سينمائية مولّدة بالذكاء الاصطناعي (Kling) + تعليق صوتي عربي احترافي + الشعار وبطاقة التواصل',
+             'الإنتاج: لقطات سينمائية مولّدة بالذكاء الاصطناعي (Kling) + تعليق صوتي عربي احترافي + ترجمة عربية متتابعة + موسيقى أصلية منخفضة تحت الصوت + الشعار وبطاقة التواصل',
              'المقاس: ' + ('عمودي 9:16 + أفقي 16:9' if len(ratios) == 2 else 'عمودي 9:16 (ريلز/تيك توك/شورتس/سناب)'),
              f'💵 التكلفة القصوى: {float(cost):.2f} دولار (تُخصم من رصيد fal.ai)']
     from app import transport_desk
@@ -221,7 +222,7 @@ def finished_text(c, job_id, team_video, caption, landscape_url=None):
     lines = [f'🎬 الفيديو السينمائي #{job_id} جاهز — معاينة:', video_publish.url(team_video)]
     if landscape_url:
         lines += ['النسخة الأفقية (يوتيوب/لينكدإن/الموقع):', landscape_url]
-    lines += ['', 'النص المقترح للنشر:', caption]
+    lines += ['المونتاج: تعليق صوتي وترجمة عربية وموسيقى أصلية، مع هوية آفاق.', '', 'النص المقترح للنشر:', caption]
     chat = transport_desk.manager_chat(c)
     if chat:
         code = transport_desk.pending(c, chat[0], chat[1], {'tool': 'publish_video', 'video_id': team_video}, 48 * 60)
@@ -270,14 +271,23 @@ def status_lines(limit=5):
     labels = {'draft': 'بانتظار موافقتك على التكلفة', 'running': 'قيد التوليد', 'rendering': 'قيد المونتاج',
               'complete': 'جاهز ✅', 'needs_review': 'متوقف ويحتاج مراجعة ❌'}
     from app import video_publish
+    video_publish.init()
     with db() as c:
-        rows = c.execute("""SELECT d.job_id, d.topic, d.team_video_id, j.status, j.total_cost, j.last_error FROM video_director_jobs d
-            JOIN advert_jobs j ON j.id=d.job_id ORDER BY d.job_id DESC LIMIT %s""", (limit,)).fetchall()
+        rows = c.execute("""SELECT d.job_id, d.topic, d.team_video_id, j.status, j.total_cost, j.last_error, t.status AS publish_status, t.results_json FROM video_director_jobs d
+            JOIN advert_jobs j ON j.id=d.job_id LEFT JOIN team_videos t ON t.id=d.team_video_id ORDER BY d.job_id DESC LIMIT %s""", (limit,)).fetchall()
     out = []
     for r in rows:
         line = f"🎥 سينمائي #{r['job_id']} — {labels.get(r['status'], r['status'])} — {r['topic'][:60]} ({float(r['total_cost']):.2f}$)"
         if r['team_video_id']:
             line += '\n   معاينة: ' + video_publish.url(r['team_video_id'])
+            if r['publish_status'] == 'publishing':
+                line += '\n   ⏳ جاري النشر'
+            elif r['publish_status'] == 'done':
+                try:
+                    results = json.loads(r['results_json'] or '{}')
+                    line += '\n   حالة النشر حسب كل منصة:\n   ' + '\n   '.join(f'{k}: {v}' for k, v in results.items())
+                except (ValueError, TypeError):
+                    line += '\n   انتهت محاولة النشر؛ راجع النتيجة في سجل النشر.'
         elif r['status'] == 'needs_review' and r['last_error']:
             line += '\n   السبب: ' + r['last_error'][:150]
         out.append(line)

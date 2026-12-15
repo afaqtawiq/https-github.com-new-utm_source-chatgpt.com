@@ -464,7 +464,13 @@ document.getElementById('close').onclick = () => {
 // Only allow known, authenticated internal financial document paths in chat.
 function chatText(value) {
   return esc(value).replace(/(^|\s)(\/(?:office\/invoices\/\d+\.pdf|finance\/documents\/\d+(?:\/claim\.pdf)?))(?=$|\s|[،.])/g,
-    (_,prefix,path)=>prefix+'<a class="doc-link" href="'+path+'" target="_blank" rel="noopener noreferrer">'+(path.endsWith('.pdf')?'تحميل PDF':'فتح المستند المالي')+'</a>');
+    (_,prefix,path)=>prefix+'<a class="doc-link" href="'+path+'" target="_blank" rel="noopener noreferrer">'+(path.endsWith('.pdf')?'تحميل PDF':'فتح المستند المالي')+'</a>')
+    .replace(/(^|\s)(?:https:\/\/[a-z0-9.-]+)?(\/(?:media\/team-video\/\d+|media-exports\/[a-f0-9]{48})\.mp4)(?=$|\s|[،.])/gi,
+    (match,prefix,path)=> {
+      const raw=match.slice(prefix.length);
+      if(raw.startsWith('https://') && new URL(raw).origin!==location.origin) return match;
+      return prefix+'<a class="doc-link" href="'+path+'" target="_blank" rel="noopener noreferrer">▶ معاينة الفيديو</a>';
+    });
 }
 function addMsg(kind, text, meta, color) {
   const m = document.createElement('div'); m.className = 'm ' + kind; if (color) m.style.setProperty('--c', color);
