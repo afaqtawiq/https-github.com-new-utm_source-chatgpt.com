@@ -301,6 +301,8 @@ from app.prospect_followups import register_worker as register_prospect_followup
 register_prospect_followups(app)
 from app.campaign_relaunch import register_worker as register_campaign_relaunch
 register_campaign_relaunch(app)
+from app.wa_follow import register_worker as register_wa_follow
+register_wa_follow(app)
 from app.price_calculator import router as price_calculator_router, init as init_price_calculator
 init_price_calculator()
 app.include_router(price_calculator_router)
