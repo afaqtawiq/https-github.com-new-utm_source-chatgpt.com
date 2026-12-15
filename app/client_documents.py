@@ -85,17 +85,21 @@ def _senders(owner):
 
 
 def recent(owner, hours=72, limit=30):
-    """Files this person sent lately, on WhatsApp or in the office, newest first."""
+    """Files sent lately, newest first. Owner, 15 Dec 2026: «لا من قروب ولا حتى واتساب المكتب ما وصلها ولا مستند» —
+    for the manager (office or his WhatsApp) every file ANY team member sent to the agent counts, whoever's number it
+    came from; a team member sees his own files."""
     from app import staff_documents
     staff_documents.init()
     whos = _senders(owner)
-    exact = [w for w in whos if '%' not in w]
-    like = [w for w in whos if '%' in w]
-    norm = [staff_documents._sender(w) for w in exact]
+    manager = 'office:%' in whos or str(owner or '').startswith('office:')
     with db() as c:
+        if manager:
+            return [dict(r) for r in c.execute('''SELECT id, sender, filename, mime, data, created_at FROM staff_documents
+                WHERE created_at > NOW() - make_interval(hours => %s) ORDER BY id DESC LIMIT %s''', (int(hours), int(limit))).fetchall()]
+        norm = [staff_documents._sender(w) for w in whos if '%' not in w]
         return [dict(r) for r in c.execute('''SELECT id, sender, filename, mime, data, created_at FROM staff_documents
-            WHERE (sender = ANY(%s) OR sender LIKE ANY(%s)) AND created_at > NOW() - make_interval(hours => %s)
-            ORDER BY id DESC LIMIT %s''', (norm, like or ['__none__'], int(hours), int(limit))).fetchall()]
+            WHERE sender = ANY(%s) AND created_at > NOW() - make_interval(hours => %s) ORDER BY id DESC LIMIT %s''',
+                                           (norm, int(hours), int(limit))).fetchall()]
 
 
 def inbox_text(owner):
@@ -103,7 +107,9 @@ def inbox_text(owner):
     if not rows:
         return 'ما وصلني منك أي ملف في آخر 3 أيام (لا على واتساب الوكيل ولا في المكتب).'
     return ('📥 الملفات اللي وصلتني منك (آخر 3 أيام) — احفظ كل واحد باسمه:\n' +
-            '\n'.join(f'• {r["filename"] or "ملف بدون اسم"} ({r["created_at"]:%d/%m %H:%M})' for r in rows))
+            '\n'.join(f'• {r["filename"] or "ملف بدون اسم"} ({r["created_at"]:%d/%m %H:%M}' +
+                      (f'، من …{str(r["sender"])[-4:]}' if not str(r["sender"]).startswith('office:') else '، من المكتب') + ')'
+                      for r in rows))
 
 
 def save(owner, company, doc_type, name=None, expires=None, note='', actor=''):
