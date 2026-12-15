@@ -334,7 +334,8 @@ class Task:
         """Write the office's message in the management group from WhatsApp Web (owner, 9 Dec 2026). The WhatsApp Web
         session is the one the owner signed in by scanning the QR code in this Chrome window; nothing else is touched."""
         group, text = str(self.params.get('group') or 'المحاسبة'), str(self.params.get('text') or '').strip()
-        if not text:
+        audio = str(self.params.get('audio_b64') or '')
+        if not text and not audio:
             raise ValueError('لا يوجد نص للإرسال.')
         page = next((p for p in self.context.pages if 'web.whatsapp.com' in (p.url or '')), None)
         if page is None:
@@ -357,6 +358,10 @@ class Task:
             self.wait(page, 2.5)
             if not self.wa_open_chat(page, group):
                 raise ValueError('ما لقيت قروب «' + group + '» في واتساب ويب.')
+        if audio:  # أمجد's voice answer (owner, 15 Dec 2026: «الصوتي بالصوتي»)
+            self.wa_send_audio(page, audio)
+            self.step('🎙️ أرسلت رد أمجد الصوتي في القروب')
+            return True
         box = page.locator('#main footer div[contenteditable="true"]').last
         box.click(timeout=8000)
         lines = text.split('\n')
@@ -411,7 +416,9 @@ class Task:
         const media = (files.size || row.querySelector('img[src^="blob:"], [data-icon="audio-play"], [data-icon^="document"]')) ? 1 : 0;
         if (!text && !media) continue;
         if (!meta && !media) continue;
-        out.push({id: row.getAttribute('data-id'), meta: meta ? meta.getAttribute('data-pre-plain-text') : '', text, media});
+        const voice = row.querySelector('[data-icon="audio-play"], [data-icon="ptt-status"], [data-icon*="ptt"], [aria-label*="رسالة صوتية"], [aria-label*="Voice message"]') ? 1 : 0;
+        const mine = (row.closest('.message-out') || row.querySelector('.message-out')) ? 1 : 0;
+        out.push({id: row.getAttribute('data-id'), meta: meta ? meta.getAttribute('data-pre-plain-text') : '', text, media, voice, mine});
       }
       return out;
     }"""
@@ -497,6 +504,8 @@ class Task:
                     pass
             if self.params.get('collect'):
                 self.wa_collect_files(page, name, msgs[-40:])
+            if any(v in name for v in (self.params.get('voice_groups') or [])):
+                self.wa_fetch_voices(page, name, msgs[-5:])
             result.append({'group': name, 'messages': msgs[-60:]})
             self.step('📖 قرأت ' + str(len(msgs[-60:])) + ' رسالة من قروب «' + name + '»')
         if not result:
@@ -575,6 +584,74 @@ class Task:
                 page.keyboard.press('Escape')
             except Exception:
                 pass
+
+    def wa_fetch_voices(self, page, group, msgs, limit=3):
+        """Owner, 15 Dec 2026: أمجد answers voice with voice in the transfers accounts group — the latest voice notes of
+        the group (not ours) are downloaded from the message menu («تنزيل») and sent with the read. Read-only."""
+        import base64
+        got = 0
+        for m in [m for m in msgs if m.get('voice') and not m.get('mine')][::-1]:
+            if got >= limit:
+                break
+            row = page.locator('#main [data-id="' + str(m.get('id') or '').replace('"', '') + '"]').first
+            try:
+                if not row.count():
+                    continue
+                row.scroll_into_view_if_needed(timeout=4000)
+                row.hover(timeout=4000)
+                menu = row.locator('[data-icon="down-context"], [data-icon="ic-chevron-down-menu"], [aria-label="قائمة السياق"], '
+                                   '[aria-label="Context menu"], [aria-label="Context Menu"]').first
+                menu.click(timeout=5000)
+                item = page.get_by_role('button', name=re.compile(r'تنزيل|Download')).first
+                if not item.count():
+                    item = page.get_by_text(re.compile(r'^(تنزيل|Download)$')).first
+                with page.expect_download(timeout=20000) as info:
+                    item.click(timeout=5000)
+                path = self.dir / ('voice-' + re.sub(r'\W', '', str(m['id']))[-16:] + '.ogg')
+                info.value.save_as(path)
+                data = path.read_bytes()
+                if 0 < len(data) <= 4 * 1024 * 1024:
+                    m['audio'] = base64.b64encode(data).decode()
+                    got += 1
+            except Exception as exc:
+                self.step('ما نزلت رسالة صوتية من «' + group + '»: ' + type(exc).__name__, False)
+                try:
+                    page.keyboard.press('Escape')
+                except Exception:
+                    pass
+        if got:
+            self.step('🎙️ نزلت ' + str(got) + ' رسالة صوتية من «' + group + '»')
+
+    def wa_send_audio(self, page, audio_b64):
+        """Send a voice reply (OGG) in the open chat as an attached audio file — nothing else is clicked."""
+        import base64
+        path = self.dir / 'amjad-reply.ogg'
+        path.write_bytes(base64.b64decode(audio_b64))
+        plus = page.locator('#main footer [data-icon="plus"], #main footer [data-icon="plus-rounded"], #main footer '
+                            '[data-icon="attach-menu-plus"], #main footer [data-icon="clip"], #main footer [title="إرفاق"], '
+                            '#main footer [aria-label="إرفاق"], #main footer [aria-label="Attach"]').first
+        plus.click(timeout=8000)
+        self.wait(page, 1.2)
+        inputs = page.locator('input[type="file"]')
+        target = None
+        for i in range(inputs.count()):
+            accept = inputs.nth(i).get_attribute('accept') or ''
+            if accept in ('', '*') or 'audio' in accept:
+                target = inputs.nth(i)
+                break
+        if target is None:
+            raise ValueError('ما لقيت خانة إرفاق الملف في واتساب ويب')
+        target.set_input_files(str(path))
+        self.wait(page, 2.5)
+        before = {r['id'] for r in page.evaluate(self.WA_ROWS_JS) or []}
+        send = page.locator('[data-icon="send"], [aria-label="إرسال"], [aria-label="Send"]').last
+        send.click(timeout=10000)
+        for _ in range(8):
+            self.wait(page, 2)
+            rows = page.evaluate(self.WA_ROWS_JS) or []
+            if any(r.get('id') not in before for r in rows):
+                return True
+        raise ValueError('أرفقت الصوت لكن ما ظهر في القروب')
 
     def wa_collect_files(self, page, group, msgs, limit=15):
         """Owner, 15 Dec 2026 (to نورة): «في مجموعة مدى التطوير جمعي لي البيان الجمركي وفاتورة الوكيل والسداد». The files of

@@ -273,7 +273,7 @@ def test_transfers_come_out_of_the_pounds_sold(monkeypatch):
 
 
 def test_reads_the_three_work_groups():
-    assert sx.READ_GROUPS == ('حسابات الشدريسي', 'تحاويل شدر', 'حسابات تحاويل الشدريسي')
+    assert sx.READ_GROUPS[:3] == ('حسابات الشدريسي', 'تحاويل شدر', 'حسابات تحاويل الشدريسي') and 'حسابات تحاويل شدر' in sx.READ_GROUPS
 
 
 def test_a_transfer_recorded_by_hand_is_not_counted_again_from_the_group():

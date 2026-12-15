@@ -232,15 +232,21 @@ def create_task(kind, params, actor=''):
         params['documents'] = [d for d in (params.get('documents') or []) if isinstance(d, dict)
                                and re.fullmatch(r'[0-9a-f-]{36}', str(d.get('doc_id') or ''))][:6]
     if kind == 'wa_group_post':
+        audio = str(params.get('audio_b64') or '')
         params = {'group': str(params.get('group') or 'المحاسبة')[:60], 'text': str(params.get('text') or '')[:3800],
                   'purpose': str(params.get('purpose') or '')[:20]}
-        if not params['text'].strip():
+        if audio and re.fullmatch(r'[A-Za-z0-9+/=]{100,2800000}', audio):  # أمجد's voice answer (≈2 MB at most)
+            params['audio_b64'] = audio
+        if not params['text'].strip() and not params.get('audio_b64'):
             return None, 'لا يوجد نص للإرسال.'
         if not params['purpose']:
             params.pop('purpose')
     if kind == 'wa_group_read':
         collect = bool(params.get('collect'))
+        voice = [str(g)[:60] for g in (params.get('voice_groups') or []) if str(g).strip()][:3]
         params = {'groups': [str(g)[:60] for g in (params.get('groups') or []) if str(g).strip()][:6]}
+        if voice:  # groups whose latest voice notes are downloaded with the read (أمجد answers voice with voice)
+            params['voice_groups'] = voice
         if collect:  # a department asked for the group's files (group_files)
             params['collect'] = True
         if not params['groups']:
@@ -555,7 +561,7 @@ async def finish(tid: int, request: Request):
     if task['kind'] == 'wa_group_post' and status != 'done':
         import threading
         p = json.loads(task['params_json'] or '{}')
-        if p.get('purpose') == 'shadrisi_rate':  # أمجد's daily rate question: asked again on the next round
+        if p.get('purpose') in ('shadrisi_rate', 'amjad'):  # أمجد's rate question / group answer: nothing to fall back to
             pass
         elif p.get('purpose') == 'shadrisi':  # أمجد's statement: the PDF goes to the owner instead
             from app import shadrisi_exchange
