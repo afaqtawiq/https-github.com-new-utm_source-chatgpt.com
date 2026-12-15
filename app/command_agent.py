@@ -80,7 +80,7 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'phone': {'type': 'string'}, 'email': {'type': 'string'}, 'city': {'type': 'string'}, 'notes': {'type': 'string'}}, 'required': ['name']}},
     {'name': 'update_declaration', 'description': 'Update a customs declaration follow-up: find it by customer name, bill or declaration number; set stage and optionally the declaration number. Stages: submitted, under_review, inspection, duties_due, duties_paid, released, delivered, closed.',
      'input_schema': {'type': 'object', 'properties': {'find': {'type': 'string'}, 'stage': {'type': 'string'}, 'declaration_number': {'type': 'string'}, 'note': {'type': 'string'}}, 'required': ['find', 'stage']}},
-    {'name': 'record_declaration_billing', 'description': 'Record a customs declaration in the accounts using the owner-approved billing rules (الياسمين / عمران / Abid Fast Cargo / سلة الرحائب). The importer سلة الرحائب has THREE customers: الياسمين (invoices AB…), Abid Fast Cargo (invoices AFCT…), عمران (all other invoices) — decide from the invoice number, never ask the manager which customer and create finance drafts. Use when staff send a declaration number with invoice value and the issuing company, e.g. «بيان 5 بتاريخ 3 الياسمين قيمة الفاتورة 500 الرسوم 200». supplier = the company that issued the invoice (from the Emirates). party = importer/exporter (default سلة الرحائب). duty = total FASAH fees if given.',
+    {'name': 'record_declaration_billing', 'description': 'Record a customs declaration in the accounts using the owner-approved billing rules (الياسمين / عمران / Abid Fast Cargo / سلة الرحائب). The importer سلة الرحائب has THREE customers: الياسمين (invoices AB…), Abid Fast Cargo (invoices AFCT…), عمران (all other invoices) — decide from the invoice number, never ask the manager which customer and create finance drafts. Use also when Noura is asked to issue or retrieve a contract-customer payment request for a declaration: it checks existing claims first and returns actual status and links without duplicating. Use when staff send a declaration number with invoice value and the issuing company, e.g. «بيان 5 بتاريخ 3 الياسمين قيمة الفاتورة 500 الرسوم 200». supplier = the company that issued the invoice (from the Emirates). party = importer/exporter (default سلة الرحائب). duty = total FASAH fees if given.',
      'input_schema': {'type': 'object', 'properties': {'number': {'type': 'string'}, 'kind': {'type': 'string', 'enum': ['import', 'export']}, 'supplier': {'type': 'string'}, 'invoice_no': {'type': 'string'}, 'invoice_value': {'type': 'string'}, 'duty': {'type': 'string'}, 'other': {'type': 'string'}, 'party': {'type': 'string'}, 'date': {'type': 'string', 'description': 'YYYY-MM-DD, or just the day number if only a day was given'}}, 'required': ['number']}},
     {'name': 'customer_balance', 'description': 'Outstanding receivable balance of a customer/counterparty in finance (posted only), oldest claim, last payment, drafts awaiting approval. e.g. «كم على الياسمين».',
      'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string'}}, 'required': ['name']}},
@@ -227,8 +227,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'received': {'type': 'string'}, 'hours': {'type': 'number'}, 'count': {'type': 'integer'}}}},
     {'name': 'monthly_profit', 'description': 'ESTIMATED monthly profit (الأرباح الشهرية) from recorded declarations: income beyond customs fees (registry, clearance, Saber, VAT 15%, zakat, flat rates) minus the shares payable to سلة الرحائب minus recorded expenses; customs fees are pass-through. month = YYYY-MM (default this month). Use for «كم الربح هذا الشهر» «أرباح نوفمبر». Always say it is an estimate.',
      'input_schema': {'type': 'object', 'properties': {'month': {'type': 'string'}}}},
-    {'name': 'shipment_invoice', 'description': 'Open running invoice for ONE shipment (owner: «افتحي فاتورة للعميل وسجلي فيها أي مبلغ إلى أن تخلص الشحنة، ثم نقفلها بمطالبة واحدة ونرسلها للعميل»). action: open (customer + ref e.g. BL/declaration), add (items: label, amount, kind = disbursement for anything paid on the customer behalf — customs duties, delivery order, port/terminal, shipping line, storage, SABER, demurrage — or service for Afaq own fees — clearance, transport, registry; ref optional), show, remove (item_no), close (one finance claim draft + PDF; VAT 15% on services only; returns a «نفذ» code to send the PDF to the customer WhatsApp group), cancel (drop an open invoice that was opened by mistake). NEVER for contract customers (Abid Fast Cargo, الياسمين, عمران, سلة الرحائب, flat-rate parties): they are billed per declaration by their contract (billing_contract / record_declaration_billing) — a shipment invoice for them bills the customs fees twice. job = invoice number, customer or ref; empty = the only open one. Use for «افتحي فاتورة لشحنة مواقيد» «سجلي على فاتورة مواقيد رسوم 169.83» «سجلي المدفوعات» «اقفلي الفاتورة». Never ask the manager what he means when he says open an invoice for a shipment: open it.',
-     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['open', 'add', 'show', 'remove', 'close', 'cancel']},
+    {'name': 'shipment_invoice', 'description': 'Open running invoice for ONE shipment (owner: «افتحي فاتورة للعميل وسجلي فيها أي مبلغ إلى أن تخلص الشحنة، ثم نقفلها بمطالبة واحدة ونرسلها للعميل»). action: open (customer + ref e.g. BL/declaration), add (items: label, amount, kind = disbursement for anything paid on the customer behalf — customs duties, delivery order, port/terminal, shipping line, storage, SABER, demurrage — or service for Afaq own fees — clearance, transport, registry; ref optional), show, remove (item_no), issue or close (EXPLICIT «اصدري الفاتورة/طلعي المطالبة/اقفلي الفاتورة»: one finance claim draft + direct internal PDF link; VAT 15% on services only; returns a «نفذ» code to send the PDF to the customer WhatsApp group; repeats retrieve the existing claim rather than making another), cancel (drop an open invoice that was opened by mistake). NEVER for contract customers (Abid Fast Cargo, الياسمين, عمران, سلة الرحائب, flat-rate parties): they are billed per declaration by their contract (billing_contract / record_declaration_billing) — a shipment invoice for them bills the customs fees twice. job = invoice number, customer or ref; empty = the only open one. Use for «افتحي فاتورة لشحنة مواقيد» «سجلي على فاتورة مواقيد رسوم 169.83» «سجلي المدفوعات» «اقفلي الفاتورة». Never ask the manager what he means when he says open an invoice for a shipment: open it.',
+     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['open', 'add', 'show', 'remove', 'issue', 'close', 'cancel']},
          'customer': {'type': 'string'}, 'ref': {'type': 'string'}, 'job': {'type': 'string'}, 'note': {'type': 'string'},
          'item_no': {'type': 'integer'},
          'items': {'type': 'array', 'items': {'type': 'object', 'properties': {'label': {'type': 'string'}, 'amount': {'type': 'string'},
@@ -618,6 +618,11 @@ def tool_record_declaration_billing(c, a):
             today = _dt.date.today()
             date = today.replace(day=int(raw)) if raw.isdigit() and 1 <= int(raw) <= 28 else None
     number = re.sub(r'\D', '', str(a.get('number') or ''))
+    kind = 'export' if str(a.get('kind') or '').strip().lower() in ('export', 'تصدير', 'صادر', 'إعادة تصدير', 'اعادة تصدير') else 'import'
+    if number:
+        existing = billing_rules.existing_claim_text(number, kind)
+        if existing:
+            return existing
     no_fees = not str(a.get('duty') or '').strip() and not str(a.get('other') or '').strip()
     if number and (no_fees or not str(a.get('invoice_value') or '').strip()) and str(a.get('kind') or 'import') != 'export' and (
             not str(a.get('invoice_value') or '').strip() or billing_rules.is_abid(a.get('supplier'), a.get('invoice_no'))
@@ -631,10 +636,11 @@ def tool_record_declaration_billing(c, a):
         return (f'طلبت قراءة البيان {number} من فسح على جهاز العمل (الفاتورة والرسوم). تصلك المطالبة محسوبة '
                 'مع رمز «نفذ» للتسجيل فور انتهاء القراءة.')
     try:
-        _, _, message = billing_rules.record({**a, 'date': date}, system_user())
+        _, ids, message = billing_rules.record({**a, 'date': date}, system_user())
     except ValueError as exc:
         return 'تعذر التسجيل: ' + str(exc)
-    return message
+    existing = billing_rules.existing_claim_text(number, kind, newly_recorded=True) if number and ids else None
+    return message + ('\n\n' + existing if existing else '')
 
 
 def tool_customer_balance(c, a):
@@ -999,7 +1005,7 @@ def tool_shipment_invoice(c, a):
             return job_files.remove(a.get('job') or a.get('customer') or '', a.get('item_no'))
         if act == 'cancel':
             return job_files.cancel(a.get('job') or a.get('customer') or a.get('ref') or '', who)
-        if act == 'close':
+        if act in ('issue', 'close'):
             return job_files.close(a.get('job') or a.get('customer') or a.get('ref') or '', system_user(), lambda action: _pending(c, action))
         return job_files.show(a.get('job') or a.get('customer') or a.get('ref') or '')
     except ValueError as exc:
