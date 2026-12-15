@@ -65,6 +65,33 @@ try {
   // Exercise the actual page's movement functions with a deterministic clock and
   // animation stubs. No API requests, WebGL, real messages, or external services.
   const html=await readFile(new URL('../app/office_3d.html',import.meta.url),'utf8');
+  // Test real camera bounds and the label collision resolver at common phone and desktop sizes.
+  const fit=html.slice(html.indexOf('function fitRoom('),html.indexOf('function fitViewport('));
+  const place=html.slice(html.indexOf('function placeLabel('),html.indexOf('const labelPoint'));
+  for(const [width,height] of [[320,420],[390,620],[800,450],[1280,720]]) {
+    const portrait=width<height;
+    const camera=new THREE.PerspectiveCamera(portrait?50:45,width/height,.1,200);
+    const ctx=vm.createContext({THREE,camera,layout});vm.runInContext(fit+place,ctx);
+    for(const direction of [portrait?[-1,1.3,.06]:[-.06,.85,1],portrait?[-.001,1,0]:[0,1,.001]]) {
+      const view={pos:new THREE.Vector3(),target:new THREE.Vector3()};
+      ctx.fitRoom(view,new THREE.Vector3(...direction),new THREE.Vector3(layout.centerX,1.1,0));
+      camera.position.copy(view.pos);camera.lookAt(view.target);camera.updateMatrixWorld();
+      for(const x of [layout.left,layout.right])for(const y of [0,3])for(const z of [-layout.depth/2,layout.depth/2]){
+        const v=new THREE.Vector3(x,y,z).project(camera);
+        assert(Math.abs(v.x)<=.941&&Math.abs(v.y)<=.941,'room fits below the toolbar');
+      }
+      for(const positions of [Object.values(layout.desks),seats]) {
+        const placed=[];
+        for(const [x,z] of positions) {
+          const p=new THREE.Vector3(x,1.5,z).project(camera);
+          const r=ctx.placeLabel((1+p.x)*width/2,(1-p.y)*height/2,88,33,width,height,placed);
+          assert(r.x>=0&&r.y>=0&&r.x+r.w<=width&&r.y+r.h<=height);
+          assert(placed.every(o=>r.x+r.w<=o.x||o.x+o.w<=r.x||r.y+r.h<=o.y||o.y+o.h<=r.y),'names must not overlap');
+          placed.push(r);
+        }
+      }
+    }
+  }
   const motion=html.slice(html.indexOf('function walkTo('),html.indexOf('// ---------- requested team meeting'));
   assert(html.includes('step(p, dt); wander(p, dt);'),'frame must still schedule automatic movement');
   let timerId=0;

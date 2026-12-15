@@ -7,13 +7,13 @@
 <style>
 :root{--bg:#0b1620;--panel:#0f2230f2;--line:#28475d;--text:#eef6fb;--muted:#9fb4c4;--accent:#22c55e}
 *{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:Tahoma,Arial,sans-serif}
-#scene{position:fixed;inset:0}#labels{position:fixed;inset:0;pointer-events:none;direction:ltr}
+#scene,#labels{position:fixed;inset:var(--scene-top,0px) 0 0}#labels{pointer-events:none;direction:ltr}
 .tag{left:0;top:0;direction:rtl;pointer-events:auto;cursor:pointer;background:#0b1c29e6;border:1px solid var(--c,#28475d);border-radius:10px;padding:4px 8px;
  font-size:12px;white-space:nowrap;text-align:center;box-shadow:0 2px 8px #0006}
 .tag b{display:block;font-size:13.5px}.tag small{display:block;color:var(--muted)}.tag small.role{color:#cfe3f1}.tag .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-left:4px}
 .tag.busy .dot{background:#ffb020;animation:p 1s infinite}.tag.alert .dot{background:#ff5c5c}@keyframes p{50%{opacity:.3}}
 .bubble{background:#fff;color:#102536;border-radius:12px;padding:4px 9px;font-size:12px;margin-bottom:4px;max-width:200px;white-space:normal}
-#bar{position:fixed;top:10px;right:10px;left:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;pointer-events:none}
+#bar{position:fixed;top:10px;right:10px;left:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;pointer-events:none;z-index:3}
 #bar>*{pointer-events:auto}#bar h1{font-size:17px;margin:0 0 0 8px;background:var(--panel);padding:8px 12px;border-radius:12px;border:1px solid var(--line)}
 button,.btn{background:#102536;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:14px;cursor:pointer;text-decoration:none;font-family:inherit}
 button.primary{background:var(--accent);color:#04130a;border:0;font-weight:bold}
@@ -31,14 +31,19 @@ button.primary{background:var(--accent);color:#04130a;border:0;font-weight:bold}
 #panel.full #kpis{display:none}
 #grow{position:absolute;left:60px;top:10px;padding:4px 10px}
 #close{position:absolute;left:10px;top:10px;padding:4px 10px}
-.tag img.av{display:block;width:54px;height:54px;border-radius:50%;object-fit:cover;object-position:center;margin:0 auto 4px;border:2px solid var(--c,#28475d);box-shadow:0 2px 6px #0007}
+.tag img.av{display:block;width:38px;height:38px;border-radius:50%;object-fit:cover;object-position:center;margin:0 auto 4px;border:2px solid var(--c,#28475d);box-shadow:0 2px 6px #0007}
 .tag img.av[hidden]{display:none}
 #ph{display:flex;gap:10px;align-items:center}#ph .txt{min-width:0;flex:1}#pav{width:76px;height:76px;border-radius:50%;object-fit:cover;border:2px solid var(--line);flex:0 0 auto}
 #pav[hidden]{display:none}#setphoto{font-size:12px;padding:4px 8px;margin-top:4px}
 #loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:16px;color:var(--muted);pointer-events:none}
 @media (max-height:760px){#kpis{display:none}}
 @media (max-width:700px){#panel{top:auto;left:0;right:0;bottom:0;width:100%;max-width:100%;min-width:0;height:92%;border-radius:16px 16px 0 0}#kpis{display:none}#ph p{display:none}#actions{flex-wrap:nowrap;overflow-x:auto;padding-bottom:6px}#actions button{flex:0 0 auto}.m{font-size:15px}#bar h1{font-size:14px}
- button{padding:7px 9px;font-size:13px}.tag{font-size:10.5px;padding:3px 6px}.tag small{display:none}.tag img.av{width:42px;height:42px}#pav{width:60px;height:60px}}
+ button,.btn{padding:7px 9px;font-size:13px}#bar{gap:5px}#bar h1{margin:0}#pav{width:60px;height:60px}}
+@media (max-width:700px), (max-height:600px){
+ .tag{display:grid;grid-template-columns:auto auto;align-items:center;gap:4px;padding:3px 5px;border-radius:8px;line-height:1.25}
+ .tag b{font-size:14px;white-space:nowrap}.tag small{display:none}.tag img.av{width:25px;height:25px;margin:0;border-width:1.5px}
+ .tag .bubble{grid-column:1/-1;margin:0;max-width:100px;font-size:11px;padding:3px 5px}
+}
 </style>
 <script type="importmap">{"imports":{"three":"/office/assets/three.module.min.js","three/addons/":"/office/assets/jsm/"}}</script>
 </head>
@@ -78,21 +83,49 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;
 // ---------- renderer / camera ----------
 const host = document.getElementById('scene');
 const renderer = new THREE.WebGLRenderer({antialias:true});
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.04; host.appendChild(renderer.domElement);
-const labels = new CSS2DRenderer({element: document.getElementById('labels')}); labels.setSize(innerWidth, innerHeight);
+const labels = new CSS2DRenderer({element: document.getElementById('labels')});
 const scene = new THREE.Scene(); scene.background = new THREE.Color(0xe5e3de);
-const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 200);
-const persp = {pos: new THREE.Vector3(layout.centerX-1, 17, Math.max(27, layout.width*.78)), target: new THREE.Vector3(layout.centerX, 0.6, 0)};
-const overhead = {pos: new THREE.Vector3(layout.centerX, Math.max(38, layout.width*1.15), 0.01), target: new THREE.Vector3(layout.centerX, 0, 0)};
-if (innerWidth < innerHeight) {   // phone held upright: look along the room's long side
-  camera.fov = 62; camera.updateProjectionMatrix(); persp.pos.set(layout.centerX-Math.max(29,layout.width*.9), 26, 10); persp.target.set(layout.centerX, 0, 0);
-  overhead.pos.set(layout.centerX, Math.max(64, layout.width/(innerWidth/innerHeight)), 0.01);
-}
-camera.position.copy(persp.pos);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200);
+const persp = {pos:new THREE.Vector3(),target:new THREE.Vector3()};
+const overhead = {pos:new THREE.Vector3(),target:new THREE.Vector3()};
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.copy(persp.target); controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2.1; controls.minDistance = 6; controls.maxDistance = Math.max(90,overhead.pos.y+10);
+controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2.1; controls.minDistance = 6;
+let topView = false, viewWidth = 0, viewHeight = 0;
+// Fit the actual room bounds into the canvas below the toolbar, in either orientation.
+function fitRoom(view, direction, target) {
+  direction.normalize();
+  const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0),direction).normalize();
+  const up = new THREE.Vector3().crossVectors(direction,right);
+  const tanY = Math.tan(THREE.MathUtils.degToRad(camera.fov/2))*.94;
+  const tanX = tanY * camera.aspect;
+  let distance = 8;
+  for (const x of [layout.left,layout.right]) for (const y of [0,3]) for (const z of [-layout.depth/2,layout.depth/2]) {
+    const corner = new THREE.Vector3(x,y,z).sub(target);
+    distance = Math.max(distance,corner.dot(direction)+Math.max(Math.abs(corner.dot(right))/tanX,Math.abs(corner.dot(up))/tanY));
+  }
+  view.target.copy(target);
+  view.pos.copy(target).addScaledVector(direction,distance);
+}
+function fitViewport() {
+  const bar = document.getElementById('bar');
+  document.documentElement.style.setProperty('--scene-top',Math.ceil(bar.getBoundingClientRect().bottom+5)+'px');
+  const w = Math.max(1,host.clientWidth), h = Math.max(1,host.clientHeight);
+  if (w === viewWidth && h === viewHeight) return;
+  viewWidth = w; viewHeight = h;
+  const portrait = w < h;
+  camera.aspect = w/h; camera.fov = portrait ? 50 : 45; camera.updateProjectionMatrix();
+  const target = new THREE.Vector3(layout.centerX,1.1,0);
+  fitRoom(persp,portrait ? new THREE.Vector3(-1,1.3,.06) : new THREE.Vector3(-.06,.85,1),target);
+  fitRoom(overhead,portrait ? new THREE.Vector3(-.001,1,0) : new THREE.Vector3(0,1,.001),target);
+  controls.maxDistance = Math.max(90,persp.pos.distanceTo(target)+20,overhead.pos.distanceTo(target)+20);
+  const v = topView ? overhead : persp;
+  camera.position.copy(v.pos); controls.target.copy(v.target); controls.update();
+  renderer.setSize(w,h); labels.setSize(w,h);
+}
+fitViewport();
 
 // ---------- light ----------
 scene.add(new THREE.HemisphereLight(0xffffff, 0xb1a58f, 1.65));
@@ -367,7 +400,6 @@ document.getElementById('meeting').onclick = async () => {
 };
 
 // ---------- view toggle ----------
-let topView = false;
 document.getElementById('view').onclick = () => {
   topView = !topView; const v = topView ? overhead : persp; document.getElementById('view').textContent = topView ? '🎥 منظور ثلاثي' : '🗺️ منظور علوي';
   tween(camera.position, v.pos); tween(controls.target, v.target);
@@ -378,7 +410,8 @@ function tween(obj, to) { tweens.push({obj, from: obj.clone(), to: to.clone(), t
 // ---------- click on a person ----------
 const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
 renderer.domElement.addEventListener('click', e => {
-  mouse.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); ray.setFromCamera(mouse, camera);
+  const rect = renderer.domElement.getBoundingClientRect();
+  mouse.set((e.clientX-rect.left)/rect.width*2-1, -(e.clientY-rect.top)/rect.height*2+1); ray.setFromCamera(mouse,camera);
   for (const p of Object.values(people)) if (ray.intersectObject(p.root, true).length) return openPanel(p.key);
 });
 
@@ -512,6 +545,40 @@ async function refresh() {
 }
 setInterval(refresh, 60000);
 
+// Keep cards separate even while people walk or gather around the meeting table.
+// Use the nearest free rectangle to each projected person's position.
+function placeLabel(anchorX, anchorY, w, h, width, height, occupied) {
+  const gap=4, clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
+  const right=Math.max(gap,width-w-gap), bottom=Math.max(gap,height-h-gap);
+  const x=clamp(anchorX-w/2,gap,right), y=clamp(anchorY-h/2,gap,bottom);
+  const free=(a,b)=>occupied.every(r=>a+w+gap<=r.x||a>=r.x+r.w+gap||b+h+gap<=r.y||b>=r.y+r.h+gap);
+  if(free(x,y)) return {x,y,w,h};
+  const xs=[x,gap,right], ys=[y,gap,bottom];
+  for(const r of occupied){xs.push(clamp(r.x-w-gap,gap,right),clamp(r.x+r.w+gap,gap,right));ys.push(clamp(r.y-h-gap,gap,bottom),clamp(r.y+r.h+gap,gap,bottom));}
+  let best=null, score=Infinity;
+  for(const a of xs)for(const b of ys){
+    const d=(a-x)**2+(b-y)**2;
+    if(d<score&&free(a,b)){best={x:a,y:b,w,h};score=d;}
+  }
+  return best||{x,y,w,h};
+}
+const labelPoint = new THREE.Vector3();
+function separateLabels() {
+  const occupied=[];
+  for(const p of Object.values(people)){
+    const el=p.el;
+    if(el.style.display==='none')continue;
+    p.tag.getWorldPosition(labelPoint).project(camera);
+    if(Math.abs(labelPoint.x)>1.1||Math.abs(labelPoint.y)>1.1)continue;
+    const w=el.offsetWidth,h=el.offsetHeight;
+    if(!w||!h)continue;
+    const x=(labelPoint.x+1)*viewWidth/2,y=(1-labelPoint.y)*viewHeight/2;
+    const r=placeLabel(x,y,w,h,viewWidth,viewHeight,occupied);occupied.push(r);
+    // CSS2DRenderer resets transform every frame before this offset is applied.
+    el.style.transform+=' translate('+(r.x+w/2-x)+'px,'+(r.y+h/2-y)+'px)';
+  }
+}
+
 // ---------- loop ----------
 const clock = new THREE.Clock();
 function frame() {
@@ -519,9 +586,10 @@ function frame() {
   for (const p of Object.values(people)) { p.mixer && p.mixer.update(dt); if (p.head) p.head.scale.setScalar(HEAD); step(p, dt); wander(p, dt); }
   for (let i = tweens.length - 1; i >= 0; i--) { const t = tweens[i]; t.t = Math.min(1, t.t + dt * 1.2); const k = t.t * t.t * (3 - 2 * t.t);
     t.obj.lerpVectors(t.from, t.to, k); if (t.t >= 1) tweens.splice(i, 1); }
-  controls.update(); renderer.render(scene, camera); labels.render(scene, camera); requestAnimationFrame(frame);
+  controls.update(); renderer.render(scene, camera); labels.render(scene, camera); separateLabels(); requestAnimationFrame(frame);
 }
-addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); labels.setSize(innerWidth, innerHeight); });
+addEventListener('resize', fitViewport);
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(fitViewport).observe(document.getElementById('bar'));
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const load = url => new Promise(res => loader.load(url, res, undefined, () => res(null)));
