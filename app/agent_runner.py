@@ -543,6 +543,11 @@ async def finish(tid: int, request: Request):
     if status == 'done' and task['kind'] in ('fasah_declarations', 'fasah_details', 'fasah_release_notice'):
         import threading
         threading.Thread(target=after_fasah, args=(tid,), daemon=True).start()
+    if task['kind'] == 'wa_group_read' and status != 'done' and json.loads(task['params_json'] or '{}').get('collect'):
+        import threading
+        from app import group_files  # 15 Dec 2026: a failed collection was silent — the requester waited for nothing
+        why = str((body.get('result') or {}).get('error') or (body.get('result') or {}).get('note') or '')[:200]
+        threading.Thread(target=group_files.failed, args=(tid, why), daemon=True).start()
     if task['kind'] == 'wa_group_read' and status == 'done':
         import threading
         from app import shadrisi_exchange
