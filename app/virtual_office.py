@@ -617,6 +617,11 @@ def prepare_video(data, text, actor):
 
 # ---------- real staff photos (owner, 22 Nov 2026): kept in the DB (the repo is public), shown only inside the office ----------
 _PHOTO_CACHE = {}
+# Owner-requested Faisal portrait reset: retain old private data without using it
+# as the displayed avatar; a new upload after the reset still takes priority.
+_PHOTO_DEFAULT_RESET_AT = {
+    'clearance': dt.datetime(2026, 12, 15, 18, 25, 47, tzinfo=dt.timezone.utc),
+}
 
 
 def _photo_table(c):
@@ -625,30 +630,31 @@ def _photo_table(c):
 
 
 def photo(key):
-    """Prefer a private uploaded photo, then the server setting, then a generated avatar."""
+    """Prefer a current private upload, then the server setting, then the generated avatar."""
     import base64
     import hashlib
     import os
     if key not in DEPARTMENTS:
         return None
+    reset_at = _PHOTO_DEFAULT_RESET_AT.get(key)
     try:
         from app.storage import db
         with db() as c:
             _photo_table(c)
             row = c.execute('SELECT mime, data, updated_at FROM staff_photos WHERE key=%s', (key,)).fetchone()
-        if row:
+        if row and (reset_at is None or row['updated_at'] >= reset_at):
             return row['mime'], bytes(row['data']), str(int(row['updated_at'].timestamp()))
     except Exception as exc:
         print('STAFF_PHOTO', type(exc).__name__, str(exc)[:120], flush=True)
-    raw = os.getenv('STAFF_PHOTO_' + key.upper(), '').strip()
+    raw = os.getenv('STAFF_PHOTO_' + key.upper(), '').strip() if reset_at is None else ''
     if raw:
         try:
             data = base64.b64decode(raw)
             return ('image/png' if data[:4] == b'\x89PNG' else 'image/jpeg'), data, 'env' + str(len(raw))
         except ValueError:
             pass
-    # Fictional headshots are only a default; never replace an uploaded image
-    # or store generated artwork in the staff_photos database.
+    # Fictional headshots are defaults; an explicit reset hides the legacy
+    # portrait without deleting it or storing generated artwork in the database.
     try:
         data = (PORTRAITS / (key + '.jpg')).read_bytes()
     except OSError:
