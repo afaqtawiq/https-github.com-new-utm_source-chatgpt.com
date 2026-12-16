@@ -110,3 +110,46 @@ def test_web_reply_only_to_authorized_group(monkeypatch):
     assert len(calls) == 1
     monkeypatch.setattr(mg, 'notify', lambda *a, **k: pytest.fail('private fallback forbidden'))
     mg.fallback(calls[0])
+
+
+def test_reorganization_request_is_plan_not_tool_menu(monkeypatch):
+    from app import command_agent, office_conversation
+    request = 'مطلوب اعادة ترتيب الحسابات وطريقة التعامل مع الحسابات'
+    assert office_conversation.process_improvement(request)
+    assert not office_conversation.process_improvement('نورة اصدار فاتورة للعميل')
+    monkeypatch.setattr(command_agent, 'run_agent', lambda c, raw: 'ما وضح لي طلبك بعد، حدد أي واحد وأنفذه لك.')
+    answer = mg.web_answer('نورة ' + request)
+    assert 'مطابقة الفواتير' in answer and 'لم أعدّل أي قيد' in answer
+    assert 'حدد أي واحد' not in answer
+    assert office_conversation.whatsapp_format('**نتائج الفحص** 100 ريال') == '*نتائج الفحص* 100 ريال'
+
+
+def test_no_reply_loop_or_duplicate_read(monkeypatch):
+    from app.storage import db, utcnow
+    name, at = mg.GROUP_TITLE, utcnow()
+    body = 'نورة مطلوب اعادة ترتيب الحسابات وطريقة التعامل مع الحسابات'
+    assert mg.note_web_observation(name, 'msg-a', body, at, True)
+    assert not mg.note_web_observation(name, 'msg-a', body, at, False)
+    assert not mg.note_web_observation(name, 'msg-b', body, at, False)
+    assert not mg.note_web_observation(name, 'reply-a', 'نورة — المحاسبة:\\nفهمت المطلوب', at, False)
+    assert not mg.note_web_observation(name, 'reply-b', 'مدير المكتب:\\nراجعنا الطلب', at, False)
+    assert mg.note_web_observation(name, 'msg-c', 'نورة كملي الخطة', at, True)
+    with db() as c:
+        rows = c.execute('SELECT message_id FROM mgmt_group_commands ORDER BY message_id').fetchall()
+    assert [r['message_id'] for r in rows] == ['msg-a', 'msg-c']
+
+
+def test_group_history_only_same_writer_and_group():
+    from app.storage import db, utcnow
+    name, sender, at = mg.GROUP_TITLE, mg.WEB_PREFIX + mg.GROUP_TITLE, utcnow()
+    with db() as c:
+        mg.init(c)
+        for mid, who, query, reply, status in [
+            ('h1', sender, 'نورة راجعي الحسابات', 'خطة المراجعة', 'queued_in_group'),
+            ('h2', sender, 'مدير المكتب راجع التقرير', 'رد المدير', 'queued_in_group'),
+            ('h3', 'waweb:قروب آخر', 'نورة راجعي الحسابات', 'خاص', 'queued_in_group'),
+            ('h4', sender, 'نورة كملي', '', 'pending'),
+        ]:
+            c.execute('INSERT INTO mgmt_group_commands(message_id,sender,text,reply,status,created_at) VALUES(%s,%s,%s,%s,%s,%s)',
+                      (mid, who, query, reply, status, at))
+        assert mg.web_history(c, sender, 'h4', 'finance') == [{'command': 'راجعي الحسابات', 'reply': 'خطة المراجعة'}]

@@ -2063,6 +2063,12 @@ def run_agent(c, raw):
             turns = office_conversation.history_turns(selected)
         except Exception:
             turns = []
+    if office_conversation.GUIDANCE not in system:
+        system += office_conversation.GUIDANCE
+    improvement = office_conversation.process_improvement(raw)
+    if improvement:
+        system += ('\nهذا طلب لتحسين طريقة العمل، لا اختيار تقرير. وضّح فهمك للهدف ثم قدّم خطة عملية مرتبة، '
+                   'واربط أي فحص أو نتيجة بالخطوات المقترحة. لا تدّع تعديل السجلات ولا تتجاوز الصلاحيات.')
     # Owner (24 Nov 2026): «ليش ما يفهم الكلام مثل كلود» — the agent only saw 400-character fragments of the last
     # turns in its instructions, so a short answer to its own question looked like a new, unclear request.
     # The conversation now goes in as real turns, and a short reply is read as the answer to the last question.
@@ -2107,6 +2113,8 @@ def run_agent(c, raw):
         if command.strip() and answer.strip():
             messages += [{'role': 'user', 'content': command}, {'role': 'assistant', 'content': answer}]
     messages.append({'role': 'user', 'content': office_conversation.bounded_request(raw) if office else raw[:2000]})
+    retried_menu = False
+    tools_used = False
     for _ in range(6):
         try:
             data = call_model(messages, system)
@@ -2125,11 +2133,19 @@ def run_agent(c, raw):
                 # legacy «هل تقصد سؤالًا…» reply that drops the whole context.
                 done = [str(r.get('content') or '') for r in messages[-1]['content'] if isinstance(r, dict)]
                 text = '\n\n'.join(d for d in done if d.strip())
+            if improvement and office_conversation.menu_reply(text) and not tools_used:
+                if not retried_menu:
+                    retried_menu = True
+                    system += '\nأعد صياغة الإجابة مباشرة كخطة مفيدة للطلب الإداري. لا تعرض قائمة أدوات ولا تطلب اختيارًا عامًا.'
+                    continue
+                if office and office['key'] == 'finance':
+                    text = office_conversation.finance_plan(raw) or text
             if office:
                 # Keep the result's final details and append every real confirmation
                 # code after any length limit, not before it.
                 return confirm_codes(office_conversation.bounded_result(text, 6000), messages) or None
             return confirm_codes(text, messages)[:3500] or None
+        tools_used = True
         messages.append({'role': 'assistant', 'content': content})
         results = []
         for use in uses:

@@ -15,6 +15,7 @@ import os
 import re
 
 from app.storage import db, utcnow
+from app import office_conversation
 
 GROUP_TITLE = 'افاق طويق الادارة والمحاسبة'
 WEB_PREFIX = 'waweb:'
@@ -43,13 +44,22 @@ def is_mgmt(name):
     return ' '.join(n.split()) == ' '.join(_norm(GROUP_TITLE).split())
 
 
+def signed_reply(text):
+    raw = str(text or '').strip().lstrip('\u200e\u200f\u061c')
+    return bool(re.match(r'^(?:نورة|نوره)\s*[—–-]\s*المحاسبة\s*[:：]|^مدير\s+المكتب\s*[:：]\s*(?:\n|↩️)', raw))
+
+
 def web_request(text):
     """Only a direct address to Noura or the office manager."""
-    m = WEB_PREFIXES.match(str(text or ''))
+    raw = str(text or '').strip().lstrip('\u200e\u200f\u061c')
+    # Signed employee replies are not new commands, even if WhatsApp mislabels direction.
+    if signed_reply(raw):
+        return None
+    m = WEB_PREFIXES.match(raw)
     if not m:
         return None
     writer = 'finance' if _norm(m.group(1)) == 'نوره' else 'manager'
-    return writer, str(text or '')[m.end():].strip()
+    return writer, raw[m.end():].strip()
 
 
 def writer_name(writer):
@@ -81,11 +91,10 @@ def note_web_observation(name, message_id, text, at, mine=False):
         return False
     writer, request = targeted
     # Our own response has a signed header; never process it again.
-    if mine and (str(text).startswith(writer_name(writer) + ':') or
-                 request.startswith(('—', '↩️')) or not request):
+    if request.startswith(('—', '↩️')) or not request:
         return False
     if mine and not (presence_reply(writer, request) or re.match(
-            r'^(?:هل|كم|كيف|وين|متى|وش|ايش|شنو|ما|اعطني|اعطيني|ارسل|ارسلي|اعرض|اعرضي|راجع|راجعي|شوف|شوفي)\b', _norm(request))):
+            r'^(?:هل|كم|كيف|وين|متى|وش|ايش|شنو|ما|اعطني|اعطيني|ارسل|ارسلي|اعرض|اعرضي|راجع|راجعي|شوف|شوفي|مطلوب|المطلوب|اعاده|اعد|رتب|رتبي|نظم|نظمي|طور|طوري|عايز|عايزك|عايزاك|ابغى|ابي|كمل|كملي|تمام|قصدي)\b', _norm(request))):
         return False
     if not is_recent(at):
         print('MGMT_GROUP_CANDIDATE_STALE', writer, bool(mine), flush=True)
@@ -93,15 +102,28 @@ def note_web_observation(name, message_id, text, at, mine=False):
     try:
         with db() as c:
             init(c)
-            row = c.execute('''INSERT INTO mgmt_group_commands(message_id,sender,text,created_at) VALUES(%s,%s,%s,%s)
-                ON CONFLICT DO NOTHING RETURNING message_id''',
-                (str(message_id), WEB_PREFIX + str(name), str(text)[:4000], utcnow())).fetchone()
+            row = queue_web(c, name, message_id, text)
         if row:
             print('MGMT_GROUP_DIRECT_REQUEST', writer, 'same_account' if mine else 'incoming', flush=True)
         return bool(row)
     except Exception as exc:
         print('MGMT_GROUP_NOTE_OBSERVATION', type(exc).__name__, flush=True)
         return False
+
+
+def queue_web(c, name, message_id, text):
+    # Serialize repeated identical read-only observations (even if a client emits a new ID).
+    # Keep a short window so a fresh request can be made again later.
+    sender, body = WEB_PREFIX + GROUP_TITLE, str(text).strip()[:4000]
+    c.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (sender + '\\n' + body,))
+    duplicate = c.execute("""SELECT message_id FROM mgmt_group_commands
+        WHERE sender LIKE 'waweb:%%' AND trim(text)=%s AND created_at > now() - interval '90 seconds'
+        LIMIT 1""", (body,)).fetchone()
+    if duplicate:
+        return None
+    return c.execute('''INSERT INTO mgmt_group_commands(message_id,sender,text,created_at) VALUES(%s,%s,%s,%s)
+        ON CONFLICT DO NOTHING RETURNING message_id''',
+        (str(message_id), WEB_PREFIX + str(name), body, utcnow())).fetchone()
 
 
 def wire_command(text):
@@ -128,7 +150,7 @@ def init(c):
 def note(conversation_id, name, message_id, direction, sender, sender_name, text, received_at=None):
     """Called for every new stored group message. Never raises."""
     try:
-        if not enabled() or direction != 'incoming' or not is_mgmt(name):
+        if not enabled() or direction != 'incoming' or not is_mgmt(name) or signed_reply(text):
             return False
         phone = _digits(sender)
         if len(phone) < 9:
@@ -138,8 +160,7 @@ def note(conversation_id, name, message_id, direction, sender, sender_name, text
                 return False
             with db() as c:
                 init(c)
-                c.execute('''INSERT INTO mgmt_group_commands(message_id,sender,text,created_at) VALUES(%s,%s,%s,%s)
-                    ON CONFLICT DO NOTHING''', (str(message_id), WEB_PREFIX + str(name), str(text)[:4000], utcnow()))
+                queue_web(c, name, message_id, text)
             print('MGMT_GROUP_DIRECT_REQUEST', web_request(text)[0], flush=True)
             return True
         with db() as c:
@@ -183,7 +204,23 @@ def _run_command(phone, text):
         return asyncio.run(team.route_reply(c, _payload(phone, wire_command(text))))
 
 
-def web_answer(text):
+def web_history(c, sender, message_id, writer):
+    if not sender or not sender.startswith(WEB_PREFIX) or not is_mgmt(sender[len(WEB_PREFIX):]) or not message_id:
+        return []
+    rows = c.execute("""SELECT text,reply FROM mgmt_group_commands
+        WHERE sender=%s AND message_id<>%s AND status='queued_in_group'
+        AND reply IS NOT NULL AND reply<>'' AND created_at > now()-interval '2 hours'
+        AND created_at <= COALESCE((SELECT created_at FROM mgmt_group_commands WHERE message_id=%s), now())
+        ORDER BY created_at DESC LIMIT 24""", (sender, message_id, message_id)).fetchall()
+    history = []
+    for row in rows:
+        targeted = web_request(row['text'])
+        if targeted and targeted[0] == writer and targeted[1]:
+            history.append({'command': targeted[1], 'reply': row['reply']})
+    return list(reversed(history[:6]))
+
+
+def web_answer(text, sender=None, message_id=None):
     """Unverified member: only read operations, no execution, codes or private chat history."""
     targeted = web_request(text)
     if not targeted:
@@ -196,12 +233,15 @@ def web_answer(text):
         return quick
     from app import command_agent
     from app.team import ROLE, CONTEXT
+    with db() as c:
+        history = web_history(c, sender, message_id, writer)
     scope = {
         'key': 'finance' if writer == 'finance' else 'admin',
         'tools': WEB_READ_ONLY[writer],
-        'history': [],
+        'history': history,
         'system': ('\nأنت ' + writer_name(writer) + ' وترد في قروب آفاق طويق الإدارة والمحاسبة فقط. '
-                   'أعط ردًا عربيًا مختصرًا ودقيقًا من الأدوات المتاحة فقط. '
+                   'تحدث كموظف مسؤول بلغة عربية طبيعية. افهم الهدف ثم قدّم جوابًا أو خطة واضحة، لا قائمة أدوات. '
+                   'سياق المجموعة مشترك، وليس دليلًا على هوية المرسل؛ استخدم رسائل القسم السابقة من القروب نفسه فقط، ولا تعتبر الموافقة العامة تفويضًا. '
                    'لا تكشف كلمات مرور أو رموز تأكيد أو بيانات بنكية أو معلومات شخصية. '
                    'هوية المرسل الفردية غير موثقة؛ صلاحيتك هنا الاستعلام والتوضيح فقط. '
                    'لا تنفذ أي تعديل أو سداد أو إصدار فاتورة أو إرسال خارجي؛ للأوامر التنفيذية اطلب من عضو الإدارة إرسال الطلب من رقمه الموثق للوكيل. '
@@ -213,7 +253,9 @@ def web_answer(text):
     try:
         with db() as c:
             answer = command_agent.run_agent(c, request)
-        return answer or 'لم أتمكن من التحقق من المطلوب الآن. يرجى إعادة الطلب بعد قليل.'
+        if writer == 'finance' and office_conversation.menu_reply(answer):
+            answer = office_conversation.finance_plan(request) or answer
+        return office_conversation.whatsapp_format(answer or 'لم أتمكن من التحقق من المطلوب الآن. يرجى إعادة الطلب بعد قليل.')
     finally:
         command_agent.OFFICE.reset(token)
         CONTEXT.reset(ctx)
@@ -255,7 +297,7 @@ async def process(limit=3, web_only=False):
             if not await run_in_threadpool(claim):
                 continue
             try:
-                answer = await run_in_threadpool(web_answer, row['text'])
+                answer = await run_in_threadpool(web_answer, row['text'], row['sender'], row['message_id'])
                 writer = web_request(row['text'])[0]
                 tid = await run_in_threadpool(post, f'{writer_name(writer)}:\n{answer}', 'reply', target, WEB_REPLY_PURPOSE)
                 await run_in_threadpool(mark, 'queued_in_group' if tid else 'group_post_unavailable', answer)
