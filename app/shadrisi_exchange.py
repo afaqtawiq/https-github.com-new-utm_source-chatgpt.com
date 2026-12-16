@@ -78,6 +78,9 @@ def init():
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(group_message_id, seq))''')
         c.execute('CREATE INDEX IF NOT EXISTS shadrisi_entries_date ON shadrisi_entries(entry_date)')
         c.execute('CREATE TABLE IF NOT EXISTS shadrisi_daily(day DATE PRIMARY KEY, outcome TEXT NOT NULL, sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW())')
+        c.execute('''CREATE TABLE IF NOT EXISTS shadrisi_deductions(id BIGSERIAL PRIMARY KEY, entry_date DATE NOT NULL,
+            amount NUMERIC NOT NULL, parties TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), cancelled BOOLEAN NOT NULL DEFAULT FALSE)''')
     _READY = True
 
 
@@ -385,6 +388,73 @@ def split(total):
     return out
 
 
+def _parties(text):
+    """«فهد وامل وايه» → the partners named; nothing named → the three partners (not محمد عبدالعزيز)."""
+    f = _fold(text or '')
+    keys = {'أمل عبدالعزيز': ('امل',), 'فهد عبدالعزيز': ('فهد',), 'آية محمد عوض': ('ايه', 'ايه', 'اية', 'ايه محمد')}
+    hit = [n for n, ks in keys.items() if any(k in f for k in ks)]
+    if 'محمد عبدالعزيز' in (text or '') and 'محمد عوض' not in (text or ''):
+        hit = [OWNER_SHARE[0]] + hit
+    return hit or list(OTHERS)
+
+
+def deduct(a, actor=''):
+    """Owner (16 Dec 2026): «خلي أمجد يخصم 134000 من أرباح أمس من أرباح فهد وأمل وآية ويرسل الكشف» — a deduction from the
+    day's profit, in Sudanese pounds, shared equally by the partners named; the statement shows it and the net shares."""
+    from app.storage import db
+    init()
+    amount = num(a.get('amount'))
+    if not amount or amount <= 0:
+        return 'اذكر مبلغ الخصم بالجنيه.'
+    day = _date(a.get('date')) if a.get('date') else None
+    day = day or (dt.datetime.now(RIYADH).date() - dt.timedelta(days=1))
+    parties = _parties(a.get('party') or a.get('note') or '')
+    with db() as c:
+        c.execute('INSERT INTO shadrisi_deductions(entry_date,amount,parties,note,created_by) VALUES(%s,%s,%s,%s,%s)',
+                  (day, amount, '|'.join(parties), str(a.get('note') or '')[:300], actor[:80]))
+    each = (Decimal(amount) / len(parties)).quantize(Decimal('0.01'))
+    return (f"✂️ سجلت خصم {_m(amount)} جنيه من أرباح {day} على {'، '.join(parties)} ({_m(each)} جنيه لكل واحد). "
+            'الكشف يظهر الخصم وصافي نصيب كل شريك.')
+
+
+def _date(text):
+    t = str(text or '').strip()
+    if t in ('امس', 'أمس', 'yesterday'):
+        return dt.datetime.now(RIYADH).date() - dt.timedelta(days=1)
+    if t in ('اليوم', 'today'):
+        return dt.datetime.now(RIYADH).date()
+    for fmt in ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y', '%d/%m'):
+        try:
+            d = dt.datetime.strptime(t, fmt).date()
+            return d.replace(year=dt.datetime.now(RIYADH).year) if fmt == '%d/%m' else d
+        except ValueError:
+            pass
+    return None
+
+
+def net_split(s):
+    """[(name, pounds, riyals)] after the month's deductions (each split equally on its partners; riyals at that
+    day's profit rate, or the month's)."""
+    base = [[n, v, r] for (n, v), (_, r) in zip(split(s['profit']), split(s.get('profit_sar') or 0))]
+    month_rate = (Decimal(s['profit']) / Decimal(s['profit_sar'])) if s.get('profit') and s.get('profit_sar') else None
+    for d in s.get('deductions') or []:
+        day_t = [t for t in s['transfers'] if t['entry_date'] == d['entry_date'] and t['profit'] and t.get('profit_sar')]
+        rate = (sum(t['profit'] for t in day_t) / sum(t['profit_sar'] for t in day_t)) if day_t else month_rate
+        names = [n for n in str(d['parties']).split('|') if n]
+        each = (Decimal(d['amount']) / len(names)).quantize(Decimal('0.01'))
+        for row in base:
+            if row[0] in names:
+                row[1] = Decimal(row[1]) - each
+                if rate:
+                    row[2] = (Decimal(row[2]) - each / rate).quantize(Decimal('0.01'))
+    return [tuple(r) for r in base]
+
+
+def deductions_text(s):
+    return '\n'.join(f"✂️ خصم {_m(d['amount'])} جنيه من أرباح {d['entry_date']} على {'، '.join(str(d['parties']).split('|'))}"
+                     + (f" ({d['note']})" if d.get('note') else '') for d in s.get('deductions') or [])
+
+
 def statement(month_text=''):
     from app.storage import db
     init()
@@ -411,7 +481,10 @@ def statement(month_text=''):
                            if t['profit'] is not None and t.get('sell_rate') else None)
         t['sdg'] = t['amount'] if str(t.get('currency') or '').upper() != 'SAR' else (
             t['amount'] * t['buy_rate'] if t.get('amount') is not None and t.get('buy_rate') else None)
-    return {'month': start.strftime('%Y-%m'), 'sales': sales, 'payments': payments, 'transfers': transfers, 'rate_today': rate_today,
+    with db() as c:
+        deductions = c.execute('''SELECT * FROM shadrisi_deductions WHERE NOT cancelled AND entry_date>=%s AND entry_date<%s
+            ORDER BY entry_date, id''', (start, end)).fetchall()
+    return {'month': start.strftime('%Y-%m'), 'deductions': deductions, 'deducted': sum(Decimal(d['amount']) for d in deductions), 'sales': sales, 'payments': payments, 'transfers': transfers, 'rate_today': rate_today,
             'sold': Decimal(sold), 'sold_sdg': sum((r['sdg'] or 0) for r in sales), 'paid': Decimal(paid), 'remaining': Decimal(sold) - Decimal(paid),
             'profit': sum((t['profit'] or 0) for t in transfers), 'profit_sar': sum((t['profit_sar'] or 0) for t in transfers),
             'transfer_sdg': sum((t['sdg'] or 0) for t in transfers),
@@ -537,8 +610,11 @@ def text(s):
                      f"{_m(t['sar']) or '؟'} ريال — بيع {_m(t['sell_rate']) or '؟'} شراء {_m(t['buy_rate']) or '؟'} — "
                      f"ربح {_m(t['profit']) or '؟'} جنيه = {_m(t.get('profit_sar')) or '؟'} ريال")
     lines.append(f"رصيد الجنيه: المباع {_m(s.get('sold_sdg'))} − المحوّل {_m(s['transfer_sdg'])} = الباقي {_m(s.get('balance_sdg'))} جنيه")
-    lines.append('توزيع الأرباح: ' + '، '.join(f'{n} {_m(v)} جنيه = {_m(r)} ريال'
-                                              for (n, v), (_, r) in zip(split(s['profit']), split(s.get('profit_sar') or 0))))
+    if s.get('deductions'):
+        lines.append(deductions_text(s))
+        lines.append(f"صافي الربح بعد الخصم: {_m(Decimal(s['profit']) - s['deducted'])} جنيه")
+    lines.append('توزيع الأرباح' + (' بعد الخصم' if s.get('deductions') else '') + ': ' + '، '.join(
+        f'{n} {_m(v)} جنيه = {_m(r)} ريال' for n, v, r in net_split(s)))
     if s['incomplete']:
         lines.append(f"⚠️ {s['incomplete']} قيد ناقص رقم (السعر أو المبلغ غير مكتوب)؛ ربحه غير محسوب في الإجمالي.")
     return '\n'.join(lines)
@@ -630,9 +706,13 @@ def pdf(s):
     say(f"إجمالي المحوّل: {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — إجمالي الربح: {_m(s['profit'])} جنيه = "
         f"{_m(s.get('profit_sar'))} ريال")
     say(f"رصيد الجنيه: إجمالي المباع {_m(s.get('sold_sdg'))} − إجمالي المحوّل {_m(s['transfer_sdg'])} = الباقي {_m(s.get('balance_sdg'))} جنيه")
+    if s.get('deductions'):
+        for line in deductions_text(s).split('\n'):
+            say(line)
+        say(f"صافي الربح بعد الخصم: {_m(Decimal(s['profit']) - s['deducted'])} جنيه")
     table(['الشريك', 'النسبة', 'نصيبه (جنيه)', 'نصيبه (ريال)'],
           [[n, '50%' if i == 0 else 'ثلث النصف الباقي', _m(v), _m(r)]
-           for i, ((n, v), (_, r)) in enumerate(zip(split(s['profit']), split(s.get('profit_sar') or 0)))], [2.5, 2, 1.8, 1.6])
+           for i, (n, v, r) in enumerate(net_split(s))], [2.5, 2, 1.8, 1.6])
     if s['incomplete']:
         say(f"تنبيه: {s['incomplete']} قيد ناقص رقم في الرسالة الأصلية.", font)
     doc.save()
@@ -704,8 +784,8 @@ def prepare_send(month_text, make_code):
 def _caption(s):
     return (f"كشف حسابات الشدريسي {s['month']} — المباع {_m(s['sold'])}، المسدد {_m(s['paid'])}، الباقي {_m(s['remaining'])} — "
             f"تحاويل {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — الربح {_m(s['profit'])} جنيه = "
-            f"{_m(s.get('profit_sar'))} ريال (" + '، '.join(f'{n} {_m(v)} ج / {_m(r)} ر' for (n, v), (_, r)
-                                                       in zip(split(s['profit']), split(s.get('profit_sar') or 0))) + ')')
+            f"{_m(s.get('profit_sar'))} ريال" + (f" — خصم {_m(s['deducted'])} جنيه" if s.get('deductions') else '') + " ("
+            + '، '.join(f'{n} {_m(v)} ج / {_m(r)} ر' for n, v, r in net_split(s)) + ')')
 
 
 def to_owner(month_text=''):
