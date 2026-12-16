@@ -275,8 +275,12 @@ def after_declaration_pdf(task, params, f):
             ON CONFLICT(number,kind,doc) DO UPDATE SET task_id=EXCLUDED.task_id,file_id=EXCLUDED.file_id,token=EXCLUDED.token,
             status='ready',expires_at=EXCLUDED.expires_at''',
                   (number, task['id'], f['id'], token, utcnow(), utcnow() + dt.timedelta(days=fasah_docs.LINK_DAYS)))
-        row = c.execute('SELECT * FROM shipment_files WHERE bill_no=%s OR declaration_no=%s LIMIT 1',
-                        (str(params.get('bill') or ''), number)).fetchone()
+        bill = str(params.get('bill') or '')
+        if bill:
+            row = c.execute('SELECT * FROM shipment_files WHERE bill_no=%s AND declaration_no=%s', (bill, number)).fetchone()
+        else:
+            matches = c.execute('SELECT * FROM shipment_files WHERE declaration_no=%s', (number,)).fetchall()
+            row = matches[0] if len(matches) == 1 else None
     link = base_url() + '/fasah/notice/' + token + '.pdf'
     if not row:
         return f'📄 نسخة البيان {number} جاهزة: {link}'
@@ -286,7 +290,8 @@ def after_declaration_pdf(task, params, f):
     from app import customer_groups
     data = bytes(f.get('data') or b'') if isinstance(f, dict) else b''
     sent = []
-    if data.startswith(b'%PDF'):
+    from app import group_intake
+    if data.startswith(b'%PDF') and not group_intake.managed_bill(row['bill_no']):
         port = row.get('pod') or ''
         caption = (f"📄 البيان الجمركي رقم {number} — {row['customer'] or ''}\nبوليصة {row['bill_no']}"
                    + (f" — حاوية {', '.join(json.loads(row['containers'] or '[]'))}" if row.get('containers') else '')
@@ -354,7 +359,8 @@ def _prepare(row, step, text, label, email_subject=None, to_line=None):
                       subject=email_subject or f"{label} — بوليصة {row['bill_no']} — آفاق طويق")
     if not action['whatsapp'] and not action['email']:
         return ''
-    if to_line and step == 'delivery_order':
+    from app import group_intake
+    if to_line and step == 'delivery_order' and not group_intake.managed_bill(row['bill_no']):
         # Owner (3 Dec 2026): «في اجراء رسمي منتظرني ليش» — requesting the D/O and its invoice from the shipping line is
         # a routine official step: it goes from the official mailbox at once; the manager is told, not asked.
         return '✅ ' + execute(action).lstrip('✅ ').strip()
@@ -427,14 +433,20 @@ def _sibling(row, key):
     return ''
 
 
-def run(query, actor=''):
+def run(query, actor='', exact=False):
     """«سيّر الشحنة»: walk the checklist in order, prepare what is due, report every step with its owner."""
     init()
     from app.shipment_files import STAGE_AR, find
-    rows = find(query)
+    if exact:
+        with db() as c:
+            rows = c.execute('SELECT * FROM shipment_files WHERE bill_no=%s', (query,)).fetchall()
+    else:
+        rows = find(query)
     if not rows:
         return f'ما لقيت ملف شحنة لـ«{query}». أرسل البوليصة أولًا ويُفتح الملف تلقائيًا.'
     row = rows[0]
+    if exact and row['stage'] in ('released', 'trucking', 'delivered', 'returned', 'closed'):
+        return 'ملف الشحنة ' + row['bill_no'] + ' تجاوز مرحلة التخليص؛ لا تُجهز طلبات جديدة.'
     steps = _steps(row)
     now = dt.datetime.now(RIYADH)
     out = [f"🧭 سير شحنة {row['customer'] or '؟'} — بوليصة {row['bill_no']}",

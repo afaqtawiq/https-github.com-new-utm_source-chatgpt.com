@@ -30,7 +30,14 @@ def modules(monkeypatch):
     team = types.ModuleType('app.team')
     team.ROLE = ContextVar('synthetic_saber_role', default={})
     team.CONTEXT = ContextVar('synthetic_saber_context', default={})
-    for name, value in [('command_assistant', page), ('whatsapp_admin', admin), ('team', team)]:
+    # The isolated legacy-route tests have no DATABASE_URL. Model only the
+    # management-group reply context; the real group worker and authorization
+    # are exercised by test_mgmt_group.py and test_wa_group_intake.py.
+    mgmt = types.ModuleType('app.mgmt_group')
+    mgmt.IN_GROUP = ContextVar('synthetic_mgmt_group_reply', default=False)
+    mgmt.GROUP_REPLY_GUIDANCE = 'synthetic management-group reply guidance'
+    for name, value in [('command_assistant', page), ('whatsapp_admin', admin), ('team', team),
+                        ('mgmt_group', mgmt)]:
         monkeypatch.setitem(sys.modules, 'app.' + name, value)
         monkeypatch.setattr(app, name, value, raising=False)
     loaded = []
@@ -116,7 +123,8 @@ def test_legacy_disable_gate_is_preserved(modules, monkeypatch):
 
 @pytest.mark.parametrize('question', ['اعرض السائقين', 'كم رصيد العميل وهل بضاعته عليها سابر؟',
                                      'ارسل للعميل تفاصيل سابر'])
-def test_ordinary_agent_model_route_is_unchanged(modules, monkeypatch, question):
+@pytest.mark.parametrize('in_group', [False, True])
+def test_ordinary_agent_model_route_is_unchanged(modules, monkeypatch, question, in_group):
     ai, agent = modules
     monkeypatch.setenv('ANTHROPIC_API_KEY', 'synthetic-test-key')
     monkeypatch.setattr(agent, '_member', lambda: {'name': 'Test', 'manager': True})
@@ -130,8 +138,14 @@ def test_ordinary_agent_model_route_is_unchanged(modules, monkeypatch, question)
     call = Mock(return_value={'content': [{'type':'text', 'text':'existing route'}]})
     monkeypatch.setattr(agent, 'call_model', call)
     monkeypatch.setattr(ai, 'answer_saber_question', Mock(side_effect=AssertionError('intercepted')))
-    assert agent.run_agent(None, question) == 'existing route'
-    call.assert_called_once()
+    from app import mgmt_group
+    token = mgmt_group.IN_GROUP.set(in_group)
+    try:
+        assert agent.run_agent(None, question) == 'existing route'
+        call.assert_called_once()
+        assert (mgmt_group.GROUP_REPLY_GUIDANCE in call.call_args.args[1]) is in_group
+    finally:
+        mgmt_group.IN_GROUP.reset(token)
 
 
 @pytest.mark.parametrize('status', ['results', 'no_results', 'unavailable'])

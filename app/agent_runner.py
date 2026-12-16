@@ -50,7 +50,8 @@ KINDS = {
     'wa_group_read': 'قراءة آخر رسائل قروبات واتساب ويب (وتنزيل ملفاتها عند طلب قسم) — قراءة فقط بدون كتابة',
 }
 FILE_TYPES = {'application/pdf', 'text/csv', 'text/plain', 'image/png', 'image/jpeg',
-              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}
 STATUS_AR = {'queued': 'بالانتظار', 'running': 'قيد التنفيذ', 'stopping': 'جارٍ الإيقاف', 'stopped': 'أوقفت',
              'done': 'نجحت وتم التحقق ✅', 'failed': 'فشلت ❌'}
 STALE_MINUTES = 30
@@ -247,9 +248,14 @@ def create_task(kind, params, actor=''):
             params.pop('purpose')
     if kind == 'wa_group_read':
         collect = bool(params.get('collect'))
+        archive = bool(params.get('archive'))
         unread = bool(params.get('unread'))
         voice = [str(g)[:60] for g in (params.get('voice_groups') or []) if str(g).strip()][:3]
-        params = {'groups': [str(g)[:60] for g in (params.get('groups') or []) if str(g).strip()][:6]}
+        archived_ids = [str(v)[:200] for v in (params.get('archived_ids') or []) if isinstance(v, str)][:1000]
+        pending_ids = [str(v)[:200] for v in (params.get('pending_attachment_ids') or []) if isinstance(v, str)][:1000]
+        params = {'groups': [str(g)[:180 if archive else 60] for g in (params.get('groups') or []) if str(g).strip()][:6]}
+        if archive:
+            params.update(archive=True, archived_ids=archived_ids, pending_attachment_ids=pending_ids)
         if voice:  # groups whose latest voice notes are downloaded with the read (أمجد answers voice with voice)
             params['voice_groups'] = voice
         if collect:  # a department asked for the group's files (group_files)

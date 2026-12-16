@@ -1,0 +1,45 @@
+name: WhatsApp work-group intake (offline)
+on:
+  pull_request:
+    paths:
+      - 'app/group_intake.py'
+      - 'app/wa_follow.py'
+      - 'app/agent_runner.py'
+      - 'app/shipment_workflow.py'
+      - 'app/shipment_files.py'
+      - 'app/fasah*.py'
+      - 'app/virtual_office.py'
+      - 'app/command_agent.py'
+      - 'desktop-runner/afaq_runner.py'
+      - 'tests/test_wa_group_intake.py'
+      - '.github/workflows/wa-group-intake-tests.yml'
+  workflow_dispatch:
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: intake_test
+          POSTGRES_PASSWORD: intake_test
+          POSTGRES_DB: intake_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U intake_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://intake_test:intake_test@127.0.0.1:5432/intake_test
+      WA_GROUP_INTAKE_TEST_DB: '1'
+      WA_FOLLOW_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt requests playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest discover -s tests -p test_wa_group_intake.py -v

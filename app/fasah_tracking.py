@@ -284,7 +284,7 @@ def print_new_declarations(changes):
     declaration (first seen, or moved out of draft) whose importer has an open shipment file without a printed
     declaration: record the declaration number on the file and ask the work computer to print it. The PDF then goes to
     the customer's group and the port group (shipment_workflow.after_declaration_pdf)."""
-    from app import shipment_workflow as sw
+    from app import shipment_workflow as sw, group_intake, shipment_files
     out = []
     for ch in changes or []:
         if ch.get('kind') != 'import' or ch.get('new') in ('draft', 'cancelled') or ch.get('old') not in (None, '', 'draft'):
@@ -299,13 +299,20 @@ def print_new_declarations(changes):
             importer = name_in_details(ch.get('details') or '')
         with db() as c:
             rows = c.execute("""SELECT * FROM shipment_files WHERE stage NOT IN ('closed','returned')
-                AND (declaration_no='' OR declaration_no=%s) ORDER BY updated_at DESC LIMIT 60""",
-                             (str(ch.get('ref') or '-'),)).fetchall() if _has(c, 'shipment_files') else []
+                AND (declaration_no='' OR declaration_no=%s OR declaration_no=%s) ORDER BY updated_at DESC LIMIT 60""",
+                             (number, str(ch.get('ref') or '-'))).fetchall() if _has(c, 'shipment_files') else []
+            tracked = {r['bill_no'] for r in rows if group_intake.managed_bill(r['bill_no'], c)}
         ref = str(ch.get('ref') or '')
         now = utcnow()
-        row = next((r for r in rows if ref and r.get('declaration_no') == ref), None) or next(
-            (r for r in rows if not r.get('declaration_no') and r.get('eta') and abs((r['eta'] - now).days) <= 10
-             and sw.same_party(r['customer'], importer)), None)
+        exact = [r for r in rows if r.get('declaration_no') == number
+                 or (ref and r['bill_no'] in tracked and shipment_files._bill(ref) == r['bill_no']
+                     and r.get('declaration_no') in ('', number))]
+        if len(exact) > 1:
+            continue
+        row = (exact[0] if exact else None) or next((r for r in rows if ref and r.get('declaration_no') == ref
+                    and r['bill_no'] not in tracked), None) or next(
+            (r for r in rows if r['bill_no'] not in tracked and not r.get('declaration_no') and r.get('eta')
+             and abs((r['eta'] - now).days) <= 10 and sw.same_party(r['customer'], importer)), None)
         if not row or (sw._steps(row).get('declaration') or {}).get('status') in ('printing', 'ready'):
             continue
         with db() as c:

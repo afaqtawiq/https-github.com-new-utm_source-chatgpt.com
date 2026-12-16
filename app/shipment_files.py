@@ -129,7 +129,7 @@ def _log(row, text):
     return json.dumps(hist[-40:], ensure_ascii=False)
 
 
-def upsert_from_document(fields, source='مستند ملاحي'):
+def upsert_from_document(fields, source='مستند ملاحي', activate=True):
     """Open/refresh the file from a shipping document's extracted fields. Returns the row or None."""
     bill = _bill(fields.get('bill_no'))
     if not bill:
@@ -170,9 +170,11 @@ def upsert_from_document(fields, source='مستند ملاحي'):
                        data['goods'], data['hs_code'], data['shipping_line'], data['vessel'], data['voyage'], data['pol'],
                        data['pod'], data['movement'], data['destination'], eta, json.dumps(boxes),
                        _log(None, f'فُتح الملف من {source}'), now, now))
-            _start_flow(bill)
+            if activate:
+                _start_flow(bill)
         out = c.execute('SELECT * FROM shipment_files WHERE bill_no=%s', (bill,)).fetchone()
-    _handoff(bill)
+    if activate:
+        _handoff(bill)
     return out
 
 
