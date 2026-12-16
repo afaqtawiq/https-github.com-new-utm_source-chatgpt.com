@@ -59,6 +59,15 @@ def short_name(prefix, ref):
     return (prefix + '_' + ref)[:21] + '.pdf'
 
 
+def _doc(doc_id):
+    """A team document by its #number (from team_documents): (name, PDF bytes) or ('', b'')."""
+    from app import staff_documents
+    digits = re.sub(r'\D', '', str(doc_id or ''))
+    row = staff_documents.by_id(digits) if digits else None
+    data = bytes(row['data']) if row else b''
+    return ((row['filename'] or ('#' + digits)), data) if data.startswith(b'%PDF') else ('', b'')
+
+
 def plan(a):
     """Validate Faisal's entry sheet. Returns (params, None) or (None, the missing things in Arabic)."""
     missing = []
@@ -99,7 +108,9 @@ def start(a, actor=''):
              + (f' | تفويض {params["auth"]}' if params['auth'] else ' | التفويض: الأحدث')
              + f' | فاتورة {inv["number"]} {inv["type"]} {inv["total"]} {inv["currency"]} | المصدّر: {inv["exporter"]}']
     # items from the SABER certificate
-    fname, data = fasah_items.find_certificate(a.get('saber_name') or '')
+    fname, data = _doc(a.get('saber_doc'))
+    if not data:
+        fname, data = fasah_items.find_certificate(a.get('saber_name') or '')
     if not data:
         return lines[0] + '\nما لقيت شهادة إرسالية سابر (PDF) في آخر 3 أيام — أرسلها على واتساب الوكيل أو ارفعها ثم أعد الطلب.'
     desc = re.sub(UNSAFE, '', str(a.get('description') or ''))[:300]
@@ -115,7 +126,9 @@ def start(a, actor=''):
     # documents to archive
     docs = recent_pdfs()
     attachments = []
-    name, pdf = find_document(docs, [inv['number']])
+    name, pdf = _doc(a.get('invoice_doc'))
+    if not pdf:
+        name, pdf = find_document(docs, [inv['number']])
     if pdf:
         attachments.append({'where': 'invoice', 'type': 'فاتورة', 'number': re.sub(r'[^A-Za-z0-9]', '', inv['number'])[:20],
                             'notes': 'الفاتورة التجارية', 'name': short_name('inv', inv['number']),
@@ -123,8 +136,10 @@ def start(a, actor=''):
     else:
         lines.append('⚠️ ما لقيت الفاتورة التجارية (PDF فيه رقم الفاتورة) — البيان يكمل بدون أرشفتها.')
     bol = str(a.get('bill_of_lading') or '').strip()
-    if bol:
-        name, pdf = find_document(docs, [bol])
+    bill_name, bill_pdf = _doc(a.get('bill_doc'))
+    if bol or bill_pdf:
+        name, pdf = (bill_name, bill_pdf) if bill_pdf else find_document(docs, [bol])
+        bol = bol or str(a.get('bill_doc'))
         if pdf:
             attachments.append({'where': 'page1', 'type': 'بوليصة شحن', 'number': re.sub(r'[^A-Za-z0-9]', '', bol)[-11:],
                                 'notes': ('البوليصة / بيان التصدير ' + bol)[:120], 'name': short_name('bl', bol),
@@ -137,3 +152,39 @@ def start(a, actor=''):
         return '\n'.join(lines) + '\n' + (err or 'تعذر إنشاء مهمة جهاز العمل.')
     return ('\n'.join(lines) + f'\n🖥 مهمة جهاز العمل #{tid}: يفتح فسح (سجّل دخولك بنفسك إذا طلب)، ينشئ بيان استيراد جديد، يعبّي الصفحة '
             'الأولى والفاتورة، يدخل الأصناف من سابر، ويؤرشف الفاتورة على سطرها والبوليصة في الصفحة الأولى. يبقى مسودة — لا يضغط «تقديم».')
+
+
+def classify(data):
+    """What a shipment PDF is, from its own text (WhatsApp files arrive without a name)."""
+    if not data.startswith(b'%PDF'):
+        return 'صورة/ملف غير PDF'
+    text = _pdf_text(data)
+    low = text.casefold()
+    if not text.strip():
+        return 'PDF ممسوح (اقرأه بالسؤال)'
+    if sc.is_saber(text):
+        return 'شهادة سابر'
+    if 'bill of lading' in low or 'بوليصة' in text:
+        return 'بوليصة شحن'
+    if 'customs declaration' in low or 'بيان جمركي' in text:
+        return 'بيان جمركي/تصدير'
+    if 'invoice' in low or 'فاتورة' in text:
+        return 'فاتورة'
+    if 'packing' in low:
+        return 'قائمة تعبئة'
+    if 'certificate of origin' in low or 'شهادة منشأ' in text:
+        return 'شهادة منشأ'
+    return 'أخرى'
+
+
+def team_documents_text(hours=72):
+    from app import staff_documents
+    rows = staff_documents.recent_all(hours)
+    if not rows:
+        return 'ما وصل أي ملف للفريق في آخر 3 أيام.'
+    out = ['📂 ملفات الفريق (آخر 3 أيام) — اقرأ أي ملف بـ ask_document ورقمه doc_id:']
+    for r in rows:
+        data = bytes(r['data'])
+        when = r['created_at'].strftime('%d/%m %H:%M') if r.get('created_at') else ''
+        out.append(f"#{r['id']} | {classify(data)} | {r['filename'] or 'بدون اسم'} | {len(data) // 1024}KB | {when}")
+    return '\n'.join(out)

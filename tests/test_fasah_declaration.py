@@ -57,3 +57,32 @@ def test_runner_never_submits():
     body = src[src.index('def do_fasah_declaration'):src.index('def do_fasah_fill')]
     assert "fd_click(page, 'تقديم" not in body and "'تقديم الطلب'" not in body
     assert 'set_input_files' in src[src.index('def fd_attach'):src.index('def fd_close_modal')]
+
+
+def test_shipment_pdfs_are_classified_by_content():
+    with patch.object(fd, '_pdf_text', return_value='COMMERCIAL INVOICE  Total AED 224,000'):
+        assert fd.classify(b'%PDF-1.4') == 'فاتورة'
+    with patch.object(fd, '_pdf_text', return_value='Customs Declaration  بيان جمركي'):
+        assert fd.classify(b'%PDF-1.4') == 'بيان جمركي/تصدير'
+    with patch.object(fd, '_pdf_text', return_value='BILL OF LADING No MEDU1'):
+        assert fd.classify(b'%PDF-1.4') == 'بوليصة شحن'
+    with patch.object(fd, '_pdf_text', return_value=''):
+        assert 'ممسوح' in fd.classify(b'%PDF-1.4')
+    assert fd.classify(b'\xff\xd8\xff') != 'فاتورة'
+
+
+def test_team_documents_lists_every_sender_with_numbers():
+    import datetime
+    from app import staff_documents
+    rows = [{'id': 251, 'filename': '', 'data': b'%PDF-1', 'created_at': datetime.datetime(2026, 12, 16, 19, 29)},
+            {'id': 250, 'filename': 'inv.pdf', 'data': b'%PDF-2', 'created_at': datetime.datetime(2026, 12, 16, 19, 28)}]
+    with patch.object(staff_documents, 'recent_all', return_value=rows), patch.object(fd, 'classify', return_value='فاتورة'):
+        text = fd.team_documents_text()
+    assert '#251' in text and '#250' in text and 'بدون اسم' in text
+
+
+def test_faisal_reads_team_documents_before_saying_they_did_not_arrive():
+    from app import virtual_office
+    role = virtual_office.DEPARTMENTS['clearance']['role']
+    assert 'team_documents' in role and 'doc_id' in role
+    assert 'team_documents' in virtual_office.DEPARTMENTS['clearance']['tools']

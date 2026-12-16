@@ -150,7 +150,7 @@ TOOLS = [
     {'name': 'group_files', 'description': 'FOLLOW WhatsApp (owner 15 Dec 2026: all the work is on the agent WhatsApp — every department may follow it): read the LATEST MESSAGES (a group or a chat by its WhatsApp name — use for «تابعي قروب X» «وش آخر شي في واتساب X» «شوفي وش قالوا في القروب») and COLLECT the files of a WhatsApp GROUP of the agent number (e.g. «مجموعة مدى التطوير»: the customs declaration, the shipping agent invoice, payment receipts) when the manager asks to gather / read / record documents that are IN A GROUP, not in this chat. The work computer opens the group in WhatsApp Web, reads its latest messages and downloads their PDFs, Excel files and pictures (read-only, nothing is written in the group); the files are then kept as if the manager sent them and the SAME request is finished automatically with them (open the shipment invoice, record every invoice and payment…), with the answer sent to the manager. Never answer that you cannot see other groups — call this. group = the group name as written by the manager; request = the full original request to finish once the files arrive.',
      'input_schema': {'type': 'object', 'properties': {'group': {'type': 'string'}, 'request': {'type': 'string'}}, 'required': ['group', 'request']}},
     {'name': 'ask_document', 'description': 'Answer a question from a FILE (PDF, Excel, CSV, Word, image) this team member sent or uploaded in this WhatsApp chat in the last 3 days — the file is read again for the answer: arrival date/ETA, ETD, vessel, bill of lading, shipper, consignee, containers, weights, amounts, anything in it. Use it whenever the message refers to a file/document/invoice/bill/policy that was just sent («شوف لي تاريخ وصول الشحنة», «كم الوزن في الملف», «من الشاحن في البوليصة»). name = part of the file name only when the user names a specific file. You CAN read files with this tool — never say you cannot read PDFs. If the file has no arrival date but has a bill of lading or container number, also call track_shipment with it.',
-     'input_schema': {'type': 'object', 'properties': {'question': {'type': 'string'}, 'name': {'type': 'string'}}, 'required': ['question']}},
+     'input_schema': {'type': 'object', 'properties': {'question': {'type': 'string'}, 'name': {'type': 'string'}, 'doc_id': {'type': 'string', 'description': 'manager: the #number from team_documents — reads any team member\'s file'}}, 'required': ['question']}},
     {'name': 'customer_waiting', 'description': '«لا أحد ينتظر»: promises made to customers (أرجع لك خلال ساعة…), customers waiting for a staff reply, upset customers, and IMPORTANT WhatsApp GROUP messages nobody answered. action list (default) shows them; action close with id closes a promise that was handled. e.g. «الوعود» «مين ينتظر رد» «العملاء المنزعجين» «تم الوعد 12».',
      'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['list', 'close']}, 'id': {'type': 'string'}}}},
     {'name': 'port_storage', 'description': 'Jeddah port terminal storage (أرضيات الميناء, separate from the shipping line detention): either calculate it for a container — give container (registered) or discharged date (YYYY-MM-DD or dd/mm) and size 20/40, optional until date — or, with topic=operators, return the terminal operators guide (RSGT / DP World Jeddah: portals, contacts, payment and gate-pass steps, port charges). e.g. «كم أرضيات الميناء لحاوية 40 نزلت 1/11», «كيف أدفع لموانئ دبي», «رقم بوابة البحر الأحمر».',
@@ -180,11 +180,16 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'legal_name': {'type': 'string'}, 'short_name': {'type': 'string'}, 'email': {'type': 'string'},
         'phone': {'type': 'string'}, 'address': {'type': 'string'}, 'city': {'type': 'string'}, 'cr_number': {'type': 'string'},
         'vat_number': {'type': 'string'}, 'username': {'type': 'string'}}}},
+    {'name': 'team_documents', 'description': 'Manager only. List EVERY file any team member (the owner included) sent to the agent WhatsApp or uploaded in the last 3 days — numbered (#id), with its type read from its content (شهادة سابر، فاتورة، بوليصة شحن، بيان جمركي/تصدير، قائمة تعبئة …), name, size and time. WhatsApp files have no name: use this, then ask_document with doc_id to read each one. Use first for «المستندات وصلت» «أرسلت لك مستندات الشحنة».',
+     'input_schema': {'type': 'object', 'properties': {}}},
     {'name': 'fasah_declaration', 'description': 'Manager only. CREATE A WHOLE NEW FASAH IMPORT DECLARATION on the work computer as a DRAFT (never submitted, never paid) from your entry sheet: page 1 (customs code, import declaration, bank collection, Saudi Arabia, the importer\'s newest broker authorization found by the importer\'s ARABIC name), the invoice (type CIF unless told otherwise, number, currency code, total, exporter as registered in FASAH — often the Arabic name written on the export declaration), the items from the SABER shipment certificate sent in the last 3 days, and archiving: the commercial invoice on its invoice row and the bill of lading — or the export declaration of a land shipment — on page 1. The SABER certificate is not uploaded. Read the documents first (ask_document) and fill every field yourself; customs codes: البطحاء 31، ميناء الملك عبد الله 75، ميناء رابغ 96. bill_of_lading = the B/L number or, for land, the export declaration number (used to find that PDF). Use for «دخّل البيان في فسح» «اعمل البيان كامل».',
      'input_schema': {'type': 'object', 'properties': {'customs': {'type': 'string'}, 'importer': {'type': 'string'}, 'authorization': {'type': 'string'},
                       'invoice_type': {'type': 'string'}, 'invoice_number': {'type': 'string'}, 'invoice_total': {'type': 'string'}, 'currency': {'type': 'string'},
                       'exporter': {'type': 'string'}, 'description': {'type': 'string'}, 'gross': {'type': 'string'}, 'packages': {'type': 'string'},
-                      'storage': {'type': 'string'}, 'saber_name': {'type': 'string'}, 'bill_of_lading': {'type': 'string'}},
+                      'storage': {'type': 'string'}, 'saber_name': {'type': 'string'}, 'bill_of_lading': {'type': 'string'},
+                      'invoice_doc': {'type': 'string', 'description': '#id of the commercial invoice (team_documents)'},
+                      'bill_doc': {'type': 'string', 'description': '#id of the bill of lading / export declaration'},
+                      'saber_doc': {'type': 'string', 'description': '#id of the SABER shipment certificate'}},
                       'required': ['customs', 'importer', 'invoice_number', 'invoice_total', 'currency', 'exporter', 'description']}},
     {'name': 'fasah_items', 'description': 'Manager only. ENTER THE ITEMS of the FASAH declaration draft the broker opened on the work computer («الفواتير و الأصناف», invoice already saved), one item per SABER product certificate («الأصناف حسب شهادات سابر»): reads the SABER shipment certificate PDF sent in the last 3 days (name = part of its file name, optional), takes HS, quantity, value and origin from it, spreads the total gross weight and packages over the items by value, then the work computer uploads 10 items at a time with FASAH multi-items Excel, links each to its SABER product, sets the storage location and the item attestations and SAVES each batch into the draft. Never submits («تقديم») and never pays. description = the goods description for every item (e.g. «ألعاب أطفال»); gross = total gross weight kg; packages = total cartons; storage = city (جدة default); start = item number to continue from after a FASAH session ended. Use for «دخّل الأصناف في فسح حسب سابر» «كمّل الأصناف من 51».',
      'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'description': {'type': 'string'}, 'gross': {'type': 'string'},
@@ -1456,7 +1461,11 @@ def tool_ask_document(c, a):
     from app import staff_documents, transport_desk
     chat = CHAT.get()
     owner = staff_documents.SENDER.get() or (chat[0] if chat else None)
-    row = staff_documents.latest(owner, a.get('name')) if owner else None
+    doc_id = re.sub(r'\D', '', str(a.get('doc_id') or ''))
+    if doc_id and _member().get('manager'):
+        row = staff_documents.by_id(doc_id)
+    else:
+        row = staff_documents.latest(owner, a.get('name')) if owner else None
     if not row:
         return 'لا يوجد ملف أرسلته في آخر 3 أيام. أعد إرسال الملف واكتب سؤالك معه أو بعده.'
     question = _clean(a.get('question'), 1000) or 'لخص الملف'
@@ -1587,6 +1596,13 @@ def tool_company_profile(c, a):
     if values and not _member().get('manager'):
         return 'تعديل بيانات المؤسسة للمدير فقط.'
     return tp.set_profile(values, _member().get('name') or '') if values else tp.profile_text()
+
+
+def tool_team_documents(c, a):
+    if not _member().get('manager'):
+        return 'قائمة ملفات الفريق للمدير فقط.'
+    from app import fasah_declaration
+    return fasah_declaration.team_documents_text()
 
 
 def tool_fasah_declaration(c, a):
