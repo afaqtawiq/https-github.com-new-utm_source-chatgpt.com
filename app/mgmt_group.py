@@ -62,6 +62,48 @@ def is_recent(at, now=None):
     return -dt.timedelta(minutes=2) <= (now or utcnow()) - at <= WEB_MAX_AGE
 
 
+def presence_reply(writer, request):
+    check = re.sub(r'[\u064b-\u065f\u0670؟?!،,.]', '', _norm(request)).strip()
+    if re.fullmatch(r'(?:هل\s+)?(?:انت|انتي|انتم)\s+(?:معنا|معانا|موجوده|موجود|هنا)', check):
+        return ('نعم، معكم في القروب. أنا نورة من المحاسبة، تفضلوا بطلباتكم.' if writer == 'finance'
+                else 'نعم، معكم في القروب. أنا مدير المكتب، تفضلوا بطلباتكم.')
+    return ''
+
+
+def note_web_observation(name, message_id, text, at, mine=False):
+    """A read from the exact authorised group, including an owner's manual message
+    on the connected number. No phone identity or manager role is inferred.
+    Outgoing messages are only accepted when explicitly addressed and not our replies.
+    Idempotent even after the same group is read again.
+    """
+    targeted = web_request(text)
+    if not enabled() or not is_mgmt(name) or not targeted or not message_id:
+        return False
+    writer, request = targeted
+    # Our own response has a signed header; never process it again.
+    if mine and (str(text).startswith(writer_name(writer) + ':') or
+                 request.startswith(('—', '↩️')) or not request):
+        return False
+    if mine and not (presence_reply(writer, request) or re.match(
+            r'^(?:هل|كم|كيف|وين|متى|وش|ايش|شنو|ما|اعطني|اعطيني|ارسل|ارسلي|اعرض|اعرضي|راجع|راجعي|شوف|شوفي)\b', _norm(request))):
+        return False
+    if not is_recent(at):
+        print('MGMT_GROUP_CANDIDATE_STALE', writer, bool(mine), flush=True)
+        return False
+    try:
+        with db() as c:
+            init(c)
+            row = c.execute('''INSERT INTO mgmt_group_commands(message_id,sender,text,created_at) VALUES(%s,%s,%s,%s)
+                ON CONFLICT DO NOTHING RETURNING message_id''',
+                (str(message_id), WEB_PREFIX + str(name), str(text)[:4000], utcnow())).fetchone()
+        if row:
+            print('MGMT_GROUP_DIRECT_REQUEST', writer, 'same_account' if mine else 'incoming', flush=True)
+        return bool(row)
+    except Exception as exc:
+        print('MGMT_GROUP_NOTE_OBSERVATION', type(exc).__name__, flush=True)
+        return False
+
+
 def wire_command(text):
     targeted = web_request(text)
     if not targeted:
@@ -149,11 +191,9 @@ def web_answer(text):
     writer, request = targeted
     if not request:
         return 'تفضل، كيف أقدر أساعدك؟'
-    # A simple presence check is answered directly, without a paid model or finance tools.
-    check = re.sub(r'[\u064b-\u065f\u0670؟?!،,.]', '', _norm(request)).strip()
-    if re.fullmatch(r'(?:هل\s+)?(?:انت|انتي|انتم)\s+(?:معنا|معانا|موجوده|موجود|هنا)', check):
-        return ('نعم، معكم في القروب. أنا نورة من المحاسبة، تفضلوا بطلباتكم.' if writer == 'finance'
-                else 'نعم، معكم في القروب. أنا مدير المكتب، تفضلوا بطلباتكم.')
+    quick = presence_reply(writer, request)
+    if quick:
+        return quick
     from app import command_agent
     from app.team import ROLE, CONTEXT
     scope = {

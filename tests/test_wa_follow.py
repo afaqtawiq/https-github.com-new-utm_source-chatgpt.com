@@ -34,3 +34,19 @@ def test_noura_presence_reply_does_not_need_model():
     from app import mgmt_group
     assert 'معكم في القروب' in mgmt_group.web_answer('نورة هل انتي معنا')
     assert 'نورة' in mgmt_group.web_answer('نورة، هل أنتِ معانا؟')
+
+
+def test_same_account_manual_presence_not_agent_reply():
+    from app import mgmt_group as mg
+    from app.storage import db, utcnow
+    with db() as c:
+        mg.init(c)
+        c.execute("DELETE FROM mgmt_group_commands WHERE message_id IN ('mgmt_test_own1','mgmt_test_own2')")
+    try:
+        assert mg.note_web_observation(mg.GROUP_TITLE, 'mgmt_test_own1', 'نورة هل انتي معنا', utcnow(), True)
+        assert not mg.note_web_observation(mg.GROUP_TITLE, 'mgmt_test_own1', 'نورة هل انتي معنا', utcnow(), True)
+        assert not mg.note_web_observation(mg.GROUP_TITLE, 'mgmt_test_own2', 'نورة — المحاسبة:\nنعم، معكم في القروب.', utcnow(), True)
+        assert not mg.note_web_observation('قروب آخر', 'mgmt_test_own2', 'نورة هل انتي معنا', utcnow(), True)
+    finally:
+        with db() as c:
+            c.execute("DELETE FROM mgmt_group_commands WHERE message_id IN ('mgmt_test_own1','mgmt_test_own2')")

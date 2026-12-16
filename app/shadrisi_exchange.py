@@ -857,6 +857,18 @@ def parse_meta(meta, now=None):
     return now, m.group(7).strip()
 
 
+def management_message_time(meta):
+    """Read a real time from the WhatsApp pre-plain-text header; never treat a
+    missing/unparseable timestamp as 'now' for group commands."""
+    t = str(meta or '').translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
+    t = re.sub(r'[\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', t)
+    header = re.search(r'\[\d{1,2}:\d{2}\s*(?:ص|م|AM|PM|am|pm)?\s*,\s*\d{1,2}/\d{1,2}/\d{4}\]', t)
+    if not header:
+        return None
+    value, _ = parse_meta(header.group(0) + ' observed: ')
+    return value
+
+
 def read_picture(b64):
     """The text of a receipt picture from WhatsApp Web (owner, 14 Dec 2026: transfers in «تحاويل شدرة» are pictures)."""
     import httpx
@@ -930,6 +942,10 @@ def after_read(tid):
                 mine = bool(m.get('mine')) or str(m.get('id')).startswith('true_')  # our own message is not a request
                 new += bool(group_watch.store('waweb', 'waweb:' + name, name, mid, 'outgoing' if mine else 'incoming', '',
                                               who, body, int(m.get('media') or 0), at))
+                if management and mgmt_group.web_request(body):
+                    when = management_message_time(m.get('meta'))
+                    print('MGMT_GROUP_CANDIDATE', bool(mine), bool(when), flush=True)
+                    mgmt_group.note_web_observation(name, mid, body, when, mine)
         read, stored = sync()
         print('SHADRISI_READ', tid, new, read, stored, flush=True)
         if mgmt_read or any(mgmt_group.is_mgmt(g) for g in params.get('groups') or []):
