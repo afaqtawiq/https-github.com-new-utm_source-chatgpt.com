@@ -857,16 +857,37 @@ def parse_meta(meta, now=None):
     return now, m.group(7).strip()
 
 
-def management_message_time(meta):
-    """Read a real time from the WhatsApp pre-plain-text header; never treat a
-    missing/unparseable timestamp as 'now' for group commands."""
-    t = str(meta or '').translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
-    t = re.sub(r'[\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', t)
-    header = re.search(r'\[\d{1,2}:\d{2}\s*(?:ص|م|AM|PM|am|pm)?\s*,\s*\d{1,2}/\d{1,2}/\d{4}\]', t)
+def management_message_time(meta, now=None):
+    """WhatsApp locales can use an Arabic comma, two-digit year, or year-first dates."""
+    now = now or dt.datetime.now(RIYADH)
+    t = str(meta or '').translate(str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789'))
+    t = re.sub(r'[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', t)
+    header = re.search(r'\[([^\]]+)\]', t)
     if not header:
         return None
-    value, _ = parse_meta(header.group(0) + ' observed: ')
-    return value
+    value = header.group(1)
+    tm = re.search(r'(\d{1,2})\s*[:：]\s*(\d{2})\s*(ص|م|AM|PM|am|pm)?', value)
+    dm = re.search(r'(?<!\d)(\d{1,4})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,4})(?!\d)', value)
+    if not tm or not dm:
+        return None
+    h, mi, period = int(tm.group(1)), int(tm.group(2)), (tm.group(3) or '').lower()
+    if period in ('م','pm') and h < 12:
+        h += 12
+    if period in ('ص','am') and h == 12:
+        h = 0
+    a,b,c = (int(dm.group(i)) for i in (1,2,3))
+    if len(dm.group(1)) == 4:
+        dates = [(a,b,c)]
+    else:
+        year = c + 2000 if c < 100 else c
+        dates = [(year,b,a), (year,a,b)]
+    values = []
+    for year,month,day in dates:
+        try:
+            values.append(dt.datetime(year, month, day, h, mi, tzinfo=RIYADH))
+        except ValueError:
+            continue
+    return min(values, key=lambda at: abs((now-at).total_seconds())) if values else None
 
 
 def read_picture(b64):
@@ -944,6 +965,15 @@ def after_read(tid):
                                               who, body, int(m.get('media') or 0), at))
                 if management and mgmt_group.web_request(body):
                     when = management_message_time(m.get('meta'))
+                    # A benign presence check, and only the latest visible message, can be answered once
+                    # using the first-seen time if WA omitted a usable date. No financial data or action
+                    # is ever authorised by a missing timestamp. DB idempotency prevents repeated replies.
+                    targeted = mgmt_group.web_request(body)
+                    if when is None and m is (g.get('messages') or [])[-1] and mgmt_group.presence_reply(*targeted):
+                        with db() as c:
+                            observed = c.execute('SELECT created_at FROM whatsapp_group_messages WHERE message_id=%s',
+                                                 (mid,)).fetchone()
+                        when = (observed or {}).get('created_at')
                     print('MGMT_GROUP_CANDIDATE', bool(mine), bool(when), flush=True)
                     mgmt_group.note_web_observation(name, mid, body, when, mine)
         read, stored = sync()

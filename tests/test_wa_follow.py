@@ -50,3 +50,14 @@ def test_same_account_manual_presence_not_agent_reply():
     finally:
         with db() as c:
             c.execute("DELETE FROM mgmt_group_commands WHERE message_id IN ('mgmt_test_own1','mgmt_test_own2')")
+
+
+def test_management_whatsapp_localized_dates():
+    import datetime as dt
+    from app.shadrisi_exchange import management_message_time, RIYADH
+    now = dt.datetime(2026, 12, 16, 8, 30, tzinfo=RIYADH)
+    expected = now.replace(minute=26)
+    assert management_message_time('[٨:٢٦ ص، ١٦/١٢/٢٠٢٦] عضو:', now) == expected
+    assert management_message_time('[8:26 AM, 12/16/26] عضو:', now) == expected
+    assert management_message_time('[08:26, 2026-12-16] عضو:', now) == expected
+    assert management_message_time('', now) is None
