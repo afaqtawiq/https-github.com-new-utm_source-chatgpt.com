@@ -1044,8 +1044,9 @@ def after_read(tid):
                 if management:
                     mgmt_read += 1
                 mine = bool(m.get('mine')) or str(m.get('id')).startswith('true_')  # our own message is not a request
+                ref = f"rf:{tid}:{m['file']}" if m.get('file') else ''  # a document the work computer downloaded
                 new += bool(group_watch.store('waweb', 'waweb:' + name, name, mid, 'outgoing' if mine else 'incoming', '',
-                                              who, body, int(m.get('media') or 0), at))
+                                              who, body, int(m.get('media') or 0), at, ref))
                 if management and mgmt_group.web_request(body):
                     when = management_message_time(m.get('meta'))
                     # A benign presence check, and only the latest visible message, can be answered once

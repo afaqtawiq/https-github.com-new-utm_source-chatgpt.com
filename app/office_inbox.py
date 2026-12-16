@@ -88,9 +88,10 @@ def runs_today():
     init()
     start = dt.datetime.combine(utcnow().astimezone(RIYADH).date(), dt.time(0), RIYADH)
     with db() as c:
-        n = c.execute('SELECT COUNT(DISTINCT conversation_id || dept) n FROM office_inbox WHERE dispatched_at >= %s', (start,)).fetchone()['n']
+        n = c.execute("SELECT COUNT(DISTINCT conversation_id || dept) n FROM office_inbox WHERE dispatched_at >= %s AND dept IS DISTINCT FROM 'none'", (start,)).fetchone()['n']
         try:
-            n += c.execute('''SELECT COUNT(DISTINCT conversation_id || sender) n FROM whatsapp_group_messages WHERE dispatched_at >= %s''',
+            n += c.execute('''SELECT COUNT(DISTINCT conversation_id || sender) n FROM whatsapp_group_messages WHERE dispatched_at >= %s
+                AND dispatch_dept IS DISTINCT FROM 'none' ''',
                            (start,)).fetchone()['n']
         except Exception:
             pass
@@ -117,7 +118,12 @@ def dispatch(burst):
     text = ' '.join(' '.join(str(m['text']).split()) for m in burst if m['text'])[:1500]
     files = sum(int(m['media'] or 0) for m in burst)
     docs = group_dispatch._read_pdfs(burst) if files else []
-    key = group_dispatch.route(text + ' ' + json.dumps(docs, ensure_ascii=False))
+    key = group_dispatch.classify(text, docs)
+    if key == 'none':  # owner 16 Dec 2026: not office work → no department run, no owner update
+        with db() as c:
+            c.execute("UPDATE office_inbox SET dispatched_at=%s, dept='none' WHERE id = ANY(%s)", (utcnow(), [m['id'] for m in burst]))
+        print('OFFICE_IGNORED customer', text[:80], flush=True)
+        return '', False
     person = virtual_office.DEPARTMENTS[key].get('person') or key
     who = _customer_line(burst)
     request = (f'رسالة عميل على واتساب آفاق من {who}:\n«{text or "(مرفقات بدون نص)"}»'

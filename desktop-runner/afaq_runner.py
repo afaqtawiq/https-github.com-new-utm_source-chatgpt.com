@@ -660,6 +660,8 @@ class Task:
                     pass
             if self.params.get('collect'):
                 self.wa_collect_files(page, name, msgs[-40:])
+            elif self.params.get('docs'):  # wa_follow: only the new messages' documents (owner, 16 Dec 2026)
+                self.wa_collect_files(page, name, msgs[-8:], limit=4)
             if any(v in name for v in (self.params.get('voice_groups') or [])):
                 self.wa_fetch_voices(page, name, msgs[-5:])
             result.append({'group': name, 'messages': msgs[-60:]})

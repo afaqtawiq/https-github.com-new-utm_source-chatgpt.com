@@ -298,7 +298,7 @@ def test_after_read_ignores_a_chat_that_is_not_a_work_group():
     import inspect
     assert 'READ_GROUPS' in inspect.getsource(sx.after_read)
     from app import group_dispatch
-    assert "NOT LIKE 'waweb:%%'" in inspect.getsource(group_dispatch.pending)
+    assert "شدري|شدر|تحاويل" in inspect.getsource(group_dispatch.pending)  # 16 Dec 2026: other WhatsApp Web groups go to the departments
 
 
 def test_daily_rate_question_until_abu_awad_answers(monkeypatch):
