@@ -110,11 +110,14 @@ def find_certificate(name='', hours=72):
     from app.storage import db
     staff_documents.init()
     with db() as c:
+        # WhatsApp files arrive with no name and no type (16 Dec 2026): the PDF is recognised by its content.
         rows = c.execute(f"""SELECT id, filename, data FROM staff_documents WHERE created_at > NOW() - INTERVAL '{int(hours)} hours'
-            AND (mime ILIKE '%%pdf%%' OR filename ILIKE '%%.pdf') ORDER BY id DESC LIMIT 40""").fetchall()
+            ORDER BY id DESC LIMIT 40""").fetchall()
     key = re.sub(r'\s+', '', str(name or '')).casefold()
     for r in rows:
         data = bytes(r['data'])
+        if not data.startswith(b'%PDF'):
+            continue
         if key and key not in re.sub(r'\s+', '', r['filename']).casefold():
             continue
         first = sc.pdf_pages(data, max_pages=2, max_mb=40)
