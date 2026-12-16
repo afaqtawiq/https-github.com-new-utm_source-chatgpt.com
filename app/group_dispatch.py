@@ -91,6 +91,16 @@ def _runner_file(ref):
         return b''
 
 
+def _staff_file(ref):
+    """«sd:<id>» → a document a team member sent to the agent WhatsApp (staff_documents)."""
+    try:
+        from app import staff_documents
+        row = staff_documents.by_id(int(ref.split(':', 1)[1]))
+        return bytes(row['data']) if row else b''
+    except Exception:
+        return b''
+
+
 def route(text):
     for key, rx in ROUTES:
         if rx.search(text or ''):
@@ -126,15 +136,15 @@ def _read_pdfs(burst, limit=3):
     """Download the burst's attachments from the provider and read PDFs (same reader as the WhatsApp documents)."""
     from app import load_vision
     out = []
-    for m in burst:  # files the work computer downloaded from WhatsApp Web groups
-        for ref in [x for x in str(m.get('media_ids') or '').split(',') if x.startswith('rf:')]:
+    for m in burst:  # files the work computer downloaded from WhatsApp Web groups, or a team member sent the agent
+        for ref in [x for x in str(m.get('media_ids') or '').split(',') if x.startswith(('rf:', 'sd:'))]:
             if len(out) >= limit:
                 return out
-            data = _runner_file(ref)
+            data = _runner_file(ref) if ref.startswith('rf:') else _staff_file(ref)
             if data.startswith(b'%PDF'):
                 try:
                     fields = asyncio.run(load_vision.extract_pdf(data))
-                    out.append({'file': ref.split(':', 2)[2], **{k: v for k, v in (fields or {}).items() if v not in (None, '', [], {})}})
+                    out.append({'file': ref.split(':', 2)[-1], **{k: v for k, v in (fields or {}).items() if v not in (None, '', [], {})}})
                 except Exception as exc:
                     print('GROUP_DISPATCH_PDF', type(exc).__name__, str(exc)[:120], flush=True)
     key = os.getenv('ZERNIO_API_KEY', '')
@@ -142,7 +152,7 @@ def _read_pdfs(burst, limit=3):
         return out
     with httpx.Client(timeout=30, follow_redirects=False) as client:
         for m in burst:
-            if str(m.get('media_ids') or '').startswith('rf:'):
+            if str(m.get('media_ids') or '').startswith(('rf:', 'sd:')):
                 continue
             for i in range(min(int(m['media'] or 0), 3)):
                 if len(out) >= limit:

@@ -129,7 +129,33 @@ def save(sender, filename, mime, data, fields=None):
         c.execute('''DELETE FROM staff_documents WHERE sender=%s AND id NOT IN
             (SELECT id FROM staff_documents WHERE sender=%s ORDER BY id DESC LIMIT %s)''', (who, who, KEEP_PER_SENDER))
     print('STAFF_DOC_SAVED', row['id'], '…' + who[-4:], str(filename or '')[:60], len(data), flush=True)
+    to_office(row['id'], who, filename)
     return row['id']
+
+
+def to_office(doc_id, who, filename='', at=None):
+    """Owner (16 Dec 2026): «سلطان ليش ما استلم المستندات لطلب فاتورة الوكيل» — the documents a team member sends to the
+    agent WhatsApp go to the office departments too (classified like any document), not only to the agent chat.
+    Files uploaded inside the office (sender «office:…») are already with the department that received them."""
+    if not doc_id or str(who).startswith('office:'):
+        return False
+    try:
+        from app import office_inbox
+        return office_inbox.keep('', 'staffdoc:' + str(who), 'sd:' + str(doc_id), who, 'فريق آفاق طويق',
+                                 'مستند من فريق آفاق طويق' + (': ' + str(filename) if filename else ''), 1, at=at,
+                                 media_ids=['sd:' + str(doc_id)])
+    except Exception as exc:
+        print('STAFF_DOC_OFFICE', type(exc).__name__, str(exc)[:120], flush=True)
+        return False
+
+
+def office_backfill(minutes=180):
+    """Once at start: team documents of the last `minutes` that never reached the office (idempotent per document)."""
+    init()
+    with db() as c:
+        rows = c.execute('''SELECT id, sender, filename, created_at FROM staff_documents WHERE created_at > NOW() - make_interval(mins => %s)
+            AND sender NOT LIKE 'office:%%' ORDER BY id''', (int(minutes),)).fetchall()
+    return sum(1 for r in rows if to_office(r['id'], r['sender'], r['filename'], r['created_at']))
 
 
 def set_fields(doc_id, fields):

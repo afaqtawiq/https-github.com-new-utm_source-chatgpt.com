@@ -109,3 +109,33 @@ def test_classify_falls_back_to_keywords_without_key(monkeypatch):
     from app import group_dispatch
     monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
     assert group_dispatch.classify('ارسلت البيان الجمركي', []) == 'clearance'
+
+
+def test_team_shipment_documents_go_to_sultan_then_faisal():
+    # owner 16 Dec 2026: «سلطان ليش ما استلم المستندات لطلب فاتورة الوكيل»
+    cid = 'staffdoc:9665' + uuid.uuid4().hex[:6]
+    old = utcnow() - dt.timedelta(minutes=10)
+    for i in range(3):
+        assert oi.keep('', cid, f'sd:{cid}{i}', '966530130435', 'فريق آفاق طويق', 'مستند من فريق آفاق طويق', 1, at=old,
+                       media_ids=[f'sd:{i}'])
+    burst = [b for b in oi.pending() if b[0]['conversation_id'] == cid][0]
+    calls = []
+
+    def ask(key, request, author, **kw):
+        calls.append((key, request, kw.get('channel')))
+        return 'تم'
+    docs = [{'bill_of_lading': 'MEDUAMI18812', 'vessel': 'MSC ULSAN III'}, {'invoice_no': '7'}]
+    with patch('app.group_dispatch._read_pdfs', return_value=docs), patch('app.group_dispatch.classify', return_value='clearance'), \
+            patch('app.virtual_office.ask', side_effect=ask), patch('app.virtual_office.owner_chat', return_value=None):
+        note, needs = oi.dispatch(burst)
+    assert [c[0] for c in calls] == ['containers', 'clearance']
+    assert 'فاتورة الوكيل' in calls[0][1] and 'team_documents' in calls[1][1]
+    assert calls[0][2] == 'واتساب الفريق' and needs and 'سلطان' in note or 'فيصل' in note
+
+
+def test_staff_document_from_whatsapp_reaches_office_but_office_upload_does_not():
+    from app import staff_documents
+    with patch.object(oi, 'keep', return_value=True) as keep:
+        assert staff_documents.to_office(77, '966530130435', 'x.pdf')
+        assert keep.call_args.kwargs['media_ids'] == ['sd:77'] and keep.call_args.args[1] == 'staffdoc:966530130435'
+        assert not staff_documents.to_office(78, 'office:clearance', 'y.pdf')

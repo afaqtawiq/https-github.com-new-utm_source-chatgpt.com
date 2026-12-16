@@ -263,6 +263,9 @@ def _upset(c, account, cid, sender, ref, text, at, team):
 
 # ---------- provider check: did anybody answer? ----------
 
+_TEAM_DOCS_BACKFILLED = False
+
+
 async def answered_after(account, cid, since, agent_texts=(), skip_texts=()):
     """True when a message that is not the agent's own automatic reply went to the customer after `since`;
     None when the provider could not be read (the alert then says so)."""
@@ -497,6 +500,11 @@ async def tick(now=None, deliver=None):
         print('GROUP_WATCH_TICK', type(exc).__name__, str(exc)[:160], flush=True)
     try:
         from app import office_inbox  # and every customer request from the private chats (owner, 27 Nov 2026)
+        global _TEAM_DOCS_BACKFILLED
+        if not _TEAM_DOCS_BACKFILLED:  # team documents sent before the office received them (16 Dec 2026)
+            _TEAM_DOCS_BACKFILLED = True
+            from app import staff_documents
+            print('TEAM_DOCS_BACKFILL', staff_documents.office_backfill(180), flush=True)
         office_inbox.kick()
     except Exception as exc:
         print('GROUP_WATCH_TICK', type(exc).__name__, str(exc)[:160], flush=True)

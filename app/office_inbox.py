@@ -113,35 +113,59 @@ def _customer_line(burst):
     return who + (f" (+{head['sender']})" if head['sender'] and head['sender_name'] else '') + extra
 
 
+TEAM_ASK = {  # owner, 16 Dec 2026: shipment documents the team sends → each department does its part
+    'containers': ('مستندات شحنة من فريق آفاق. شغلك: افتح/حدّث ملف الشحنة بالبوليصة والحاويات والوكيل الملاحي ووصول السفينة، '
+                   'وجهّز طلب فاتورة الوكيل الملاحي (أمر التسليم D/O) للوكيل بالبوليصة واسم المستورد — الرسالة برمز «نفذ» للمالك، '
+                   'ثم سلّم فيصل بـ clearance_handoff.'),
+    'clearance': ('مستندات شحنة من فريق آفاق. شغلك: اعرض الملفات بـ team_documents واقرأها، طابق الفاتورة وسابر والبوليصة، '
+                  'جهّز ورقة الإدخال، وقل الناقص بالاسم — ولا تنشئ البيان في فسح إلا إذا طلب المالك.'),
+}
+SHIPPING = re.compile(r'bill of lading|b/l|بوليص|container|حاوي|vessel|سفينة|msc|maersk|cosco|hapag|cma|one line|evergreen', re.I)
+
+
 def dispatch(burst):
     from app import group_dispatch, virtual_office
+    team = str(burst[-1]['conversation_id']).startswith('staffdoc:')
     text = ' '.join(' '.join(str(m['text']).split()) for m in burst if m['text'])[:1500]
     files = sum(int(m['media'] or 0) for m in burst)
-    docs = group_dispatch._read_pdfs(burst) if files else []
+    docs = group_dispatch._read_pdfs(burst, limit=6 if team else 3) if files else []
     key = group_dispatch.classify(text, docs)
+    keys = [key]
+    if team and key in ('clearance', 'containers') and SHIPPING.search(json.dumps(docs, ensure_ascii=False)):
+        keys = ['containers', 'clearance']  # Sultan first (agent invoice / D/O), then Faisal (entry sheet)
     if key == 'none':  # owner 16 Dec 2026: not office work → no department run, no owner update
         with db() as c:
             c.execute("UPDATE office_inbox SET dispatched_at=%s, dept='none' WHERE id = ANY(%s)", (utcnow(), [m['id'] for m in burst]))
         print('OFFICE_IGNORED customer', text[:80], flush=True)
         return '', False
-    person = virtual_office.DEPARTMENTS[key].get('person') or key
-    who = _customer_line(burst)
-    request = (f'رسالة عميل على واتساب آفاق من {who}:\n«{text or "(مرفقات بدون نص)"}»'
-               + (f'\nالمرفقات: {files}' if files else '')
-               + (('\nما قرأته من المستندات:\n' + json.dumps(docs, ensure_ascii=False)[:2500]) if docs else '')
-               + '\n\nوكيل آفاق رد على العميل تلقائيًا. المطلوب منك الشغل الداخلي الحين: ' + group_dispatch.ASK[key]
-               + '\nجهّز الرد التالي للعميل؛ أي رسالة له تُجهّز برمز «نفذ» للمالك ولا تُرسل بدون موافقته.')
-    try:
-        reply = virtual_office.ask(key, request, 'المدير العام (واتساب العملاء)', manager=True, channel='واتساب عميل',
-                                   chat=virtual_office.owner_chat())
-    except Exception as exc:
-        reply = 'تعذر الحصول على رد الموظف الآن (' + type(exc).__name__ + ').'
+    who = 'فريق آفاق طويق' if team else _customer_line(burst)
+    notes, needs = [], False
+    for k in keys:
+        person = virtual_office.DEPARTMENTS[k].get('person') or k
+        if team:
+            request = (f'{who} أرسل {files} مستند على واتساب الوكيل'
+                       + (('\nما قرأته من المستندات:\n' + json.dumps(docs, ensure_ascii=False)[:3500]) if docs else '')
+                       + '\n\n' + TEAM_ASK.get(k, group_dispatch.ASK[k])
+                       + '\nأي رسالة لجهة خارجية تُجهّز برمز «نفذ» للمالك ولا تُرسل بدون موافقته.')
+        else:
+            request = (f'رسالة عميل على واتساب آفاق من {who}:\n«{text or "(مرفقات بدون نص)"}»'
+                       + (f'\nالمرفقات: {files}' if files else '')
+                       + (('\nما قرأته من المستندات:\n' + json.dumps(docs, ensure_ascii=False)[:2500]) if docs else '')
+                       + '\n\nوكيل آفاق رد على العميل تلقائيًا. المطلوب منك الشغل الداخلي الحين: ' + group_dispatch.ASK[k]
+                       + '\nجهّز الرد التالي للعميل؛ أي رسالة له تُجهّز برمز «نفذ» للمالك ولا تُرسل بدون موافقته.')
+        try:
+            reply = virtual_office.ask(k, request, 'المدير العام (واتساب العملاء)', manager=True,
+                                       channel='واتساب الفريق' if team else 'واتساب عميل', chat=virtual_office.owner_chat())
+        except Exception as exc:
+            reply = 'تعذر الحصول على رد الموظف الآن (' + type(exc).__name__ + ').'
+        notes.append(f'➡️ اشتغل عليه {person}:\n{reply[:1500]}')
+        needs = needs or bool(CODE.search(reply)) or team
     with db() as c:
         c.execute('UPDATE office_inbox SET dispatched_at=%s, dept=%s, result=%s WHERE id = ANY(%s)',
-                  (utcnow(), key, reply[:4000], [m['id'] for m in burst]))
-    note = (f'📥 عميل {who}: «{text[:300] or "مرفقات"}»' + (f' (+{files} مرفق)' if files else '')
-            + f'\n➡️ اشتغل عليه {person}:\n{reply[:1500]}')
-    return note, bool(CODE.search(reply))
+                  (utcnow(), ','.join(keys), '\n\n'.join(notes)[:4000], [m['id'] for m in burst]))
+    head = (f'📥 {files} مستند من فريق آفاق' if team
+            else f'📥 عميل {who}: «{text[:300] or "مرفقات"}»' + (f' (+{files} مرفق)' if files else ''))
+    return head + '\n' + '\n\n'.join(notes), needs
 
 
 def run_round():
