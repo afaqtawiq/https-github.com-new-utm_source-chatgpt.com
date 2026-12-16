@@ -3,13 +3,13 @@
 «سوي فيديو عن التخليص في ميناء جدة» → the agent:
 1. writes a short 4-scene plan (Arabic on-screen text + narration + an English stock-footage search per scene);
 2. takes footage from Pexels (free licence; Pixabay as optional fallback) — never the same clip twice;
-3. narrates with a Microsoft Azure neural Arabic voice (free tier) when AZURE_SPEECH_KEY/REGION are set; otherwise text + music;
-4. adds music: a CC0 (public-domain) track from Freesound when a key is set, otherwise our own generated soft bed;
+3. narrates locally with Piper/ClArTTS by default (no voice API payment); Azure remains explicitly opt-in;
+4. adds original instrumental music generated on the server, ducked beneath the narration;
 5. edits a 9:16 video with the Afaq brand cards and an end card with the phone number (FFmpeg on our server);
 6. stores it and sends the manager a preview link + «نفذ» — publishing uses the existing video publisher ONLY after «نفذ».
 
-Keys (free accounts, set by the owner in Railway): PEXELS_API_KEY (required), FREESOUND_API_KEY and PIXABAY_API_KEY
-(optional). No customer data is used; search terms are generic words only.
+Keys: either PEXELS_API_KEY or PIXABAY_API_KEY (free stock account). Voice and original music run locally.
+No customer data is used; search terms are generic words only.
 """
 import json
 import os
@@ -26,10 +26,12 @@ import httpx
 
 from app.storage import db, utcnow
 
+VOICE_CREDIT = 'الصوت: Piper / ClArTTS — A. Kulkarni, A. Kulkarni, S. Shatnawi, H. Aldarmaki (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/).'
+
 W, H = 1080, 1920
 SCENES = 5
-VOICE_URLS = ('https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx',
-              'https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx.json')
+VOICE_URLS = ('https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/clartts/medium/ar_JO-clartts-medium.onnx',
+              'https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/clartts/medium/ar_JO-clartts-medium.onnx.json')
 VOICE_DIR = Path(os.getenv('PIPER_VOICE_DIR', '/tmp/piper-voices'))
 MEDIA_HOSTS = ('videos.pexels.com', 'player.vimeo.com', 'vod-progressive.akamaized.net', 'cdn.pixabay.com',
                'freesound.org', 'cdn.freesound.org')
@@ -80,8 +82,39 @@ def fallback_plan(topic):
             'scenes': [{'text': 'شحنتك وصلت الميناء؟', 'voice': 'شُحْنَتُكَ وَصَلَتِ المِينَاءَ وَتَحْتَاجُ مَنْ يُخَلِّصُهَا بِسُرْعَةٍ وَاحْتِرَافِيَّةٍ؟', 'query': 'container port cranes'},
                        {'text': 'تخليص جمركي في كل المنافذ', 'voice': 'آفَاقْ طُوَيْق تُخَلِّصُ شُحْنَتَكَ فِي جَمِيعِ المَنَافِذِ السُّعُودِيَّةِ.', 'query': 'shipping containers aerial'},
                        {'text': 'أوراق وإجراءات بدون تعقيد', 'voice': 'نُتَابِعُ الأَوْرَاقَ وَالإِجْرَاءَاتِ عَنْكَ خُطْوَةً بِخُطْوَةٍ.', 'query': 'shipping documents office'},
-                       {'text': 'نقل من الميناء لمستودعك', 'voice': 'وَنَنْقُلُهَا مِنَ المِينَاءِ إِلَى مُسْتَوْدَعِكَ بِشَاحِنَاتِنَا.', 'query': 'truck highway'},
+                       {'text': 'نقل من الميناء لمستودعك', 'voice': 'وَنُنَسِّقُ نَقْلَهَا مِنَ المِينَاءِ إِلَى مُسْتَوْدَعِكَ.', 'query': 'truck highway'},
                        {'text': 'تواصل معنا على واتساب', 'voice': 'تَوَاصَلْ مَعَنَا الآنَ عَلَى وَاتْسَاب، وَنَخْدُمُكَ مِنَ البِدَايَةِ إِلَى النِّهَايَةِ.', 'query': 'warehouse logistics'}]}
+
+
+def local_plan(topic):
+    """Topic-sensitive local scripts; no external language-model call is required."""
+    plan = fallback_plan(topic)
+    folded = str(topic or '')
+    # The source is illustrative footage, never a claim to show a specific company fleet or location.
+    themes = [
+        (r'تخزين|مستودع|مخازن', 'التخزين والخدمات اللوجستية', [
+            ('تحتاج مساحة لتجارتك؟', 'تَحْتَاجُ مَسَاحَةً لِتَخْزِينِ بَضَائِعِكَ؟', 'warehouse aisle'),
+            ('تنظيم ومتابعة', 'نُنَسِّقُ مَعَكَ مَتَطَلَّبَاتِ التَّخْزِينِ وَالمُتَابَعَةِ.', 'warehouse inventory'),
+            ('حلول لوجستية', 'آفَاقْ طُوَيْق تُسَاعِدُكَ فِي تَنْسِيقِ خِدْمَاتِكَ اللُّوجِسْتِيَّةِ.', 'forklift warehouse'),
+            ('من الميناء إلى المستودع', 'نُرَتِّبُ مَعَكَ رِحْلَةَ البَضَاعَةِ إِلَى المُسْتَوْدَعِ.', 'truck container road')]),
+        (r'نقل|شاحنات|حاويات', 'النقل البري والحاويات', [
+            ('شحنتك تحتاج نقل؟', 'تَحْتَاجُ إِلَى نَقْلِ شُحْنَتِكَ بِرًّا؟', 'truck highway'),
+            ('منفذ إلى وجهة', 'نُرَتِّبُ مَعَكَ مَسَارَ الشُّحْنَةِ وَمَتَطَلَّبَاتِهَا.', 'container terminal'),
+            ('تنسيق النقل', 'آفَاقْ طُوَيْق تُسَاعِدُكَ فِي تَنْسِيقِ نَقْلِ الحَاوِيَاتِ.', 'container truck'),
+            ('إلى وجهة تجارتك', 'نُتَابِعُ مَعَكَ خُطُوَاتِ النَّقْلِ إِلَى وَجْهَتِكَ.', 'truck warehouse')]),
+        (r'شحن|استيراد|تصدير', 'الشحن والتجارة الدولية', [
+            ('تخطط لشحنة جديدة؟', 'هَلْ تُخَطِّطُ لِشُحْنَةٍ جَدِيدَةٍ؟', 'cargo ship ocean'),
+            ('الرحلة تبدأ بالتنسيق', 'نُنَسِّقُ مَعَكَ مُتَطَلَّبَاتِ الشَّحْنِ.', 'shipping containers aerial'),
+            ('خدمات لوجستية', 'آفَاقْ طُوَيْق تُسَاعِدُكَ فِي تَنْسِيقِ رِحْلَةِ البَضَاعَةِ.', 'port cranes'),
+            ('من المنشأ إلى الوجهة', 'مِنَ المَنْشَأِ إِلَى وَجْهَةِ تِجَارَتِكَ.', 'container truck')]),
+    ]
+    if not re.search(r'تخليص|جمرك|فسح', folded):
+        for pattern, service, scenes in themes:
+            if re.search(pattern, folded):
+                plan['scenes'][:4] = [{'text': t, 'voice': v, 'query': q} for t, v, q in scenes]
+                plan['caption'] = f'آفاق طويق — {service}. تواصل معنا لطلب عرض سعر.\n#آفاق_طويق #لوجستيات #السعودية'
+                break
+    return plan
 
 
 def clean_plan(data, topic):
@@ -113,8 +146,8 @@ def dialect_for(topic, dialect=None):
 
 def make_plan(topic, dialect='fusha'):
     key = os.getenv('ANTHROPIC_API_KEY', '')
-    if not key:
-        return fallback_plan(topic)
+    if not key or os.getenv('STOCK_VIDEO_AI_SCRIPT', '0') != '1':
+        return local_plan(topic)
     from app.whatsapp_natural import model
     try:
         r = httpx.post('https://api.anthropic.com/v1/messages', timeout=60,
@@ -177,7 +210,14 @@ def pick_clip(query, job_id, client):
     with db() as c:
         used = {(r['provider'], r['clip_id']) for r in c.execute('SELECT provider,clip_id FROM stock_clip_usage').fetchall()}
     for search in (query, ' '.join(query.split()[:2]), 'logistics'):
-        cands = [x for x in pexels_candidates(search, client) + pixabay_candidates(search, client) if (x['provider'], x['id']) not in used]
+        cands = []
+        for provider in (pexels_candidates, pixabay_candidates):
+            try:
+                cands = [x for x in provider(search, client) if (x['provider'], x['id']) not in used]
+            except (httpx.HTTPError, ValueError, KeyError):
+                continue
+            if cands:
+                break
         if cands:
             clip = random.choice(cands[:6])
             with db() as c:
@@ -222,14 +262,16 @@ _VOICE = {}
 
 
 def voice_model(client):
-    model, config = VOICE_DIR / 'ar_JO-kareem-medium.onnx', VOICE_DIR / 'ar_JO-kareem-medium.onnx.json'
-    if not (model.is_file() and config.is_file()):
+    model, config = VOICE_DIR / 'ar_JO-clartts-medium.onnx', VOICE_DIR / 'ar_JO-clartts-medium.onnx.json'
+    if not (model.is_file() and model.stat().st_size > 1000000 and config.is_file() and config.stat().st_size > 1000):
         VOICE_DIR.mkdir(parents=True, exist_ok=True)
         for url, path in zip(VOICE_URLS, (model, config)):
             r = client.get(url, follow_redirects=True, timeout=120)
             if r.status_code != 200 or len(r.content) < 1000:
                 raise VideoError('تعذر تنزيل نموذج الصوت المجاني.')
-            path.write_bytes(r.content)
+            tmp = path.with_suffix(path.suffix + '.part')
+            tmp.write_bytes(r.content)
+            tmp.replace(path)
     if 'voice' not in _VOICE:
         from piper import PiperVoice
         _VOICE['voice'] = PiperVoice.load(model, config_path=config)
@@ -269,15 +311,23 @@ def azure_tts(text, path, client):
     path.write_bytes(r.content)
 
 
+def voice_provider():
+    """Cloud TTS is never selected simply because a credential exists."""
+    return 'azure' if os.getenv('STOCK_VIDEO_VOICE_PROVIDER', 'piper').lower() == 'azure' else 'piper'
+
+
 def narrate(text, path, client):
-    """Azure neural voice when configured; the local Piper voice only if explicitly enabled (its Arabic is weak)."""
-    if azure_configured():
+    """Local open Arabic speech by default, without billed voice calls."""
+    if voice_provider() == 'azure':
+        if not azure_configured():
+            raise VideoError('الصوت السحابي غير مفعّل. اختر Piper المجاني أو اضبط Azure.')
         return azure_tts(text, path, client)
-    if os.getenv('STOCK_VIDEO_PIPER', '0') != '1':
-        raise VideoError('لا يوجد صوت مفعّل (أضف AZURE_SPEECH_KEY و AZURE_SPEECH_REGION).')
-    voice = voice_model(client)
-    with wave.open(str(path), 'wb') as out:
-        voice.synthesize_wav(text, out)
+    try:
+        voice = voice_model(client)
+        with wave.open(str(path), 'wb') as out:
+            voice.synthesize_wav(speakable(text), out)
+    except Exception as exc:
+        raise VideoError('تعذر تشغيل التعليق الصوتي المحلي (Piper). لم يبدأ أي طلب صوت مدفوع.') from exc
 
 
 # ---------- 4. music ----------
@@ -336,7 +386,7 @@ def caption_chunks(voice, duration, words_per_chunk=4):
     if not words:
         return []
     groups = [' '.join(words[i:i + words_per_chunk]) for i in range(0, len(words), words_per_chunk)]
-    lead, usable = 0.35, max(1.0, duration - 0.6)
+    lead, usable = 0.0, max(.1, duration)
     step = usable / len(groups)
     return [(g, round(lead + i * step, 2), round(lead + (i + 1) * step, 2)) for i, g in enumerate(groups)]
 
@@ -350,42 +400,49 @@ def motion_filter(i, dur):
 
 
 def edit(plan, clips, voices, music, root, logo=None):
-    from app.advert_render import card
-    base = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y']
+    from app.advert_render import card, subtitle_image
+    base = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-filter_complex_threads', '1']
     parts = []
     total = 0.0
     for i, scene in enumerate(plan['scenes']):
-        dur = max(4.0, (seconds(voices[i]) + 0.7) if voices[i] else 4.5)
-        dur = min(dur, 9.0, max(3.0, seconds(clips[i]) - 0.1))
+        speech = seconds(voices[i]) if voices[i] else 4.5
+        if not .3 <= speech <= 12:
+            raise VideoError('مدة التعليق في اللقطة لا تناسب الإعلان؛ اختصر النص وأعد المحاولة.')
+        dur = max(4.5, speech + .45)
+        clip_seconds = seconds(clips[i])
+        if clip_seconds < 1:
+            raise VideoError('لقطة المصدر غير صالحة.')
+        # Slow a short clip gently and hold its last frame if needed, rather than cutting the narration.
+        stretch = max(1.0, min(1.6, dur / clip_seconds))
         overlay = root / f'card-{i}.png'
         overlay.write_bytes(card('9:16', {'text': scene['text']}, logo=logo))
-        subs = caption_chunks(scene['voice'], dur)
+        subs = caption_chunks(scene['voice'], speech)
         sub_inputs, chain, last = [], '', 'v0'
         for k, (line, a, b) in enumerate(subs):
             png = root / f'sub-{i}-{k}.png'
-            png.write_bytes(subtitle_card(line))
+            png.write_bytes(subtitle_image('9:16', line))
             sub_inputs += ['-loop', '1', '-i', str(png)]
             nxt = f'v{k + 1}'
-            chain += f";[{last}][{3 + k}:v]overlay=0:0:enable='between(t,{a},{b})'[{nxt}]"
+            chain += f";[{last}][{3 + k}:v]overlay=(W-w)/2:{int(H*.60)}:enable='gte(t,{a})*lt(t,{b})'[{nxt}]"
             last = nxt
         out = root / f'seg-{i}.mp4'
         audio = (['-i', str(voices[i])] if voices[i] else ['-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo'])
         fade_out = max(0.0, dur - 0.25)
-        graph = (f'[0:v]{motion_filter(i, dur)},eq=contrast=1.06:saturation=1.12,'
+        graph = (f'[0:v]setpts={stretch}*(PTS-STARTPTS),tpad=stop_mode=clone:stop_duration={dur:.2f},{motion_filter(i, dur)},eq=contrast=1.06:saturation=1.10,'
                  f'fade=t=in:st=0:d=0.25,fade=t=out:st={fade_out:.2f}:d=0.25[bg];'
                  f'[1:v]format=rgba,fade=t=in:st=0.15:d=0.45:alpha=1[ov];[bg][ov]overlay=0:0[v0]' + chain +
-                 f';[{last}]null[v];[2:a]aresample=44100,apad,atrim=duration={dur}[a]')
+                 f';[{last}]null[v];[2:a]loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100,apad,atrim=duration={dur}[a]')
         run(base + ['-i', str(clips[i]), '-loop', '1', '-i', str(overlay)] + audio + sub_inputs + [
             '-filter_complex', graph,
             '-map', '[v]', '-map', '[a]', '-t', f'{dur:.2f}', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
-            '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2', str(out)], 400)
+            '-pix_fmt', 'yuv420p', '-threads', '2', '-maxrate', '2800k', '-bufsize', '5600k', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2', str(out)], 400)
         parts.append(out)
         total += dur
     end = root / 'end.png'
     end.write_bytes(card('9:16', {'text': 'واتساب 0507665873'}, end=True, logo=logo))
     out = root / 'seg-end.mp4'
     run(base + ['-loop', '1', '-i', str(end), '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '3',
-                '-vf', 'fps=30,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', '-ar', '44100', '-ac', '2', str(out)])
+                '-vf', 'fps=30,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2', str(out)])
     parts.append(out)
     total += 3
     listing = root / 'list.txt'
@@ -393,10 +450,10 @@ def edit(plan, clips, voices, music, root, logo=None):
     joined = root / 'joined.mp4'
     run(base + ['-f', 'concat', '-safe', '1', '-i', str(listing), '-c', 'copy', str(joined)])
     final = root / 'final.mp4'
-    level = '0.12' if any(voices) else '0.45'
+    level = '0.65' if any(voices) else '1.0'
     run(base + ['-i', str(joined), '-stream_loop', '-1', '-i', str(music),
-                '-filter_complex', f'[1:a]volume={level},afade=t=out:st={max(0, total - 2):.2f}:d=2[m];'
-                                   '[0:a][m]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[a]',
+                '-filter_complex', f'[1:a]aresample=44100,volume={level},afade=t=out:st={max(0, total - 2):.2f}:d=2[m];'
+                                   '[0:a]asplit=2[voice][key];[m][key]sidechaincompress=threshold=0.025:ratio=4:attack=25:release=280[duck];[voice][duck]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]',
                 '-map', '0:v:0', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
                 '-t', f'{total:.2f}', str(final)])
     if final.stat().st_size > MAX_FINAL:
@@ -433,36 +490,24 @@ def produce(job_id, topic, actor='', dialect=None):
                         raise
             clips.append(path)
             credits.append({k: clip[k] for k in ('provider', 'id', 'author', 'page')})
-        voice_ok = True
         for i, scene in enumerate(plan['scenes']):
             path = root / f'voice-{i}.wav'
-            if voice_ok:
-                try:
-                    narrate(scene['voice'], path, client)
-                    voices.append(path)
-                    continue
-                except Exception as exc:
-                    print('STOCK_VIDEO_VOICE', type(exc).__name__, str(exc)[:120], flush=True)
-                    voice_ok = False
-                    note.append('بدون تعليق صوتي: ' + (str(exc) if isinstance(exc, VideoError) else 'تعذر توليد الصوت') + ' — الفيديو بالنص والموسيقى فقط.')
-            voices.append(None)
-        if not voice_ok:
-            voices = [None] * len(plan['scenes'])
-        music = root / 'music.mp3'
-        try:
-            track = freesound_track(music, client)
-        except Exception:
-            track = None
-        if track:
-            credits.append(track)
-        else:
-            music = root / 'bed.wav'
-            sound_bed(music, 40)
-            note.append('الموسيقى: خلفية أصلية مولّدة' + ('' if os.getenv('FREESOUND_API_KEY') else ' (أضف FREESOUND_API_KEY لموسيقى CC0 من Freesound)'))
+            # A narrated video must not be reported ready when its voice generation failed.
+            narrate(scene['voice'], path, client)
+            voices.append(path)
+        if voice_provider() == 'piper':
+            note.append('التعليق الصوتي: Piper محلي (بدون اشتراك صوتي).')
+        music = root / 'bed.wav'
+        sound_bed(music, 65)
+        note.append('الموسيقى: خلفية أصلية مولّدة داخل النظام، منخفضة أثناء الكلام.')
         data, duration = edit(plan, clips, voices, music, root, logo)
     caption = plan['caption']
     if os.getenv('STOCK_VIDEO_CREDIT', '1') == '1' and any(x['provider'] == 'pexels' for x in credits):
         caption += '\n🎥 مقاطع: Pexels'
+    if any(x['provider'] == 'pixabay' for x in credits):
+        caption += '\n🎥 مقاطع: Pixabay'
+    if voice_provider() == 'piper':
+        caption += '\n' + VOICE_CREDIT
     vid = video_publish.save(data, 'video/mp4', caption, actor or ACTOR)
     with db() as c:
         c.execute("UPDATE stock_video_jobs SET status='ready',video_id=%s,credits_json=%s,note=%s,finished_at=%s WHERE id=%s",
@@ -532,15 +577,27 @@ def status_text(limit=8):
     """Reem: where every recent video stands — preview link when ready, the reason when it failed."""
     from app import video_publish
     init()
+    video_publish.init()
     with db() as c:
-        rows = c.execute('SELECT * FROM stock_video_jobs ORDER BY id DESC LIMIT %s', (limit,)).fetchall()
+        rows = c.execute('''SELECT s.*, t.status AS publish_status, t.results_json FROM stock_video_jobs s
+            LEFT JOIN team_videos t ON t.id=s.video_id ORDER BY s.id DESC LIMIT %s''', (limit,)).fetchall()
     if not rows:
         return 'ما فيه طلبات فيديو بعد.'
     out = ['🎬 حالة طلبات الفيديو:']
     for r in rows:
         line = f"#{r['id']} — {STATUS_AR.get(r['status'], r['status'])} — {r['topic'][:70]}"
         if r['status'] == 'ready' and r.get('video_id'):
-            line += '\n   معاينة: ' + video_publish.url(r['video_id']) + ' (النشر برمز «نفذ» عند المدير)'
+            line += '\n   معاينة: ' + video_publish.url(r['video_id'])
+            if r.get('publish_status') == 'publishing':
+                line += '\n   ⏳ جاري النشر'
+            elif r.get('publish_status') == 'done':
+                try:
+                    results = json.loads(r.get('results_json') or '{}')
+                    line += '\n   حالة النشر حسب كل منصة:\n   ' + '\n   '.join(f'{k}: {v}' for k, v in results.items())
+                except (ValueError, TypeError):
+                    line += '\n   انتهت محاولة النشر؛ راجع سجل النشر.'
+            else:
+                line += ' (النشر برمز «نفذ» عند المدير)'
         elif r['status'] == 'failed':
             line += '\n   السبب: ' + str(r.get('error') or '—')[:160]
         elif r['status'] in ('queued', 'producing'):
@@ -552,7 +609,7 @@ def status_text(limit=8):
 
 def start(topic, actor='', dialect=None):
     if not configured():
-        return ('إنتاج الفيديو المجاني يحتاج مفتاح Pexels (حساب مجاني). أضف PEXELS_API_KEY في متغيرات Railway '
+        return ('إنتاج الفيديو المجاني يحتاج مفتاح Pexels أو Pixabay (حساب مجاني). أضف PEXELS_API_KEY أو PIXABAY_API_KEY في متغيرات Railway '
                 'ثم أعد الطلب. لم يُنتج شيء.')
     topic = re.sub(r'\s+', ' ', str(topic or '')).strip()[:300] or 'خدمات آفاق طويق في التخليص الجمركي والنقل'
     init()
@@ -564,5 +621,5 @@ def start(topic, actor='', dialect=None):
                         (topic, actor, utcnow())).fetchone()['id']
 
     threading.Thread(target=_work, args=(job, topic, actor, dialect), daemon=True).start()
-    return (f'🎬 بدأ إنتاج فيديو مجاني (#{job}) عن: {topic}\nمقاطع مجانية' + (' + تعليق صوتي (Azure)' if azure_configured() else ' + نص وموسيقى (الصوت غير مفعّل)') + ' + موسيقى بدون حقوق. '
+    return (f'🎬 بدأ إنتاج فيديو مجاني (#{job}) عن: {topic}\nمقاطع مجانية' + (' + تعليق صوتي محلي (Piper)' if voice_provider() == 'piper' else ' + تعليق صوتي (Azure، مفعّل صراحة)') + ' + موسيقى أصلية ومونتاج سينمائي. '
             'أرسل لك رابط المعاينة ورمز النشر خلال 3-6 دقائق. لن يُنشر شيء قبل «نفذ».')

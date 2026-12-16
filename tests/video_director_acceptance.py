@@ -121,8 +121,14 @@ def run():
     assert any(t['name'] == 'cinematic_video' for t in command_agent.TOOLS) and 'cinematic_video' in command_agent.HANDLERS
     with patch.object(command_agent, '_member', lambda: {'name': 'موظف', 'manager': False}):
         assert 'المدير فقط' in command_agent.tool_cinematic_video(None, {'topic': 'x'})
+    with patch.dict(os.environ, {'MARKETING_PAID_VIDEO_ENABLED': '0'}), \
+         patch.object(command_agent, '_member', lambda: {'name': 'المدير', 'manager': True}), \
+         patch.object(command_agent, 'tool_stock_video', return_value='free job') as free, \
+         patch.object(vd, 'start', side_effect=AssertionError('paid generation')):
+        assert 'free job' in command_agent.tool_cinematic_video(None, {'topic': 'x'})
+        free.assert_called_once()
     from app import virtual_office
-    assert 'cinematic_video' in virtual_office.DEPARTMENTS['sales']['tools']
+    assert 'stock_video' in virtual_office.DEPARTMENTS['sales']['tools']
 
 
 def main():

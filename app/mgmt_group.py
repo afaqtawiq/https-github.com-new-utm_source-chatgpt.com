@@ -10,10 +10,21 @@ The agent number runs WhatsApp Coexistence, where Meta blocks sending into group
 MGMT_GROUP_ENABLED=0 turns it off.
 """
 import asyncio
+import datetime as dt
 import os
 import re
 
 from app.storage import db, utcnow
+
+GROUP_TITLE = 'افاق طويق الادارة والمحاسبة'
+WEB_PREFIX = 'waweb:'
+WEB_REPLY_PURPOSE = 'mgmt_web_reply'
+WEB_MAX_AGE = dt.timedelta(minutes=20)
+WEB_PREFIXES = re.compile(r'^\s*(?:@|يا\s*)?(نورة|نوره|مدير\s+المكتب|المدير\s+العام|المدير|المكتب|الوكيل|وكيل)(?=\s|[:،,：]|$)\s*[:،,：]?\s*', re.I)
+WEB_READ_ONLY = {
+    'finance': {'finance_overview', 'receivables_aging', 'finance_checks', 'office_report'},
+    'manager': {'office_report', 'office_scorecard', 'report', 'shipment_status'},
+}
 
 ADDRESSED = re.compile(r'^\s*(?:@|يا\s*)?(?:الوكيل|وكيل|المدير|المكتب|فيصل|سلطان|نورة|نوره|خالد|ريم|لمى|دانة|دانه|هند|نفذ)\b', re.I)
 
@@ -29,7 +40,36 @@ def _norm(text):
 
 def is_mgmt(name):
     n = _norm(name)
-    return 'الاداره' in n and 'المحاسبه' in n
+    return ' '.join(n.split()) == ' '.join(_norm(GROUP_TITLE).split())
+
+
+def web_request(text):
+    """Only a direct address to Noura or the office manager."""
+    m = WEB_PREFIXES.match(str(text or ''))
+    if not m:
+        return None
+    writer = 'finance' if _norm(m.group(1)) == 'نوره' else 'manager'
+    return writer, str(text or '')[m.end():].strip()
+
+
+def writer_name(writer):
+    return 'نورة — المحاسبة' if writer == 'finance' else 'مدير المكتب'
+
+
+def is_recent(at, now=None):
+    if at is None or not getattr(at, 'tzinfo', None):
+        return False
+    return -dt.timedelta(minutes=2) <= (now or utcnow()) - at <= WEB_MAX_AGE
+
+
+def wire_command(text):
+    targeted = web_request(text)
+    if not targeted:
+        return text
+    writer, request = targeted
+    if writer == 'finance':
+        return 'نورة: ' + (request or 'وش وضع الحسابات اليوم؟')
+    return 'وكيل ' + (request or 'وش وضع المكتب اليوم؟')
 
 
 def _digits(phone):
@@ -43,21 +83,29 @@ def init(c):
         text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', reply TEXT, created_at TIMESTAMPTZ NOT NULL)''')
 
 
-def note(conversation_id, name, message_id, direction, sender, sender_name, text):
+def note(conversation_id, name, message_id, direction, sender, sender_name, text, received_at=None):
     """Called for every new stored group message. Never raises."""
     try:
         if not enabled() or direction != 'incoming' or not is_mgmt(name):
             return False
         phone = _digits(sender)
         if len(phone) < 9:
-            return False
+            # WA Web has a display name, not an authenticated phone. Never grant manager rights.
+            if (str(conversation_id) != WEB_PREFIX + str(name) or not sender_name
+                    or not web_request(text) or not is_recent(received_at)):
+                return False
+            with db() as c:
+                init(c)
+                c.execute('''INSERT INTO mgmt_group_commands(message_id,sender,text,created_at) VALUES(%s,%s,%s,%s)
+                    ON CONFLICT DO NOTHING''', (str(message_id), WEB_PREFIX + str(name), str(text)[:4000], utcnow()))
+            return True
         with db() as c:
             init(c)
             c.execute('''INSERT INTO mgmt_group_members(phone,name,conversation_id,last_seen) VALUES(%s,%s,%s,%s)
                 ON CONFLICT(phone) DO UPDATE SET name=COALESCE(NULLIF(EXCLUDED.name,''),mgmt_group_members.name),
                 conversation_id=EXCLUDED.conversation_id, last_seen=EXCLUDED.last_seen''',
                       (phone, str(sender_name or '')[:120], str(conversation_id), utcnow()))
-            if ADDRESSED.search(str(text or '')):
+            if web_request(text) or ADDRESSED.search(str(text or '')):
                 c.execute('''INSERT INTO mgmt_group_commands(message_id,sender,text,created_at) VALUES(%s,%s,%s,%s)
                     ON CONFLICT DO NOTHING''', (str(message_id), phone, str(text)[:4000], utcnow()))
         return True
@@ -89,7 +137,41 @@ def _payload(phone, text):
 def _run_command(phone, text):
     from app import team
     with db() as c:
-        return asyncio.run(team.route_reply(c, _payload(phone, text)))
+        return asyncio.run(team.route_reply(c, _payload(phone, wire_command(text))))
+
+
+def web_answer(text):
+    """Unverified member: only read operations, no execution, codes or private chat history."""
+    targeted = web_request(text)
+    if not targeted:
+        return ''
+    writer, request = targeted
+    if not request:
+        return 'تفضل، كيف أقدر أساعدك؟'
+    from app import command_agent
+    from app.team import ROLE, CONTEXT
+    scope = {
+        'key': 'finance' if writer == 'finance' else 'admin',
+        'tools': WEB_READ_ONLY[writer],
+        'history': [],
+        'system': ('\nأنت ' + writer_name(writer) + ' وترد في قروب آفاق طويق الإدارة والمحاسبة فقط. '
+                   'أعط ردًا عربيًا مختصرًا ودقيقًا من الأدوات المتاحة فقط. '
+                   'لا تكشف كلمات مرور أو رموز تأكيد أو بيانات بنكية أو معلومات شخصية. '
+                   'هوية المرسل الفردية غير موثقة؛ صلاحيتك هنا الاستعلام والتوضيح فقط. '
+                   'لا تنفذ أي تعديل أو سداد أو إصدار فاتورة أو إرسال خارجي؛ للأوامر التنفيذية اطلب من عضو الإدارة إرسال الطلب من رقمه الموثق للوكيل. '
+                   'لا تخترع أرقامًا ولا تدّع أن إجراءً تم.'),
+    }
+    role = ROLE.set({'name': 'عضو قروب الإدارة والمحاسبة', 'manager': False})
+    ctx = CONTEXT.set({'history': []})
+    token = command_agent.OFFICE.set(scope)
+    try:
+        with db() as c:
+            answer = command_agent.run_agent(c, request)
+        return answer or 'لم أتمكن من التحقق من المطلوب الآن. يرجى إعادة الطلب بعد قليل.'
+    finally:
+        command_agent.OFFICE.reset(token)
+        CONTEXT.reset(ctx)
+        ROLE.reset(role)
 
 
 async def process(limit=3):
@@ -110,6 +192,24 @@ async def process(limit=3):
             with db() as c:
                 c.execute('UPDATE mgmt_group_commands SET status=%s, reply=%s WHERE message_id=%s',
                           (status, str(reply)[:4000], row['message_id']))
+        if row['sender'].startswith(WEB_PREFIX):
+            target = row['sender'][len(WEB_PREFIX):]
+            if not is_mgmt(target) or not web_request(row['text']):
+                await run_in_threadpool(mark, 'no_answer')
+                continue
+            if not runner_online() or os.getenv('MGMT_GROUP_POST', '1') != '1':
+                continue
+            await run_in_threadpool(mark, 'running')
+            try:
+                answer = await run_in_threadpool(web_answer, row['text'])
+                writer = web_request(row['text'])[0]
+                tid = await run_in_threadpool(post, f'{writer_name(writer)}:\n{answer}', 'reply', target, WEB_REPLY_PURPOSE)
+                await run_in_threadpool(mark, 'queued_in_group' if tid else 'group_post_unavailable', answer)
+                done += bool(tid)
+            except Exception as exc:
+                print('MGMT_GROUP_WEB_REPLY', type(exc).__name__, flush=True)
+                await run_in_threadpool(mark, 'no_answer')
+            continue
         await run_in_threadpool(mark, 'running')
         try:
             result = await run_in_threadpool(_run_command, row['sender'], row['text'])
@@ -120,8 +220,10 @@ async def process(limit=3):
         if not answer:
             await run_in_threadpool(mark, 'no_answer')
             continue
-        if await run_in_threadpool(post, f'↩️ رد على: «{row["text"][:80]}»\n\n{answer}', 'reply'):
-            await run_in_threadpool(mark, 'posted_in_group', answer)
+        addressed = web_request(row['text'])
+        label = (writer_name(addressed[0]) + ':\n') if addressed else ''
+        if await run_in_threadpool(post, f'{label}↩️ رد على: «{row["text"][:80]}»\n\n{answer}', 'reply'):
+            await run_in_threadpool(mark, 'queued_in_group', answer)
             done += 1
             continue
         try:
@@ -147,19 +249,32 @@ def runner_online(seconds=45):
         return False
 
 
-def post(text, kind='notice'):
+def post(text, kind='notice', group=None, purpose=''):
     """Write in the group itself through WhatsApp Web on the work computer (owner, 9 Dec 2026: «الوكيل أدمن القروب —
     خلّه يكتب في القروب»). Coexistence cannot post in groups through the API, the logged-in WhatsApp Web can.
     Returns the task id, or None when the work computer is not connected."""
     if os.getenv('MGMT_GROUP_POST', '1') != '1' or not runner_online():
         return None
+    # Full title only, never a broad search term that could match a client group.
+    if not group:
+        try:
+            with db() as c:
+                names = c.execute('SELECT DISTINCT group_name FROM whatsapp_group_messages').fetchall()
+            matches = {r['group_name'] for r in names if is_mgmt(r['group_name'])}
+            group = next(iter(matches)) if len(matches) == 1 else GROUP_TITLE if not matches else ''
+        except Exception:
+            group = GROUP_TITLE
+    if not is_mgmt(group):
+        return None
     from app import agent_runner
-    tid, _ = agent_runner.create_task('wa_group_post', {'group': 'المحاسبة', 'text': str(text)[:3800], 'kind': kind}, 'تلقائي')
+    tid, _ = agent_runner.create_task('wa_group_post', {'group': group, 'text': str(text)[:3800], 'purpose': purpose}, 'تلقائي')
     return tid
 
 
 def fallback(params):
     """A group post failed: send the same text privately (thread context)."""
+    if (params or {}).get('purpose') == WEB_REPLY_PURPOSE:
+        return
     try:
         asyncio.run(notify(str((params or {}).get('text') or ''), allow_group=False))
     except Exception as exc:
