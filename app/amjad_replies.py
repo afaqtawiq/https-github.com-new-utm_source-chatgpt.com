@@ -41,23 +41,34 @@ def is_reply_group(name):
     return any(k in str(name or '') for k in REPLY_GROUPS)
 
 
-def candidates(name, messages, seen, parse_meta, now=None):
+def candidates(name, messages, seen, parse_meta, now=None, voice_retry_at=None):
     """The messages أمجد may answer: the last 5 of the group, new to us, not ours, recent, with words or a voice note."""
     now = now or dt.datetime.now(dt.timezone.utc)
     out = []
     for m in [m for m in messages if isinstance(m, dict)][-5:]:
         mid = 'waweb:' + str(m.get('id') or '')[:200]
-        if not m.get('id') or mid in seen or m.get('mine') or str(m.get('id')).startswith('true_'):
+        if not m.get('id') or m.get('mine') or str(m.get('id')).startswith('true_'):
             continue  # «true_…» ids are our own outgoing messages in WhatsApp Web
+        # A general read can store a voice message before its audio is
+        # captured. Retry only a demonstrably recent voice with actual bytes;
+        # the separate amjad_group_replies ledger still prevents double replies.
+        if mid in seen:
+            if not m.get('voice') or not m.get('audio') or not voice_retry_at:
+                continue
+            retry_at = voice_retry_at(m.get('meta'))
+            if (retry_at is None or not retry_at.tzinfo or
+                    not -dt.timedelta(minutes=2) <= now - retry_at <= MAX_AGE):
+                continue
         at, who = parse_meta(m.get('meta'))
         if US.search(str(who or '')):
             continue
         if m.get('meta') and now - at.astimezone(dt.timezone.utc) > MAX_AGE:
             continue
         text = str(m.get('text') or '').strip()
+        if m.get('voice') and not m.get('audio'):
+            print('AMJAD_VOICE_NO_AUDIO', mid[-24:], flush=True)
+            continue
         if not text and not m.get('audio'):
-            if m.get('voice'):
-                print('AMJAD_VOICE_NO_AUDIO', mid[-24:], flush=True)
             continue
         out.append({'id': mid, 'who': who or '', 'text': text, 'audio': m.get('audio') or '', 'voice': bool(m.get('voice'))})
     return out
@@ -67,7 +78,7 @@ def transcribe(audio_b64):
     import httpx
     data = base64.b64decode(audio_b64)
     eleven, key = os.getenv('ELEVENLABS_API_KEY', ''), os.getenv('OPENAI_API_KEY', '')
-    audio = ('voice.ogg', data, 'audio/ogg')
+    audio = ('voice.wav', data, 'audio/wav') if data[:4] == b'RIFF' and data[8:12] == b'WAVE' else ('voice.ogg', data, 'audio/ogg')
     with httpx.Client(timeout=60) as client:
         if eleven:
             r = client.post('https://api.elevenlabs.io/v1/speech-to-text', headers={'xi-api-key': eleven},
