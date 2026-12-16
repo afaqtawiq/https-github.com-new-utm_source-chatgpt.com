@@ -33,6 +33,7 @@ ASK = {
     'containers': 'تحقق من البوليصة/الحاويات/الوكيل الملاحي ووصول الشحنة وأعطني النتيجة والخطوة التالية.',
     'finance': 'راجع المطلوب ماليًا (فاتورة/سداد/كشف) وأعطني النتيجة.',
     'service': 'افهم الطلب وأعطني الرد المقترح والخطوة التالية.',
+    'archive': 'احفظي المستند في أرشيف الشركة المعنية (client_docs save) واذكري نوعه ورقمه وتاريخ انتهائه.',
 }
 
 
@@ -40,6 +41,54 @@ def init():
     with db() as c:
         c.execute("ALTER TABLE whatsapp_group_messages ADD COLUMN IF NOT EXISTS dispatched_at TIMESTAMPTZ")
         c.execute("ALTER TABLE whatsapp_group_messages ADD COLUMN IF NOT EXISTS dispatch_dept TEXT")
+
+
+CLASSES = {
+    'clearance': 'بيان جمركي، فسح، سابر، شهادة مطابقة، فاتورة تجارية/قائمة تعبئة/شهادة منشأ لشحنة نخلصها، بنود ورسوم جمركية',
+    'transport': 'طلب نقل أو تسعير شاحنة، بوليصة شحن بري، إذن نقل، بيانات سائق ومركبة',
+    'containers': 'بوليصة شحن بحري، إذن تسليم D/O، فاتورة وكيل ملاحي، أرضيات، حاويات، مواني',
+    'finance': 'فاتورة لنا أو علينا، إيصال سداد أو تحويل بنكي، كشف حساب، مطالبة',
+    'archive': 'مستند شركة: سجل تجاري، رخصة، شهادة ضريبية/زكاة، عنوان وطني، تفويض، هوية منشأة',
+    'service': 'طلب عميل عام يخص خدمات آفاق ولا ينتمي لقسم محدد',
+}
+
+
+def classify(text, docs, names=()):
+    """Owner (16 Dec 2026): «أي مستند يجي على واتساب الوكيل يفحصوه — تابع لأي قسم — ويشتغلوا عليه، ولو ما يخص المكتب ما
+    يعيروه اعتبار». Returns a department key, or 'none' for something that is not office work (personal, ads, greetings,
+    unrelated files). Falls back to the keyword route when the model is unavailable."""
+    blob = (str(text or '') + ' ' + ' '.join(names) + ' ' + json.dumps(docs or [], ensure_ascii=False))[:6000]
+    key = os.getenv('ANTHROPIC_API_KEY', '')
+    if not key:
+        return route(blob)
+    prompt = ('أنت مدير مكتب آفاق طويق للتخليص الجمركي والنقل في السعودية. صنّف هذا الوارد على واتساب الشركة إلى قسم واحد. '
+              'الأقسام:\n' + '\n'.join(f'- {k}: {v}' for k, v in CLASSES.items())
+              + '\n- none: لا يخص عمل المكتب (شخصي، إعلان، تهنئة، صورة أو ملف لا علاقة له بشحنة أو عميل أو مالية الشركة)\n'
+              'أجب بكلمة واحدة فقط من: ' + ' | '.join(list(CLASSES) + ['none']) + '\n\nالوارد:\n' + blob)
+    try:
+        with httpx.Client(timeout=40) as client:
+            r = client.post('https://api.anthropic.com/v1/messages', headers={'x-api-key': key, 'anthropic-version': '2023-06-01'},
+                            json={'model': os.getenv('COMMAND_AI_MODEL', 'claude-sonnet-5'), 'max_tokens': 10,
+                                  'messages': [{'role': 'user', 'content': prompt}]})
+            r.raise_for_status()
+            word = ''.join(b.get('text', '') for b in r.json().get('content', [])).strip().lower()
+        word = re.sub(r'[^a-z]', '', word)
+        return word if word in CLASSES or word == 'none' else route(blob)
+    except Exception as exc:
+        print('OFFICE_CLASSIFY', type(exc).__name__, str(exc)[:120], flush=True)
+        return route(blob)
+
+
+def _runner_file(ref):
+    """«rf:<task>:<name>» → the bytes of a file the work computer downloaded from WhatsApp Web."""
+    try:
+        _, tid, name = ref.split(':', 2)
+        with db() as c:
+            row = c.execute('SELECT data FROM runner_files WHERE task_id=%s AND name=%s ORDER BY id DESC LIMIT 1',
+                            (int(tid), name)).fetchone()
+        return bytes(row['data']) if row else b''
+    except Exception:
+        return b''
 
 
 def route(text):
@@ -53,9 +102,11 @@ def pending(now=None):
     """Bursts (same sender, same group) with an important unanswered message, older than WAIT_MINUTES, last 2 days."""
     now = now or utcnow()
     with db() as c:
-        # Groups read from WhatsApp Web for أمجد (waweb:…) are his bookkeeping, not requests for the departments.
+        # Groups read from WhatsApp Web go to the departments too (owner, 15–16 Dec 2026), the «آفاق طويق» management
+        # group included («كتير مستندات حتجي عليه») — only أمجد's Shadrisi groups (his bookkeeping) stay out.
         heads = c.execute('''SELECT * FROM whatsapp_group_messages WHERE important AND dispatched_at IS NULL
-            AND conversation_id NOT LIKE 'waweb:%%' AND received_at > %s AND received_at <= %s ORDER BY received_at LIMIT 6''',
+            AND NOT (conversation_id LIKE 'waweb:%%' AND group_name ~* 'شدري|شدر|تحاويل')
+            AND received_at > %s AND received_at <= %s ORDER BY received_at LIMIT 6''',
                           (now - dt.timedelta(days=2), now - dt.timedelta(minutes=WAIT_MINUTES))).fetchall()
         out, seen = [], set()
         for h in heads:
@@ -75,11 +126,24 @@ def _read_pdfs(burst, limit=3):
     """Download the burst's attachments from the provider and read PDFs (same reader as the WhatsApp documents)."""
     from app import load_vision
     out = []
+    for m in burst:  # files the work computer downloaded from WhatsApp Web groups
+        for ref in [x for x in str(m.get('media_ids') or '').split(',') if x.startswith('rf:')]:
+            if len(out) >= limit:
+                return out
+            data = _runner_file(ref)
+            if data.startswith(b'%PDF'):
+                try:
+                    fields = asyncio.run(load_vision.extract_pdf(data))
+                    out.append({'file': ref.split(':', 2)[2], **{k: v for k, v in (fields or {}).items() if v not in (None, '', [], {})}})
+                except Exception as exc:
+                    print('GROUP_DISPATCH_PDF', type(exc).__name__, str(exc)[:120], flush=True)
     key = os.getenv('ZERNIO_API_KEY', '')
     if not key:
         return out
     with httpx.Client(timeout=30, follow_redirects=False) as client:
         for m in burst:
+            if str(m.get('media_ids') or '').startswith('rf:'):
+                continue
             for i in range(min(int(m['media'] or 0), 3)):
                 if len(out) >= limit:
                     return out
@@ -117,8 +181,13 @@ def dispatch(burst):
     text = ' '.join(' '.join(str(m['text']).split()) for m in burst if m['text'])[:1500]
     docs = _read_pdfs(burst) if any(m['media'] for m in burst) else []
     files = sum(int(m['media'] or 0) for m in burst)
-    blob = text + ' ' + json.dumps(docs, ensure_ascii=False)
-    key = route(blob)
+    key = classify(text, docs)
+    if key == 'none':  # not office work: nobody spends time on it, the owner is not told
+        with db() as c:
+            c.execute("UPDATE whatsapp_group_messages SET dispatched_at=%s, dispatch_dept='none' WHERE id = ANY(%s)",
+                      (utcnow(), [m['id'] for m in burst]))
+        print('OFFICE_IGNORED group', group[:40], text[:80], flush=True)
+        return ''
     person = virtual_office.DEPARTMENTS[key].get('person') or key
     answered = all(m['answered_at'] is not None for m in burst)
     request = (f'طلب وصل في قروب «{group}» من {who}' + (' (رد عليه أحد من الفريق في القروب)' if answered else ' ولم يرد عليه أحد من آفاق')
@@ -153,6 +222,8 @@ def run_round():
                 break
             unanswered = any(m['answered_at'] is None for m in burst)
             text = dispatch(burst)
+            if not text:
+                continue
             print('GROUP_DISPATCHED', burst[-1]['conversation_id'][:12], len(burst), unanswered, flush=True)
             # The owner hears about it when nobody from Afaq answered in the group or a «نفذ» code waits for him;
             # otherwise the work is in the department's history in the office.

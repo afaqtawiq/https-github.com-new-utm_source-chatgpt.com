@@ -84,3 +84,28 @@ def test_groups_dispatch_answered_requests_too():
         assert group_dispatch.run_round() == 1
     assert ask.call_args[0][0] == 'clearance' and 'رد عليه أحد من الفريق' in ask.call_args[0][1]
     assert sent == []   # answered by the team and no code → office only
+
+
+def test_not_office_work_is_ignored(monkeypatch):
+    """Owner (16 Dec 2026): a document that is not office work gets no department run and no owner update."""
+    from app import group_dispatch, office_inbox as oi
+    monkeypatch.setattr(group_dispatch, 'classify', lambda text, docs, names=(): 'none')
+    called = []
+    from app import virtual_office
+    monkeypatch.setattr(virtual_office, 'ask', lambda *a, **k: called.append(1) or 'x')
+    oi.init()
+    with oi.db() as c:
+        c.execute('DELETE FROM office_inbox')
+    oi.keep('acc', 'conv-ignored', 'mid-ignored-1', '966500000001', 'زبون', 'صورة عيد ميلاد', 1)
+    burst = oi.pending(oi.utcnow() + __import__('datetime').timedelta(minutes=10))
+    assert burst
+    note, needs = oi.dispatch(burst[0])
+    assert note == '' and needs is False and not called
+    with oi.db() as c:
+        assert c.execute("SELECT dept FROM office_inbox WHERE message_id='mid-ignored-1'").fetchone()['dept'] == 'none'
+
+
+def test_classify_falls_back_to_keywords_without_key(monkeypatch):
+    from app import group_dispatch
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    assert group_dispatch.classify('ارسلت البيان الجمركي', []) == 'clearance'

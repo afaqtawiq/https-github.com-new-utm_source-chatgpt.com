@@ -256,6 +256,7 @@ def create_task(kind, params, actor=''):
             params['collect'] = True
         if unread:  # every 5 min: the work computer reads the groups with unread messages (wa_follow)
             params['unread'] = True
+            params['docs'] = True  # and downloads their documents for the departments (owner, 16 Dec 2026)
         if not params['groups'] and not unread:
             return None, 'حدد القروبات المطلوب قراءتها.'
     if kind == 'fasah_authorizations':
