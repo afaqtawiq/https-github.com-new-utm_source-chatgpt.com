@@ -1124,36 +1124,77 @@ class Task:
     WA_AUDIO_ROWS_JS = """() => Array.from(document.querySelectorAll('#main [data-id]'))
       .map(r => ({id: r.getAttribute('data-id'), text: r.innerText || ''}))"""
 
+    WA_OUT_IDS_JS = """() => [...document.querySelectorAll('#main [data-id]')]
+      .filter(r => { const id = r.getAttribute('data-id') || '';
+        if (!id.trim() || id.startsWith('false_') || r.closest('footer')) return false;
+        return id.startsWith('true_') || r.classList.contains('message-out') || !!r.querySelector('.message-out')
+          || !!r.closest('.message-out'); })
+      .map(r => r.getAttribute('data-id'))"""
+
     def wa_send_file(self, page, b64, name):
-        """Send a document (the statement PDF) in the open chat, with no caption — nothing else is clicked."""
+        """Send a document (the statement PDF) in the open chat, with no caption — nothing else is clicked.
+        16 Dec 2026: WhatsApp Web no longer keeps a document input in the page; «مستند» in the attach menu opens the
+        browser's file chooser, so the PDF is handed to that chooser."""
         import base64
         path = self.dir / (name if name.lower().endswith('.pdf') else name + '.pdf')
         path.write_bytes(base64.b64decode(b64))
-        mine = lambda: page.locator('#main [data-id^="true_"]').count()
-        before = mine()
-        plus = page.locator('#main footer [data-icon="plus"], #main footer [data-icon="plus-rounded"], #main footer '
-                            '[data-icon="attach-menu-plus"], #main footer [data-icon="clip"], #main footer [title="إرفاق"], '
-                            '#main footer [aria-label="إرفاق"], #main footer [aria-label="Attach"]').first
-        plus.click(timeout=8000)
-        self.wait(page, 1.2)
-        inputs = page.locator('input[type="file"]')
-        target = None
-        for i in range(inputs.count()):
-            accept = inputs.nth(i).get_attribute('accept') or ''
-            if accept in ('', '*'):
-                target = inputs.nth(i)
-                break
-        if target is None:
-            raise ValueError('ما لقيت خانة إرفاق المستند في واتساب ويب')
-        target.set_input_files(str(path))
-        self.wait(page, 3)
-        send = page.locator('[data-icon="send"], [aria-label="إرسال"], [aria-label="Send"]').last
-        send.click(timeout=10000)
-        for _ in range(10):
+        before = set(page.evaluate(self.WA_OUT_IDS_JS) or [])
+        sent = False
+        try:
+            plus = page.locator('#main footer [data-icon="plus"], #main footer [data-icon="plus-rounded"], #main footer '
+                                '[data-icon="attach-menu-plus"], #main footer [data-icon="clip"], #main footer [title="إرفاق"], '
+                                '#main footer [aria-label="إرفاق"], #main footer [aria-label="Attach"]').first
+            plus.click(timeout=8000)
+            self.wait(page, 1.2)
+            if not self.wa_attach_document(page, str(path)):
+                raise ValueError('ما لقيت خانة إرفاق المستند في واتساب ويب')
+            self.wait(page, 3)
+            send = page.locator('[data-icon="send"], [data-icon="wds-ic-send-filled"], [aria-label="إرسال"], '
+                                '[aria-label="Send"]').last
+            send.click(timeout=10000)
+            sent = True
+        finally:
+            if not sent:  # an attach menu or preview left open made the next group reads fail
+                for _ in range(2):
+                    try:
+                        page.keyboard.press('Escape')
+                        page.wait_for_timeout(400)
+                    except Exception:
+                        break
+        for _ in range(15):
             self.wait(page, 2)
-            if mine() > before:
+            if set(page.evaluate(self.WA_OUT_IDS_JS) or []) - before:
                 return True
         raise ValueError('أرفقت ملف الكشف لكن ما ظهر في القروب')
+
+    def wa_attach_document(self, page, path):
+        """Give the file to the attach menu's document entry only (never photos/stickers). True when handed over."""
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+        def document_input():
+            inputs = page.locator('input[type="file"]')
+            for i in range(inputs.count()):
+                if (inputs.nth(i).get_attribute('accept') or '') in ('', '*', '*/*'):
+                    return inputs.nth(i)
+            return None
+        target = document_input()
+        if target is None:
+            item = page.get_by_text(re.compile(r'^\s*(المستندات|المستند|مستندات|مستند|Documents?)\s*$', re.I))
+            entry = next((item.nth(i) for i in range(min(item.count(), 40)) if item.nth(i).is_visible()
+                          and not item.nth(i).evaluate("e => !!e.closest('[data-id], #pane-side, header')")), None)
+            if entry is None:
+                return False
+            try:
+                with page.expect_file_chooser(timeout=8000) as chosen:
+                    entry.click(timeout=8000)
+                chosen.value.set_files(path)
+                return True
+            except PlaywrightTimeout:
+                target = document_input()
+        if target is None:
+            return False
+        target.set_input_files(path)
+        return True
 
     def wa_send_audio(self, page, audio_b64):
         """Send a voice reply (OGG) in the open chat as an attached audio file — nothing else is clicked."""

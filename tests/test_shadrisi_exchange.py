@@ -114,7 +114,6 @@ def test_daily_posts_once_through_whatsapp_web(monkeypatch):
     posted = []
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
     monkeypatch.setattr(sx, 'post_to_group', lambda s: posted.append(sx.text(s)) or (77, None))
-    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': True)
     assert sx.daily() == '' and len(posted) == 1 and 'محمد عبدالعزيز 10,000' in posted[0]
     assert sx.daily() == '' and len(posted) == 1        # once per day
 
@@ -147,7 +146,7 @@ def test_manager_rates_go_on_the_latest_transfer(monkeypatch):
     assert 'الربح 400 جنيه' in out and sx.statement()['profit'] == Decimal('26206.45')
     assert 'اكتب' in sx.record_transfer({})
 
-def test_daily_falls_back_to_the_owner_when_the_post_cannot_be_queued(monkeypatch):
+def test_daily_only_alerts_the_owner_when_the_post_cannot_be_queued(monkeypatch):
     try:
         from app.storage import db
         from app import group_watch
@@ -161,11 +160,9 @@ def test_daily_falls_back_to_the_owner_when_the_post_cannot_be_queued(monkeypatc
         c.execute("DELETE FROM shadrisi_entries")
         c.execute("""INSERT INTO shadrisi_entries(group_message_id,seq,kind,entry_date,sender,recipient,sell_rate,buy_rate)
             VALUES(-2,0,'transfer',%s,'رامي','هند',3140,3100)""", (dt.datetime.now(sx.RIYADH).date(),))
-    owner = []
     monkeypatch.setattr(sx, 'sync', lambda **k: (0, 0))
     monkeypatch.setattr(sx, 'post_to_group', lambda s: (None, 'x'))
-    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': owner.append((s['profit'], note)) or True)
-    assert sx.daily() == '' and owner and 'كشف الشدريسي اليومي' in owner[0][1]
+    assert sx.daily() == sx.FAILED_NOTE
 
 
 def test_whatsapp_web_meta_and_read_results(monkeypatch):
@@ -201,14 +198,27 @@ def test_whatsapp_web_meta_and_read_results(monkeypatch):
     assert sx.group_kind(rows[0]['group_name']) == 'transfers'
 
 
-def test_to_owner_sends_the_pdf(monkeypatch):
-    monkeypatch.setattr(sx, 'report', lambda m='': 'نص')
+def test_statement_never_goes_to_the_owner_chat(monkeypatch):
+    """Owner, 16 Dec 2026: the statement PDF goes to the group and not to his own number."""
+    import inspect
+    from app import command_agent as ca, owner_briefing
+    assert not hasattr(sx, 'send_to_owner') and not hasattr(sx, 'to_owner')
+    assert 'send_document' not in inspect.getsource(sx)
+    tool = next(t for t in ca.TOOLS if t['name'] == 'shadrisi')
+    assert 'to_me' not in tool['input_schema']['properties']['action']['enum']
+    monkeypatch.setattr(sx, 'report', lambda m='': sx.text(STATEMENT))
     monkeypatch.setattr(sx, 'statement', lambda m='': STATEMENT)
-    got = []
-    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': got.append(note) or True)
-    assert 'أرسلت لك الكشف PDF' in sx.to_owner() and got
-    monkeypatch.setattr(sx, 'send_to_owner', lambda s, note='': False)
-    assert 'ما قدرت' in sx.to_owner()
+    out = sx.prepare_send('', lambda action: 'K1')
+    assert 'نفذ K1' in out and 'محمد عبدالعزيز' not in out
+    sent = []
+
+    async def deliver(body, *a, **k):
+        sent.append(body)
+    monkeypatch.setattr(owner_briefing, 'deliver', deliver)
+    sx.post_failed()
+    assert sent == [sx.FAILED_NOTE]
+    monkeypatch.setattr(sx, 'post_to_group', lambda s: (None, 'x'))
+    assert 'ما أُرسل شيء' in sx.execute({'month': '2026-12'})
 
 
 def test_amjad_is_reached_without_a_colon():

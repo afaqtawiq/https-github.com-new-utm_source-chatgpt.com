@@ -772,38 +772,20 @@ def statement_group():
 
 
 def prepare_send(month_text, make_code):
-    """Statement → «حسابات تحاويل الشدريسي»: returns the «نفذ» text; nothing is sent here."""
+    """Statement PDF → «حسابات تحاويل الشدريسي»: returns the «نفذ» text; nothing is sent here.
+    Owner, 16 Dec 2026: the statement goes to the group only, so his own chat gets the confirmation, not the statement."""
     body = report(month_text)
     s = statement(month_text)
     if not (s['sales'] or s['payments'] or s['transfers']):
         return body
+    warning = body.split('\n', 1)[0] + '\n' if body.startswith('⚠️') else ''
     code = make_code({'tool': 'shadrisi_send', 'month': s['month'], 'group': STATEMENT_GROUP})
-    return body + f"\n\n📤 جاهز إرسال الكشف إلى قروب «{STATEMENT_GROUP}» من واتساب ويب على جهاز العمل.\nللإرسال اكتب: نفذ {code}"
-
-
-def _caption(s):
-    return (f"كشف حسابات الشدريسي {s['month']} — المباع {_m(s['sold'])}، المسدد {_m(s['paid'])}، الباقي {_m(s['remaining'])} — "
-            f"تحاويل {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — الربح {_m(s['profit'])} جنيه = "
-            f"{_m(s.get('profit_sar'))} ريال" + (f" — خصم {_m(s['deducted'])} جنيه" if s.get('deductions') else '') + " ("
-            + '، '.join(f'{n} {_m(v)} ج / {_m(r)} ر' for n, v, r in net_split(s)) + ')')
-
-
-def to_owner(month_text=''):
-    """«ارسل لي الكشف»: the statement PDF straight to the owner's chat with the agent (internal, no code)."""
-    body = report(month_text)
-    s = statement(month_text)
-    if not (s['sales'] or s['payments'] or s['transfers']):
-        return body
-    ok = send_to_owner(s, '📒 أمجد — كشف الشدريسي')
-    print('SHADRISI_TO_OWNER', ok, flush=True)
-    if ok:
-        return body + '\n\n📎 أرسلت لك الكشف PDF في محادثتك مع الوكيل على الواتساب.'
-    return body + '\n\n⚠️ ما قدرت أرسل PDF لمحادثتك مع الوكيل (المحادثة غير معروفة أو نافذة الـ24 ساعة مقفلة). أرسل أي رسالة للوكيل ثم اطلب مرة ثانية.'
+    return warning + f"📤 كشف الشدريسي لشهر {s['month']} جاهز PDF لقروب «{STATEMENT_GROUP}».\nللإرسال اكتب: نفذ {code}"
 
 
 def post_to_group(s):
-    """Queue the statement text in «حسابات تحاويل الشدريسي» through WhatsApp Web on the work computer (the agent's
-    number). Returns (task id or None, error). A failed post sends the PDF to the owner (post_failed)."""
+    """Queue the statement PDF in «حسابات تحاويل الشدريسي» through WhatsApp Web on the work computer (the agent's
+    number). Returns (task id or None, error). A failed post only alerts the owner (post_failed)."""
     from app import agent_runner
     import base64
     # Owner, 16 Dec 2026: «أمجد يرسل كشف الحساب PDF فقط للقروب وما يرسل الكشف كتابة».
@@ -813,62 +795,33 @@ def post_to_group(s):
     return tid, err
 
 
+FAILED_NOTE = (f'⚠️ أمجد: ما تأكد إرسال كشف الشدريسي PDF في قروب «{STATEMENT_GROUP}». تأكد أن جهاز العمل شغال وواتساب ويب '
+               'مفتوح برقم الوكيل، وراجع القروب، وإذا ما وصل اكتب: امجد ارسل الكشف للقروب')
+
+
 def post_failed():
-    """WhatsApp Web could not post the statement: the PDF goes to the owner's chat with the agent instead."""
-    s = statement()
-    if not send_to_owner(s, '📒 أمجد — ما قدرت أنزل كشف الشدريسي في القروب (جهاز العمل أو واتساب ويب غير جاهز). حوّله للقروب.'):
-        try:
-            from app.owner_briefing import deliver
-            from app.transport_desk import run_async
-            run_async(lambda: deliver('⚠️ أمجد: ما أُرسل كشف الشدريسي — جهاز العمل/واتساب ويب غير جاهز، ومحادثتك مع الوكيل غير متاحة لإرسال PDF.\n\n'
-                                      + text(s)), timeout=60)
-        except Exception as exc:
-            print('SHADRISI_POST_FAILED', type(exc).__name__, str(exc)[:160], flush=True)
+    """WhatsApp Web could not post the statement: a short alert to the owner, never the statement itself
+    (owner, 16 Dec 2026: «يرسل كشف الحساب PDF إلى القروب وما يرسل في رقمي الخاص»)."""
+    try:
+        from app.owner_briefing import deliver
+        from app.transport_desk import run_async
+        run_async(lambda: deliver(FAILED_NOTE), timeout=60)
+    except Exception as exc:
+        print('SHADRISI_POST_FAILED', type(exc).__name__, str(exc)[:160], flush=True)
 
 
 def execute(action):
     s = statement(action['month'])
     tid, err = post_to_group(s)
     if not tid:
-        sent = send_to_owner(s, '📒 أمجد — كشف الشدريسي. حوّله للقروب.')
-        return f"⚠️ ما قدرت أجهز الكتابة في القروب ({err})." + (' أرسلت لك الكشف PDF في محادثتك مع الوكيل.' if sent else '')
-    return (f"✅ أمجد بيكتب كشف الشدريسي لشهر {s['month']} في قروب «{STATEMENT_GROUP}» من واتساب ويب على جهاز العمل (مهمة {tid}). "
-            'إذا ما قدر، يوصلك الكشف PDF في محادثتك مع الوكيل.')
-
-
-def send_to_owner(s, note=''):
-    """The statement PDF to the owner's own chat with the agent, to forward to the group himself. True when accepted."""
-    import hashlib
-    import secrets
-    from app import zernio_whatsapp as z
-    from app.transport_desk import run_async
-    from app.virtual_office import owner_chat
-    chat = owner_chat()
-    if not chat or not chat[1]:
-        print('SHADRISI_OWNER_PDF', 'no owner chat', flush=True)
-        return False
-    content = pdf(s)
-    caption = (note + '\n' if note else '') + _caption(s)
-    key = 'wa-document-' + hashlib.sha256(content + str(chat[1]).encode() + secrets.token_bytes(8)).hexdigest()
-
-    async def go():
-        with z.dispatch_guard(lambda: None):
-            return await z.send_document(chat[0], content, f"Shadrisi-{s['month']}.pdf", caption[:1000],
-                                         expected_account=z.account_id(), expected_conversation=str(chat[1]), idempotency_key=key)
-    try:
-        result = run_async(go, timeout=90)
-    except Exception as exc:
-        print('SHADRISI_OWNER_PDF', type(exc).__name__, str(exc)[:160], flush=True)
-        return False
-    ok = isinstance(result, dict) and result.get('status') in ('sent', 'accepted', 'public_link_warning')
-    if not ok:
-        print('SHADRISI_OWNER_PDF', 'not accepted', str(result)[:200], flush=True)
-    return ok
+        return f"⚠️ ما قدرت أجهز إرسال الكشف للقروب ({err}). ما أُرسل شيء."
+    return (f"✅ أمجد بيرسل كشف الشدريسي لشهر {s['month']} PDF في قروب «{STATEMENT_GROUP}» من واتساب ويب على جهاز العمل (مهمة {tid}). "
+            'إذا ما قدر، يوصلك تنبيه.')
 
 
 def daily():
     """22:00 Riyadh: this month's statement to «حسابات تحاويل الشدريسي» once per day (WhatsApp Web on the work
-    computer; the owner gets the PDF when that fails). Returns a note for the owner, else ''."""
+    computer). The owner gets only a short alert when that fails. Returns that note, else ''."""
     from app.storage import db
     init()
     today = dt.datetime.now(RIYADH).date()
@@ -888,12 +841,10 @@ def daily():
         return note
     if not (s['sales'] or s['payments'] or s['transfers']):
         return done('empty')
-    # Owner (13 Dec 2026): «يرسل لي انا» — the PDF always reaches him; the group post rides on the work computer.
-    sent = send_to_owner(s, '📒 أمجد — كشف الشدريسي اليومي')
+    # Owner (16 Dec 2026): PDF to the group only, nothing to his own number (replaces 13 Dec «يرسل لي انا»).
     tid, err = post_to_group(s)
-    print('SHADRISI_DAILY_SENT', 'owner' if sent else 'owner-failed', tid or err, flush=True)
-    return done(('owner ' if sent else 'no-owner ') + str(tid or err),
-                '' if sent else '⚠️ أمجد: ما قدرت أرسل لك كشف الشدريسي اليومي PDF (محادثتك مع الوكيل غير متاحة).\n\n' + text(s))
+    print('SHADRISI_DAILY_SENT', tid or err, flush=True)
+    return done(str(tid or err), '' if tid else FAILED_NOTE)
 
 
 READ_EVERY = dt.timedelta(minutes=int(os.getenv('SHADRISI_READ_MINUTES', '10')))
