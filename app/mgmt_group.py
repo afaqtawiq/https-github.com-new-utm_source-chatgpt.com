@@ -11,6 +11,7 @@ MGMT_GROUP_ENABLED=0 turns it off.
 """
 import asyncio
 import datetime as dt
+import contextvars
 import os
 import re
 
@@ -20,6 +21,11 @@ from app import office_conversation
 GROUP_TITLE = 'افاق طويق الادارة والمحاسبة'
 WEB_PREFIX = 'waweb:'
 WEB_REPLY_PURPOSE = 'mgmt_web_reply'
+IN_GROUP = contextvars.ContextVar('mgmt_group_reply', default=False)
+GROUP_REPLY_GUIDANCE = ('أنت الآن ترد في قروب آفاق طويق الإدارة والمحاسبة نفسه؛ نص إجابتك سيُنشر فيه مرة واحدة باسمك. '
+    'إذا طلبوا منك مخاطبة رامي أو أي عضو في هذا القروب برسالة مكتوبة، فاكتب الرسالة مباشرة له كأنك تخاطبه: «رامي، ...»، دون قول انسخها أو اطلب من دانة إرسالها، ولا تحتاج أداة إرسال أخرى. '
+    'إذا كان مقصد الرسالة غير واضح فاسأل عن محتواها فقط. لا تدّع أنك ثبّتّ رسالة فعليًا في واجهة واتساب، أو أرسلت رسالة خاصة أو لقروب آخر. '
+    'هذا الإذن للكتابة النصية هنا فقط، لا يسمح بعمليات مالية أو نشر بيانات سرية أو إرسال خارج القروب، ولا يغيّر قواعد الاعتماد.')
 WEB_MAX_AGE = dt.timedelta(minutes=20)
 WEB_PREFIXES = re.compile(r'^\s*(?:@|يا\s*)?(نورة|نوره|مدير\s+المكتب|المدير\s+العام|المدير|المكتب|الوكيل|وكيل)(?=\s|[:،,：]|$)\s*[:،,：]?\s*', re.I)
 WEB_READ_ONLY = {
@@ -94,7 +100,7 @@ def note_web_observation(name, message_id, text, at, mine=False):
     if request.startswith(('—', '↩️')) or not request:
         return False
     if mine and not (presence_reply(writer, request) or re.match(
-            r'^(?:هل|كم|كيف|وين|متى|وش|ايش|شنو|ما|اعطني|اعطيني|ارسل|ارسلي|اعرض|اعرضي|راجع|راجعي|شوف|شوفي|مطلوب|المطلوب|اعاده|اعد|رتب|رتبي|نظم|نظمي|طور|طوري|عايز|عايزك|عايزاك|ابغى|ابي|كمل|كملي|تمام|قصدي)\b', _norm(request))):
+            r'^(?:هل|كم|كيف|وين|متى|وش|ايش|شنو|ما|اعطني|اعطيني|ارسل|ارسلي|اعرض|اعرضي|راجع|راجعي|شوف|شوفي|مطلوب|المطلوب|اعاده|اعد|رتب|رتبي|نظم|نظمي|طور|طوري|عايز|عايزك|عايزاك|ابغى|ابي|كمل|كملي|تمام|قصدي|اكتب|اكتبي|ابعث|ابعتي|بلّغ|بلغ|بلغي|خاطب|خاطبي|قولي|قول|وجه|وجهي|ارسليها|ارسلها|نزلي|نزل)\b', _norm(request))):
         return False
     if not is_recent(at):
         print('MGMT_GROUP_CANDIDATE_STALE', writer, bool(mine), flush=True)
@@ -200,8 +206,12 @@ def _payload(phone, text):
 
 def _run_command(phone, text):
     from app import team
-    with db() as c:
-        return asyncio.run(team.route_reply(c, _payload(phone, wire_command(text))))
+    token = IN_GROUP.set(True)
+    try:
+        with db() as c:
+            return asyncio.run(team.route_reply(c, _payload(phone, wire_command(text))))
+    finally:
+        IN_GROUP.reset(token)
 
 
 def web_history(c, sender, message_id, writer):
@@ -239,11 +249,11 @@ def web_answer(text, sender=None, message_id=None):
         'key': 'finance' if writer == 'finance' else 'admin',
         'tools': WEB_READ_ONLY[writer],
         'history': history,
-        'system': ('\nأنت ' + writer_name(writer) + ' وترد في قروب آفاق طويق الإدارة والمحاسبة فقط. '
+        'system': ('\nأنت ' + writer_name(writer) + '. ' + GROUP_REPLY_GUIDANCE + ' '
                    'تحدث كموظف مسؤول بلغة عربية طبيعية. افهم الهدف ثم قدّم جوابًا أو خطة واضحة، لا قائمة أدوات. '
                    'سياق المجموعة مشترك، وليس دليلًا على هوية المرسل؛ استخدم رسائل القسم السابقة من القروب نفسه فقط، ولا تعتبر الموافقة العامة تفويضًا. '
                    'لا تكشف كلمات مرور أو رموز تأكيد أو بيانات بنكية أو معلومات شخصية. '
-                   'هوية المرسل الفردية غير موثقة؛ صلاحيتك هنا الاستعلام والتوضيح فقط. '
+                   'هوية المرسل الفردية غير موثقة؛ صلاحيتك هنا الاستعلام والتوضيح والكتابة النصية داخل القروب فقط. '
                    'لا تنفذ أي تعديل أو سداد أو إصدار فاتورة أو إرسال خارجي؛ للأوامر التنفيذية اطلب من عضو الإدارة إرسال الطلب من رقمه الموثق للوكيل. '
                    'لا تخترع أرقامًا ولا تدّع أن إجراءً تم.'),
     }

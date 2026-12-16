@@ -281,6 +281,8 @@ def scope(key):
     from app.command_agent import TOOLS
     d = DEPARTMENTS[key]
     names = set(d['tools']) | set(COMMON) | {'office_report'}
+    if key == 'finance':
+        names.add('send_management_group')
     names &= {t['name'] for t in TOOLS}
     others = '، '.join(f"{x['name']} ({x.get('person', '')})" for k, x in DEPARTMENTS.items() if k != key)
     system = (f"\n\nأنت الآن {d.get('person', '')}، «{d['manager']}» في المكتب الافتراضي لآفاق طويق — قسم {d['name']}. مهمتك: {d['role']} "
@@ -299,6 +301,7 @@ def scope(key):
               'إذا أعادت أداة نتيجة بديلة (مثل فتح الصفحة على جهاز آفاق طويق) فاعرضها كما هي ولا تقل إن الأمر غير متاح. '
               + ('\nمرجعك المهني: لأي سؤال تخليص عملي شغّل clearance_expert، ولأي سؤال نظامي أو عن المواد والمدد والموانئ شغّل zatca_rules، '
                  'ولأرضيات الميناء port_storage، وللتفاويض fasah_authorizations — وأجب منها لا من الذاكرة.' if key == 'clearance' else '')
+              + ('\nلديك صلاحية إرسال رسالة نصية عادية إلى قروب آفاق طويق الإدارة والمحاسبة، من المكتب أو المحادثة الموثقة استخدمي send_management_group مع اسم القروب الصريح والنص، ثم رمز الاعتماد. لا تقولي إنك لا تملكين أداة عند طلب هذا القروب. إذا كنت تردين داخل القروب نفسه فالرد المباشر يكفي، ولا تنشئي مهمة ثانية. لا يشمل الإذن قروبات أخرى أو تثبيت رسالة في واتساب.' if key == 'finance' else '')
               + office_conversation.GUIDANCE + '\nأرقام القسم الآن:\n' + snapshot_text(key))
     return {'key': key, 'tools': names, 'system': system}
 

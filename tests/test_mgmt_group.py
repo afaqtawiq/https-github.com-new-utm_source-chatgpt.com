@@ -153,3 +153,33 @@ def test_group_history_only_same_writer_and_group():
             c.execute('INSERT INTO mgmt_group_commands(message_id,sender,text,reply,status,created_at) VALUES(%s,%s,%s,%s,%s,%s)',
                       (mid, who, query, reply, status, at))
         assert mg.web_history(c, sender, 'h4', 'finance') == [{'command': 'راجعي الحسابات', 'reply': 'خطة المراجعة'}]
+
+
+def test_internal_group_message_is_direct_reply(monkeypatch):
+    from app import command_agent
+    def fake(c, raw):
+        scope = command_agent.OFFICE.get()
+        assert 'نص إجابتك سيُنشر فيه مرة واحدة' in scope['system']
+        assert 'رامي' in scope['system']
+        assert 'send_management_group' not in scope['tools']
+        return 'رامي، نرجو مراجعة الكشف وتأكيد الاستلام.'
+    monkeypatch.setattr(command_agent, 'run_agent', fake)
+    assert mg.web_answer('نورة ارسلي لرامي في القروب نرجو مراجعة الكشف') == 'رامي، نرجو مراجعة الكشف وتأكيد الاستلام.'
+
+
+def test_exact_group_tool_uses_confirmation(monkeypatch):
+    from app import command_agent as ca
+    from app.storage import db
+    monkeypatch.setattr(ca, '_member', lambda: {'manager': True})
+    monkeypatch.setattr(ca, '_pending', lambda c, action: 'ABC123')
+    with db() as c:
+        assert 'نفذ ABC123' in ca.tool_send_management_group(c, {'group': mg.GROUP_TITLE, 'text': 'رامي، راجع الكشف.'})
+        assert 'لم تُرسل' in ca.tool_send_management_group(c, {'group': 'قروب عميل', 'text': 'رسالة'})
+        token = mg.IN_GROUP.set(True)
+        try:
+            assert 'ولا تنشئ مهمة' in ca.tool_send_management_group(c, {'group': mg.GROUP_TITLE, 'text': 'رسالة'})
+        finally:
+            mg.IN_GROUP.reset(token)
+    monkeypatch.setattr(ca, '_member', lambda: {'manager': False})
+    with db() as c:
+        assert 'لم تُرسل' in ca.tool_send_management_group(c, {'group': mg.GROUP_TITLE, 'text': 'رسالة'})
