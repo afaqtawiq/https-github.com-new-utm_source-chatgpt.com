@@ -12,7 +12,7 @@ ROOT = os.path.join(os.path.dirname(__file__), 'sales_playbooks')
 OWN = {
     'afaq-b2b-outreach': 'Afaq Tuwaiq B2B sales campaigns: verified logistics/import leads, bilingual outreach emails/WhatsApp, lead tracker',
     'afaq-brand-content': 'Afaq Tuwaiq marketing content: videos, posts, ads, designs, captions with the approved logo, petrol/gold brand, cinematic style',
-    'afaq-video-production': 'Afaq Tuwaiq video desk: which video tool (cinematic_video paid AI commercial, stock_video free), scripts, hooks, storyboards, shot prompts, editing, platform specs, captions, cadence',
+    'afaq-video-production': 'Afaq Tuwaiq video desk: free professional video desk (stock_video default; paid video disabled), scripts, hooks, storyboards, shot prompts, editing, platform specs, captions, cadence',
 }
 # Arabic words the owner and the team use -> playbooks
 ARABIC = {

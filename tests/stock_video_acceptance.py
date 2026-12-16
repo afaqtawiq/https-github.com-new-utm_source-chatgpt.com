@@ -139,22 +139,30 @@ def run():
     with patch.dict(os.environ, {'PIXABAY_API_KEY': 'k'}), real_client(transport=httpx.MockTransport(pix)) as client:
         found = sv.pixabay_candidates('port', client)
     assert [c['link'] for c in found] == ['https://cdn.pixabay.com/medium.mp4'], found
-    # 4c) Azure neural voice: official REST call with SSML (escaped), WAV saved; no key → no voice (Piper off by default).
+    # 4c) Cloud voice only with explicit provider configuration; local Piper remains default.
     seen = {}
     def az(request):
         seen['url'] = str(request.url); seen['headers'] = dict(request.headers); seen['body'] = request.content.decode()
         return httpx.Response(200, content=b'RIFF' + b'0' * 2000)
-    with patch.dict(os.environ, {'AZURE_SPEECH_KEY': 'az-test', 'AZURE_SPEECH_REGION': 'uaenorth'}), real_client(transport=httpx.MockTransport(az)) as client:
+    with patch.dict(os.environ, {'AZURE_SPEECH_KEY': 'az-test', 'AZURE_SPEECH_REGION': 'uaenorth', 'STOCK_VIDEO_VOICE_PROVIDER': 'azure'}), real_client(transport=httpx.MockTransport(az)) as client:
         sv.narrate('شحنتك <في> أمان', folder / 'v.wav', client)
     assert seen['url'] == 'https://uaenorth.tts.speech.microsoft.com/cognitiveservices/v1'
     assert seen['headers']['ocp-apim-subscription-key'] == 'az-test' and 'ar-SA-HamedNeural' in seen['body'] and '&lt;في&gt;' in seen['body']
     assert (folder / 'v.wav').read_bytes().startswith(b'RIFF')
-    with patch.dict(os.environ, {'AZURE_SPEECH_KEY': '', 'STOCK_VIDEO_PIPER': '0'}):
-        try:
-            sv.narrate('x', folder / 'n.wav', None)
-            raise AssertionError('voice without a provider')
-        except sv.VideoError as exc:
-            assert 'AZURE_SPEECH_KEY' in str(exc)
+    class LocalVoice:
+        def synthesize_wav(self, text, out):
+            out.setparams((1, 2, 22050, 0, 'NONE', 'not compressed'))
+            out.writeframes(bytes(4410))
+    with patch.dict(os.environ, {'AZURE_SPEECH_KEY': 'configured', 'AZURE_SPEECH_REGION': 'uaenorth',
+                                 'STOCK_VIDEO_VOICE_PROVIDER': 'piper'}), \
+         patch.object(sv, 'voice_model', return_value=LocalVoice()), \
+         patch.object(sv, 'azure_tts', side_effect=AssertionError('paid cloud call')):
+        sv.narrate('آفاق طويق', folder / 'local.wav', None)
+    assert (folder / 'local.wav').read_bytes().startswith(b'RIFF')
+    with patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'configured', 'STOCK_VIDEO_AI_SCRIPT': '0'}), \
+         patch.object(sv.httpx, 'post', side_effect=AssertionError('paid script call')):
+        assert 'warehouse' in sv.make_plan('فيديو التخزين')['scenes'][0]['query']
+        assert 'truck' in sv.make_plan('فيديو النقل')['scenes'][0]['query']
     # 5) Manager message: preview link + «نفذ» for the existing publish flow; nothing published.
     with db() as c:
         c.execute('''CREATE TABLE IF NOT EXISTS whatsapp_voice_pending(token TEXT PRIMARY KEY, sender TEXT, conversation_id TEXT,
