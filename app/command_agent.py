@@ -180,6 +180,9 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'legal_name': {'type': 'string'}, 'short_name': {'type': 'string'}, 'email': {'type': 'string'},
         'phone': {'type': 'string'}, 'address': {'type': 'string'}, 'city': {'type': 'string'}, 'cr_number': {'type': 'string'},
         'vat_number': {'type': 'string'}, 'username': {'type': 'string'}}}},
+    {'name': 'fasah_items', 'description': 'Manager only. ENTER THE ITEMS of the FASAH declaration draft the broker opened on the work computer («الفواتير و الأصناف», invoice already saved), one item per SABER product certificate («الأصناف حسب شهادات سابر»): reads the SABER shipment certificate PDF sent in the last 3 days (name = part of its file name, optional), takes HS, quantity, value and origin from it, spreads the total gross weight and packages over the items by value, then the work computer uploads 10 items at a time with FASAH multi-items Excel, links each to its SABER product, sets the storage location and the item attestations and SAVES each batch into the draft. Never submits («تقديم») and never pays. description = the goods description for every item (e.g. «ألعاب أطفال»); gross = total gross weight kg; packages = total cartons; storage = city (جدة default); start = item number to continue from after a FASAH session ended. Use for «دخّل الأصناف في فسح حسب سابر» «كمّل الأصناف من 51».',
+     'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'description': {'type': 'string'}, 'gross': {'type': 'string'},
+                                                       'packages': {'type': 'string'}, 'storage': {'type': 'string'}, 'start': {'type': 'string'}}}},
     {'name': 'fasah_fill', 'description': 'Manager only. ENTER the prepared declaration data INTO FASAH WITHOUT SUBMITTING: the work computer types the analysed values of a FASAH-workspace case into the empty matching fields of the «بيان جديد» screen the manager already opened and signed into. It never clicks any button, never presses Enter, never changes a filled field and never submits/approves/pays; drop-downs and the items table are reported for manual entry, with a screenshot. case = workspace case number or title, or «آخر» for the latest analysed case. Use for «أدخل بيانات البيان في فسح» «عبّي البيان في فسح بدون تقديم» «دخل بيانات معاملة X في فسح».',
      'input_schema': {'type': 'object', 'properties': {'case': {'type': 'string'}}, 'required': ['case']}},
     {'name': 'fasah_tracking', 'description': 'Live status of open FASAH declarations read by the work computer every 2 hours (under review, waiting duties, inspection, released). Optional filter (number or importer name). e.g. «حالة البيانات في فسح» «وش وضع بيانات سلة».',
@@ -1582,6 +1585,15 @@ def tool_company_profile(c, a):
     if values and not _member().get('manager'):
         return 'تعديل بيانات المؤسسة للمدير فقط.'
     return tp.set_profile(values, _member().get('name') or '') if values else tp.profile_text()
+
+
+def tool_fasah_items(c, a):
+    if not _member().get('manager'):
+        return 'إدخال الأصناف في فسح من جهاز العمل للمدير فقط.'
+    from app import fasah_items
+    m = re.search(r'\d+', str(a.get('start') or ''))
+    return fasah_items.start(a.get('name') or '', _clean(a.get('description'), 300), a.get('gross'), a.get('packages'),
+                             a.get('storage') or 'جدة', max(0, int(m.group(0)) - 1) if m else 0, _member().get('name') or '')
 
 
 def tool_fasah_fill(c, a):

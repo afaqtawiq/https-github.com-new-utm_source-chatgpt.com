@@ -45,6 +45,7 @@ KINDS = {
     'fasah_authorizations': 'قراءة قائمة تفاويض المخلص في فسح (المستورد وتاريخ الانتهاء) — قراءة فقط',
     'inspect_form': 'وصف شاشة فسح المفتوحة (الخانات وأنواعها والأزرار) — قراءة فقط بدون تعبئة أو ضغط',
     'fasah_fill': 'إدخال بيانات البيان في شاشة فسح المفتوحة — بدون ضغط أي زر وبدون تقديم البيان',
+    'fasah_items': 'إدخال أصناف البيان المفتوح في فسح حسب شهادة سابر وحفظها في المسودة — بدون تقديم البيان',
     'platform_signup': 'تعبئة نموذج التسجيل في منصة نقل ورفع مستندات المؤسسة — بدون كلمة مرور وبدون إرسال',
     'wa_group_post': 'كتابة رسالة المكتب في قروب «آفاق طويق الإدارة والمحاسبة» من واتساب ويب (بطلب المالك)',
     'wa_group_read': 'قراءة آخر رسائل قروبات واتساب ويب (وتنزيل ملفاتها عند طلب قسم) — قراءة فقط بدون كتابة',
@@ -199,6 +200,30 @@ def create_task(kind, params, actor=''):
             label = str((f or {}).get('label') or '')
             if re.search(r'(password|كلمة\s*(ال)?(مرور|سر)|otp|رمز\s*(ال)?تحقق|cvv|iban|ايبان|بطاقة)', label, re.I):
                 return None, 'لا أعبئ كلمات المرور أو رموز التحقق أو بيانات البطاقات والحسابات البنكية.'
+    if kind == 'fasah_items':
+        # Owner (16 Dec 2026): Faisal enters the draft's items; the runner saves batches into the draft, never submits.
+        raw = params.get('items')
+        if not isinstance(raw, list) or not raw or len(raw) > 300:
+            return None, 'لا توجد أصناف جاهزة للإدخال (1–300 صنف).'
+        items = []
+        for it in raw:
+            it = it if isinstance(it, dict) else {}
+            try:
+                row = {'o': str(it.get('o') or '')[:40], 'h': re.sub(r'\D', '', str(it.get('h') or ''))[:16],
+                       'd': re.sub(r'[_\'`$;<>\[\]{}|^~]', '', str(it.get('d') or ''))[:300], 'g': float(it.get('g') or 0),
+                       'c': int(it.get('c') or 1), 'v': float(it.get('v') or 0), 'q': int(it.get('q') or 0), 'i': int(it.get('i') or 0)}
+            except (TypeError, ValueError):
+                return None, 'بيانات صنف غير صحيحة.'
+            if not row['h'] or row['q'] <= 0 or row['v'] <= 0 or row['g'] <= 0 or len(row['d']) < 2:
+                return None, 'صنف ناقص (البند أو الكمية أو القيمة أو الوزن أو الوصف).'
+            items.append(row)
+        storage = str(params.get('storage') or '')
+        params = {'items': items, 'saber': re.sub(r'[^A-Za-z0-9-]', '', str(params.get('saber') or ''))[:30],
+                  'storage': storage if storage.startswith('https://www.google.com/maps/') else '',
+                  'desc': re.sub(r'[_\'`$;<>\[\]{}|^~]', '', str(params.get('desc') or ''))[:300],
+                  'start': max(0, min(int(params.get('start') or 0), len(items)))}
+        if not params['saber']:
+            return None, 'رقم شهادة سابر مطلوب.'
     if kind == 'fasah_fill':
         # Owner (26 Nov 2026): typing only — the runner never clicks a button, so no submit label is ever accepted.
         params.pop('submit_label', None)

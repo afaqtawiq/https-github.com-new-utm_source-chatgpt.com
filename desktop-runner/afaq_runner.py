@@ -1293,6 +1293,177 @@ class Task:
                 best = 1
         return best
 
+    FASAH_ITEMS_JS = r'''() => {
+ if (window.__fx) return true;
+ const S = ms => new Promise(r => setTimeout(r, ms));
+ const fx = {};
+ fx.md = () => { const ds = [...document.querySelectorAll('[role=dialog]')].filter(d => d.getClientRects().length && d.querySelector('#addMultiItems')); return ds[ds.length - 1] || null; };
+ fx.closeEdits = async () => { for (let z = 0; z < 8; z++) { const ds = [...document.querySelectorAll('[role=dialog]')].filter(d => d.getClientRects().length && !d.querySelector('#addMultiItems')); if (!ds.length) break; const c = ds[ds.length - 1].querySelector('button.close'); if (c) c.click(); await S(900); } };
+ fx.closeAlert = (txt) => { const el = [...document.querySelectorAll('.modal-content')].filter(m => m.getClientRects().length && !m.querySelector('table') && (!txt || m.innerText.includes(txt))); el.forEach(m => { const b = [...m.querySelectorAll('button')].find(x => x.innerText.trim() === 'إغلاق'); if (b) b.click(); }); return el.map(m => m.innerText.replace(/\s+/g, ' ').slice(0, 300)).join(' ## '); };
+ fx.cap = [];
+ if (!window.__fxHook) { window.__fxHook = 1; const o = XMLHttpRequest.prototype.open, s = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (m, u) { this.__fxu = m + ' ' + u; return o.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function () { const x = this; this.addEventListener('loadend', () => { if (/uploads/.test(x.__fxu)) fx.cap.push(x.__fxu.split('?')[0] + ' ' + x.status + ' ' + String(x.responseText).slice(0, 300)); }); return s.apply(this, arguments); }; }
+ fx.authed = async () => { try { return (await fetch('/api/user/isAuthenticated', { credentials: 'include' })).status !== 401; } catch (e) { return true; } };
+ fx.build = async (rows) => {
+  const u = new Uint8Array(await (await fetch('/_broker/_controls/multiItemsExcelSheet/multiItemsExcelSheetImport.xlsm')).arrayBuffer());
+  const dv = new DataView(u.buffer); let eocd = u.length - 22; while (dv.getUint32(eocd, true) !== 0x06054b50) eocd--;
+  const n = dv.getUint16(eocd + 10, true); let off = dv.getUint32(eocd + 16, true); const ents = [];
+  for (let i = 0; i < n; i++) { const e = { method: dv.getUint16(off + 10, true), time: dv.getUint16(off + 12, true), date: dv.getUint16(off + 14, true), crc: dv.getUint32(off + 16, true), cs: dv.getUint32(off + 20, true), us: dv.getUint32(off + 24, true) };
+   const nl = dv.getUint16(off + 28, true), el = dv.getUint16(off + 30, true), cl = dv.getUint16(off + 32, true), lho = dv.getUint32(off + 42, true);
+   e.nameB = u.slice(off + 46, off + 46 + nl); e.name = new TextDecoder().decode(e.nameB);
+   const lnl = dv.getUint16(lho + 26, true), lel = dv.getUint16(lho + 28, true); e.data = u.slice(lho + 30 + lnl + lel, lho + 30 + lnl + lel + e.cs); ents.push(e); off += 46 + nl + el + cl; }
+  const s1 = ents.find(e => e.name === 'xl/worksheets/sheet1.xml');
+  let sh = new TextDecoder().decode(await new Response(new Blob([s1.data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  if (!fx.countries) { fx.countries = {};
+   const unz = async name => { const e = ents.find(x => x.name === name); if (!e) return ''; return e.method === 0 ? new TextDecoder().decode(e.data) : new TextDecoder().decode(await new Response(new Blob([e.data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()); };
+   const ss = [...(await unz('xl/sharedStrings.xml')).matchAll(/<si>([\s\S]*?)<\/si>/g)].map(m => m[1].replace(/<[^>]+>/g, ''));
+   const sh2 = await unz('xl/worksheets/sheet2.xml');
+   for (const r of sh2.matchAll(/<row [^>]*>([\s\S]*?)<\/row>/g)) { const cells = [...r[1].matchAll(/<c r="([A-Z]+)\d+"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)].map(m => { const v = (m[3] || '').match(/<v>([^<]*)<\/v>/); return v ? (/t="s"/.test(m[2]) ? ss[+v[1]] : v[1]) : ''; });
+    if (/^\d+$/.test(cells[0] || '')) { fx.countries[String(cells[2] || '').trim().toUpperCase()] = +cells[0]; fx.countries[String(cells[3] || '').trim().toUpperCase()] = +cells[0]; fx.countries[String(cells[1] || '').trim()] = +cells[0]; } } }
+  const code = o => /^\d+$/.test(String(o)) ? +o : (fx.countries[String(o || '').trim().toUpperCase()] || fx.countries[String(o || '').trim()] || 0);
+  const bad = rows.filter(d => !code(d.o)); if (bad.length) throw new Error('بلد منشأ غير معروف في نموذج فسح: ' + bad.map(d => d.o || '؟').join('، '));
+  const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const Sx = (r, v) => `<c r="${r}" t="inlineStr"><is><t>${esc(v)}</t></is></c>`, N = (r, v) => `<c r="${r}"><v>${v}</v></c>`;
+  let xml = ''; rows.forEach((d, j) => { const i = j + 2; xml += `<row r="${i}">` + N('A' + i, d.inv || 1) + N('B' + i, code(d.o)) + Sx('C' + i, d.h) + Sx('D' + i, d.d) + N('E' + i, d.g) + N('F' + i, d.nw || d.g) + N('G' + i, d.c) + N('H' + i, d.v) + N('I' + i, 1) + N('N' + i, d.buy || 120) + N('S' + i, d.q) + N('T' + i, 7) + N('U' + i, d.q) + '</row>'; });
+  const m = sh.match(/<sheetData>([\s\S]*?)<\/sheetData>/); sh = sh.replace(m[0], '<sheetData>' + m[1] + xml + '</sheetData>').replace('<dimension ref="A1:AB1"/>', '<dimension ref="A1:AB' + (rows.length + 1) + '"/>');
+  const T = new Uint32Array(256); for (let q = 0; q < 256; q++) { let c = q; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; T[q] = c >>> 0; }
+  const crc = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = T[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const parts = [], cds = []; let pos = 0;
+  for (const e of ents) { let data = e.data, meth = e.method, c = e.crc, cs = e.cs, us = e.us; if (e === s1) { data = new TextEncoder().encode(sh); meth = 0; c = crc(data); cs = us = data.length; }
+   const nl = e.nameB.length; const lh = new Uint8Array(30 + nl), ld = new DataView(lh.buffer); ld.setUint32(0, 0x04034b50, true); ld.setUint16(4, 20, true); ld.setUint16(8, meth, true); ld.setUint16(10, e.time, true); ld.setUint16(12, e.date, true); ld.setUint32(14, c, true); ld.setUint32(18, cs, true); ld.setUint32(22, us, true); ld.setUint16(26, nl, true); lh.set(e.nameB, 30);
+   const ch = new Uint8Array(46 + nl), cd = new DataView(ch.buffer); cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, 20, true); cd.setUint16(6, 20, true); cd.setUint16(10, meth, true); cd.setUint16(12, e.time, true); cd.setUint16(14, e.date, true); cd.setUint32(16, c, true); cd.setUint32(20, cs, true); cd.setUint32(24, us, true); cd.setUint16(28, nl, true); cd.setUint32(42, pos, true); ch.set(e.nameB, 46);
+   parts.push(lh, data); cds.push(ch); pos += lh.length + data.length; }
+  const cdSize = cds.reduce((a, b) => a + b.length, 0); const E = new Uint8Array(22), ed = new DataView(E.buffer); ed.setUint32(0, 0x06054b50, true); ed.setUint16(8, n, true); ed.setUint16(10, n, true); ed.setUint32(12, cdSize, true); ed.setUint32(16, pos, true);
+  return new Blob([...parts, ...cds, E], { type: 'application/vnd.ms-excel.sheet.macroEnabled.12' });
+ };
+ fx.doItem = async (k, items, done, cfg) => {
+  let vm = null; document.querySelectorAll('[role=dialog] *').forEach(el => { const v = el.__vue__; if (!vm && v && v.$data && 'itemTemp' in v.$data) vm = v; });
+  if (!vm) return 'novm';
+  const ds = [...document.querySelectorAll('[role=dialog]')].filter(d => d.getClientRects().length); const top = ds[ds.length - 1]; const it = vm.$data.itemTemp;
+  const labIn = re => { const lab = [...top.querySelectorAll('label')].find(l => re.test(l.innerText)); if (!lab) return null; let p = lab.parentElement; for (let i = 0; i < 3 && p; i++) { if (p.querySelector('input,.vs__dropdown-toggle')) return p; p = p.parentElement; } return null; };
+  const g = labIn(/رقم شهادة سابر/); const inp = g && g.querySelector('input');
+  if (inp && inp.value !== cfg.saber) { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(inp, cfg.saber); inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); }
+  await S(300);
+  const btn = t => [...top.querySelectorAll('button')].find(x => x.innerText.trim() === t);
+  if (btn('حفظ الرقم')) btn('حفظ الرقم').click(); await S(1000);
+  if (btn('إسترجاع معلومات الشحنة')) btn('إسترجاع معلومات الشحنة').click();
+  let opts = []; for (let i = 0; i < 20; i++) { await S(500); const sg = labIn(/رقم صنف سابر/); const tg = sg && sg.querySelector('.vs__dropdown-toggle'); if (tg) { tg.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); await S(250); opts = [...sg.querySelectorAll('.vs__dropdown-option')]; if (opts.length) break; } }
+  if (!opts.length) return 'noopts';
+  const me = items[k]; const raw = me.i;
+  const adj = raw - done.filter(q => items[q] && items[q].h === me.h && items[q].i < raw).length;
+  const fits = o => o && o.innerText.trim().endsWith(' - ' + me.q);
+  let idx = fits(opts[adj]) ? adj : (fits(opts[raw]) ? raw : -1);
+  if (idx < 0) return 'qtymismatch ' + (opts[adj] ? opts[adj].innerText.trim() : '?') + ' vs ' + me.q;
+  const o = opts[idx]; const otext = o.innerText.trim();
+  o.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); o.click(); await S(700);
+  if (cfg.storage) it.warehouseLocationInfo = { locationURL: cfg.storage };
+  if (cfg.desc) it.goodsDesc = cfg.desc;
+  const cbs = [...top.querySelectorAll('input[type=checkbox]')]; for (const c of cbs.slice(-2)) { if (!c.checked) c.click(); } await S(300);
+  if (vm.$data.show && vm.$data.show.unitInvoiceCostField) it.unitInvCost = String(Math.round(it.itemValue * 1000 / it.itemQunitity) / 1000);
+  vm.$data.item = it;
+  [...top.querySelectorAll('button')].filter(x => x.innerText.trim() === 'حفظ').pop().click();
+  for (let i = 0; i < 10; i++) { await S(600); if (!document.body.contains(top) || !top.getClientRects().length) return 'ok ' + otext; }
+  return 'notclosed ' + otext;
+ };
+ fx.batch = async (from, to, items, done, cfg) => {
+  const L = [];
+  if (!(await fx.authed())) return { ok: false, log: ['session'], committed: [] };
+  await fx.closeEdits();
+  if (!fx.md()) { const b = [...document.querySelectorAll('main button')].find(x => x.innerText.trim() === 'إضافة أصناف متعددة' && x.getClientRects().length); if (!b) return { ok: false, log: ['nostep3'], committed: [] }; b.click(); await S(3500); }
+  [...document.querySelectorAll('[id=fileupload]')].filter(e => !fx.md().contains(e)).forEach(e => e.remove());
+  const blob = await fx.build(items.slice(from, to)); const d = fx.md(); const inp = d.querySelector('#fileupload');
+  const f = new File([blob], 'items_' + (from + 1) + '-' + to + '.xlsm', { type: blob.type }); const dt = new DataTransfer(); dt.items.add(f); inp.files = dt.files; inp.dispatchEvent(new Event('change', { bubbles: true })); await S(1500);
+  [...d.querySelectorAll('button')].filter(x => x.innerText.trim() === 'حفظ')[0].click();
+  for (let i = 0; i < 40; i++) { await S(1500); if (document.body.innerText.includes('تم رفع الملف بنجاح')) break; const a = fx.closeAlert(); if (a && !a.includes('تم رفع')) return { ok: false, log: ['upload: ' + a], committed: [] }; }
+  fx.closeAlert('تم رفع'); await S(2500);
+  const rowsNow = () => [...fx.md().querySelectorAll('table tbody tr')].map(r => [parseInt(r.innerText.trim()), /مقبول/.test(r.innerText)]).filter(x => !isNaN(x[0]));
+  const first = rowsNow(); if (!first.length) return { ok: false, log: ['norows'], committed: [] };
+  const base = first[0][0] - 1;  // the draft's serial of the first uploaded row, minus one
+  const skip = [];
+  for (let g = 0; g < 16; g++) {
+   const rows = [...fx.md().querySelectorAll('table tbody tr')];
+   const r = rows.find(r => /يتطلب التعديل/.test(r.innerText) && !skip.includes(parseInt(r.innerText.trim())));
+   if (!r) break;
+   const seq = parseInt(r.innerText.trim()); const k = from + (seq - base) - 1;
+   r.querySelector('button,a').click(); await S(2500);
+   let res; try { res = await fx.doItem(k, items, done, cfg); } catch (e) { res = 'err ' + e.message; }
+   L.push((k + 1) + ':' + res.slice(0, 40)); if (!/^ok/.test(res)) skip.push(seq);
+   await fx.closeEdits(); await S(3500);
+  }
+  await S(3000);
+  const st = rowsNow(); if (!st.length || st.some(x => !x[1])) return { ok: false, log: L.concat(['notall ' + JSON.stringify(st)]), committed: [] };
+  const dd = fx.md(); const att = [...dd.querySelectorAll('input[type=checkbox]')].pop(); if (!att.checked) att.click();
+  let mv = null; [dd, ...dd.querySelectorAll('*')].forEach(e => { let v = e.__vue__; while (v && !mv) { if (typeof v.saveAllMultiItems === 'function') mv = v; v = v.$parent; } });
+  if (!mv) return { ok: false, log: L.concat(['nosave']), committed: [] };
+  const n0 = fx.cap.length; mv.saveAllMultiItems(mv);
+  for (let i = 0; i < 90; i++) { await S(2000); const bt = fx.cap.slice(n0).find(c => /batch/.test(c)); if (bt) { if (/ 200 /.test(bt)) { await S(3000); fx.closeAlert(); const ks = []; for (let q = from; q < to; q++) ks.push(q); return { ok: true, log: L, committed: ks }; } return { ok: false, log: L.concat(['commit ' + bt.slice(0, 200)]), committed: [] }; } }
+  return { ok: false, log: L.concat(['timeout']), committed: [] };
+ };
+ window.__fx = fx; return true;
+}
+'''
+
+    FASAH_STEP3_JS = r"""async () => {
+      const S = ms => new Promise(r => setTimeout(r, ms));
+      const btn = () => [...document.querySelectorAll('main button')].find(x => x.innerText.trim() === 'إضافة أصناف متعددة' && x.getClientRects().length);
+      if (btn()) return true;
+      const s3 = [...document.querySelectorAll('main *')].find(e => e.childElementCount === 0 && e.textContent.trim() === 'الفواتير و الأصناف');
+      if (s3) { s3.click(); await S(4500); }
+      if (!btn() && document.querySelector('main') && document.querySelector('main').innerText.includes('إدخال وتأكيد بيانات حركة المركبات')) {
+        const go = [...document.querySelectorAll('main button')].find(x => x.innerText.trim() === 'حفظ و استمرار' && x.getClientRects().length);
+        if (go) { go.click(); await S(6000); }
+      }
+      return !!btn();
+    }"""
+
+    def do_fasah_items(self):
+        """Owner (16 Dec 2026): «أهّل فيصل لإدخال البيانات في فسح». The items of the declaration draft the broker opened
+        (signed in, «الفواتير و الأصناف», invoice saved) are entered 10 at a time through FASAH's own multi-items Excel,
+        each linked to its SABER product, with the storage location and the item attestations, and every batch is saved
+        into the draft. Never clicks «تقديم», never pays, never touches the declaration header or the invoice."""
+        pages = [p for p in self.context.pages if 'fasah.zatca.gov.sa' in (p.url or '')]
+        if not pages:
+            self.step('ما لقيت فسح مفتوح في متصفح الجهاز. سجّل دخول فسح وافتح البيان على «الفواتير و الأصناف» ثم أعد الطلب.', False)
+            return False
+        page = pages[-1]
+        self.keep.add(page)
+        page.bring_to_front()
+        if '/login' in page.url or not self.safe_for_screenshot(page):
+            self.step('فسح على صفحة الدخول؛ سجّل الدخول وافتح البيان على «الفواتير و الأصناف» ثم أعد الطلب.', False)
+            return False
+        if not page.evaluate(self.FASAH_STEP3_JS):
+            self.step('البيان المفتوح ليس على «الفواتير و الأصناف» (أو الفاتورة غير محفوظة). افتح البيان واحفظ الفاتورة ثم أعد الطلب.', False, page=page)
+            return False
+        page.evaluate(self.FASAH_ITEMS_JS)
+        items = list(self.params.get('items') or [])
+        start = int(self.params.get('start') or 0)
+        cfg = {'saber': str(self.params.get('saber') or ''), 'storage': str(self.params.get('storage') or ''),
+               'desc': str(self.params.get('desc') or '')}
+        done = list(range(0, start))
+        result = {'total': len(items), 'start': start, 'saved': start, 'stopped': ''}
+        for f in range(start, len(items), 10):
+            self.poll()
+            t = min(f + 10, len(items))
+            res = page.evaluate('([f, t, items, done, cfg]) => window.__fx.batch(f, t, items, done, cfg)', [f, t, items, done, cfg]) or {}
+            if res.get('ok'):
+                done += res.get('committed') or []
+                result['saved'] = t
+                self.step(f'✅ حفظت الأصناف {f + 1}–{t} من {len(items)} في البيان', page=page)
+                continue
+            log = ' | '.join(str(x) for x in (res.get('log') or []))[:600]
+            if 'session' in log:
+                result['stopped'] = 'انتهت جلسة فسح'
+                self.step(f'⏸ انتهت جلسة فسح بعد حفظ {result["saved"]} صنف. سجّل الدخول وافتح البيان ثم قل «كمّل الأصناف من {result["saved"] + 1}».', False)
+            else:
+                result['stopped'] = log
+                self.step(f'توقفت في الأصناف {f + 1}–{t}: {log}', False, page=page)
+            break
+        path = self.dir / 'fasah_items.txt'
+        path.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+        self.upload(path)
+        return result['saved'] >= len(items)
+
     def do_fasah_fill(self):
         """Type the prepared declaration values into the FASAH screen the manager ALREADY opened and signed into.
         Owner (26 Nov 2026): «الوكيل يدخل البيانات في فسح بدون تقديم البيان».
