@@ -233,11 +233,15 @@ def create_task(kind, params, actor=''):
                                and re.fullmatch(r'[0-9a-f-]{36}', str(d.get('doc_id') or ''))][:6]
     if kind == 'wa_group_post':
         audio = str(params.get('audio_b64') or '')
+        doc, doc_name = str(params.get('file_b64') or ''), str(params.get('file_name') or '')
         params = {'group': str(params.get('group') or 'المحاسبة')[:60], 'text': str(params.get('text') or '')[:3800],
                   'purpose': str(params.get('purpose') or '')[:20]}
+        if doc and re.fullmatch(r'[A-Za-z0-9+/=]{100,4000000}', doc):  # a PDF statement, sent alone (owner 16 Dec 2026)
+            params['file_b64'] = doc
+            params['file_name'] = re.sub(r'[^\w.\- \u0600-\u06FF]', '', doc_name)[:80] or 'statement.pdf'
         if audio and re.fullmatch(r'[A-Za-z0-9+/=]{100,2800000}', audio):  # أمجد's voice answer (≈2 MB at most)
             params['audio_b64'] = audio
-        if not params['text'].strip() and not params.get('audio_b64'):
+        if not params['text'].strip() and not params.get('audio_b64') and not params.get('file_b64'):
             return None, 'لا يوجد نص للإرسال.'
         if not params['purpose']:
             params.pop('purpose')

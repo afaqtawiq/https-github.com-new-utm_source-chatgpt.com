@@ -336,7 +336,8 @@ class Task:
         session is the one the owner signed in by scanning the QR code in this Chrome window; nothing else is touched."""
         group, text = str(self.params.get('group') or 'المحاسبة'), str(self.params.get('text') or '').strip()
         audio = str(self.params.get('audio_b64') or '')
-        if not text and not audio:
+        doc = str(self.params.get('file_b64') or '')
+        if not text and not audio and not doc:
             raise ValueError('لا يوجد نص للإرسال.')
         page = next((p for p in self.context.pages if 'web.whatsapp.com' in (p.url or '')), None)
         if page is None:
@@ -359,6 +360,10 @@ class Task:
             self.wait(page, 2.5)
             if not self.wa_open_chat(page, group):
                 raise ValueError('ما لقيت قروب «' + group + '» في واتساب ويب.')
+        if doc:  # owner, 16 Dec 2026: أمجد sends the statement as a PDF only — no text
+            self.wa_send_file(page, doc, str(self.params.get('file_name') or 'statement.pdf'))
+            self.step('📎 أرسلت ملف الكشف PDF في القروب')
+            return True
         if audio:  # أمجد's voice answer (owner, 15 Dec 2026: «الصوتي بالصوتي»)
             self.wa_send_audio(page, audio)
             self.step('🎙️ أرسلت رد أمجد الصوتي في القروب')
@@ -1017,6 +1022,37 @@ class Task:
     # Audio confirmation is independent of text matching; keep its legacy snapshot.
     WA_AUDIO_ROWS_JS = """() => Array.from(document.querySelectorAll('#main [data-id]'))
       .map(r => ({id: r.getAttribute('data-id'), text: r.innerText || ''}))"""
+
+    def wa_send_file(self, page, b64, name):
+        """Send a document (the statement PDF) in the open chat, with no caption — nothing else is clicked."""
+        import base64
+        path = self.dir / (name if name.lower().endswith('.pdf') else name + '.pdf')
+        path.write_bytes(base64.b64decode(b64))
+        mine = lambda: page.locator('#main [data-id^="true_"]').count()
+        before = mine()
+        plus = page.locator('#main footer [data-icon="plus"], #main footer [data-icon="plus-rounded"], #main footer '
+                            '[data-icon="attach-menu-plus"], #main footer [data-icon="clip"], #main footer [title="إرفاق"], '
+                            '#main footer [aria-label="إرفاق"], #main footer [aria-label="Attach"]').first
+        plus.click(timeout=8000)
+        self.wait(page, 1.2)
+        inputs = page.locator('input[type="file"]')
+        target = None
+        for i in range(inputs.count()):
+            accept = inputs.nth(i).get_attribute('accept') or ''
+            if accept in ('', '*'):
+                target = inputs.nth(i)
+                break
+        if target is None:
+            raise ValueError('ما لقيت خانة إرفاق المستند في واتساب ويب')
+        target.set_input_files(str(path))
+        self.wait(page, 3)
+        send = page.locator('[data-icon="send"], [aria-label="إرسال"], [aria-label="Send"]').last
+        send.click(timeout=10000)
+        for _ in range(10):
+            self.wait(page, 2)
+            if mine() > before:
+                return True
+        raise ValueError('أرفقت ملف الكشف لكن ما ظهر في القروب')
 
     def wa_send_audio(self, page, audio_b64):
         """Send a voice reply (OGG) in the open chat as an attached audio file — nothing else is clicked."""

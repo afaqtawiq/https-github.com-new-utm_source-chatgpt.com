@@ -805,8 +805,11 @@ def post_to_group(s):
     """Queue the statement text in «حسابات تحاويل الشدريسي» through WhatsApp Web on the work computer (the agent's
     number). Returns (task id or None, error). A failed post sends the PDF to the owner (post_failed)."""
     from app import agent_runner
-    tid, err = agent_runner.create_task('wa_group_post', {'group': STATEMENT_GROUP, 'text': text(s)[:3800], 'purpose': 'shadrisi'},
-                                        'تلقائي')
+    import base64
+    # Owner, 16 Dec 2026: «أمجد يرسل كشف الحساب PDF فقط للقروب وما يرسل الكشف كتابة».
+    tid, err = agent_runner.create_task('wa_group_post', {
+        'group': STATEMENT_GROUP, 'text': '', 'purpose': 'shadrisi', 'file_name': f"كشف الشدريسي {s['month']}.pdf",
+        'file_b64': base64.b64encode(pdf(s)).decode()}, 'تلقائي')
     return tid, err
 
 

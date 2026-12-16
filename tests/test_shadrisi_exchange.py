@@ -476,3 +476,14 @@ def test_abid_group_read_marks_its_declarations(monkeypatch):
         c.execute("DELETE FROM whatsapp_group_messages WHERE message_id='waweb:true_abid_TEST1'")
     assert ('Abid fast / Afaq twiq', 'بيان 475005') in marked
     assert 'Abid' in sx.WATCH_GROUPS
+
+
+def test_group_gets_the_pdf_only(monkeypatch):
+    """Owner (16 Dec 2026): the statement goes to the group as a PDF only, never as text."""
+    from app import agent_runner, shadrisi_exchange as sx
+    seen = {}
+    monkeypatch.setattr(sx, 'pdf', lambda s: b'%PDF-1.4 test' * 20)
+    monkeypatch.setattr(agent_runner, 'create_task', lambda kind, params, actor='': seen.update(kind=kind, **params) or (5, None))
+    tid, err = sx.post_to_group({'month': '2026-12'})
+    assert tid == 5 and seen['kind'] == 'wa_group_post' and seen['text'] == ''
+    assert seen['file_b64'] and seen['file_name'].endswith('.pdf')
