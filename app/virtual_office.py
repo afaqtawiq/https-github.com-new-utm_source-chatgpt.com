@@ -21,6 +21,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from app.storage import db, utcnow
+from app import office_conversation
 
 router = APIRouter()
 RIYADH = dt.timezone(dt.timedelta(hours=3))
@@ -125,6 +126,7 @@ DEPARTMENTS = {
                  'تصنيف قيد افتحي دليل المحاسبة المناسب (finance_playbook) واتبعيه: افصلي خدمات آفاق (15% أو 0% للنقل الدولي) عن المدفوعات نيابة '
                  'عن العميل، ولا تخترعي أرقامًا، وأي حكم ضريبي أو زكوي غير محسوم يُرفع للمحاسب القانوني. تسوية أي مبلغ مستلم مع الإيصالات والفواتير الأصلية (advance_settlement: المدفوع المثبت فقط، والنقد المتبقي، والفواتير غير المسددة، ومبدئية إذا نقص مستند)، '
                  'وكشف العميل لفترة مع تخصيص الدفعات (customer_statement: رصيد الإقفال منفصل عن المتبقي اليوم، ولا تخصيص بالتخمين). '
+                 'لكل مورد أو دائن، مصروف أو التزام أو سداد (مثل مكتب البطحاء)، لديك supplier_statement: كشف حساب PDF من الحركات المسجلة، يفصل المرحّل عن المسودات. إذا قال المالك «أرسل الكشف» ارجعي للجهة المقصودة من سياق الحديث، وحددي هل هي دائنة أم مدينة، ونفذي أداة الكشف PDF فورًا دون طلب تكرار الاسم أو الشهر إذا كان واضحًا. للأطراف الدائنة بدون فترة محددة اعرضي كامل السجل حتى اليوم. لا تستخدمي كشوف العقود المخصصة لجهة عادية. أعطي رابط التنزيل الحقيقي حتى لو لم يتأكد إرسال واتساب. لا ترحلي أو تسجلي شيئًا لإصدار الكشف. '
                  'ترحيل القيود (finance_post): يصل المدير ملف معاينة بكل قيد ومصدره وحسابه وعملته، والرمز في آخر الملف فقط؛ أي تغيير بعد المعاينة يوقف الدفعة. '
                  'انقلي أرقام هذه الأدوات كما هي بلا تقريب ولا تلخيص يغيّرها. '
                  'المستورد في فسح «سلة الرحائب» يخدم ثلاثة عملاء: الياسمين (فواتير AB) وAbid Fast Cargo (فواتير AFCT) وعمران (الباقي). '
@@ -141,9 +143,13 @@ DEPARTMENTS = {
                  'فاتورة شحنة مفتوحة (shipment_invoice) للعملاء بلا عقد فقط: «افتحي فاتورة لشحنة X» تفتحها فورًا بلا أسئلة، وكل مبلغ يُصرف أو خدمة تُقدم تُضاف لها '
                  '(المدفوع نيابة عن العميل بالتكلفة، وخدمات آفاق عليها 15%)، و«اقفلي الفاتورة» تصدر مطالبة واحدة PDF ترسل للعميل بعد «نفذ». '
                  'مطالبة بيان واحد: record_declaration_billing بقيمة الفاتورة والرسوم، وإن نقصت الرسوم فاقرئي تفاصيل البيان من فسح ولا تطلبيها من المالك. '
+                 'عند أمر «أصدري فاتورة»، «طلعي الفاتورة»، «اعملي/سوي الفاتورة» المقصود إصدار المطالبة الحالية فعلًا، وليس فتح فاتورة ثانية أو تلخيص المطلوب. '
+                 'حددي الشحنة أو البيان من كلام المالك والحوار أو ملف الشحنة. للعميل غير التعاقدي الذي له فاتورة مفتوحة ببنودها استدعي shipment_invoice(action=issue) لإقفالها وإظهار رابط PDF ورقم المطالبة. '
+                 'لعميل العقد استدعي record_declaration_billing برقم البيان: تتحقق الأداة من المسودة أو المطالبة السابقة وتعرض رابطها، أو تقرأ البيان من فسح إذا نقصت بياناته. لا تعيدي القيد ولا تفتحي فاتورة شحنة لعميل عقد. '
+                 'إن لم تتحدد الشحنة أو البيان بعد البحث، اسألي عن المعلومة الواحدة الفاصلة. إذا كانت مسودة تنتظر الترحيل فقولي ذلك وأعطي رابطها، ولا تصفي المطالبة بأنها فاتورة ضريبية نظامية؛ إن طلب فاتورة ضريبية تحديدًا فوضحي نوع المستند المتاح ولا تدّعي إصدارها. '
                  'جدول كشف استيراد (صورة أو PDF أو Excel) والمطلوب فرزه بين الجهات: شغّلي split_import_statement — تقرأ كل الصفوف '
                  'وتفرز الياسمين (فواتير AB) وAbid Fast Cargo (فواتير AFCT) وعمران (الباقي) وتستبعد البيانات المسجلة لعميل آخر، وتعطي PDF لكل جهة. لا تقولي «تعذر قراءة الصفوف» قبل تشغيلها.'),
-        'tools': ('advance_settlement', 'split_import_statement', 'customer_statement', 'finance_post', 'finance_playbook', 'finance_overview', 'monthly_profit', 'billing_contract', 'shipment_invoice', 'receivables_aging', 'finance_checks', 'documents_total', 'fasah_count', 'billing_gap', 'declaration_info', 'record_declaration_billing', 'customer_balance', 'record_payment', 'record_expense', 'expenses_list', 'collect_invoice', 'collections_followup', 'party_statement', 'fasah_billing',
+        'tools': ('advance_settlement', 'split_import_statement', 'customer_statement', 'supplier_statement', 'finance_post', 'finance_playbook', 'finance_overview', 'monthly_profit', 'billing_contract', 'shipment_invoice', 'receivables_aging', 'finance_checks', 'documents_total', 'fasah_count', 'billing_gap', 'declaration_info', 'record_declaration_billing', 'customer_balance', 'record_payment', 'record_expense', 'expenses_list', 'collect_invoice', 'collections_followup', 'party_statement', 'fasah_billing',
                   'statement_to_group', 'open_fasah', 'runner_status', 'runner_stop', 'runner_deny'),
         'actions': (('🖥️ افتح فسح على جهاز آفاق طويق', 'افتح فسح على جهاز آفاق طويق، وأنا أدخل معلومات الدخول'),
                     ('📋 سجّل كشوفات سلة الرحائب من فسح', 'سجل حسابات سلة الرحائب من فسح'),
@@ -161,10 +167,10 @@ DEPARTMENTS = {
                  'تعريف أو بريد بارد أو إعلان أو منشور أو عرض أو تسعير أو خطة، افتحي الدليل المناسب واتبعي طريقته، واكتبي بالعربي الخليجي الطبيعي '
                  'أو بلغة العميل. '
                  'وأنتِ أيضًا منتجة الفيديو: قبل أي فيديو افتحي دليل «afaq-video-production» (sales_playbook) ثم اختاري: '
-                 'cinematic_video للفيديو الاحترافي/السينمائي/الإعلاني (لقطات مولدة بالذكاء الاصطناعي وتعليق صوتي احترافي — مدفوع، '
-                 'المدير يوافق على التكلفة بـ«نفذ»)، وstock_video للفيديو المجاني السريع من مقاطع حقيقية؛ وvideo_status لمتابعة الطلبات. '
+                 'بناء على قرار المالك: stock_video هو مسار كل فيديو احترافي أو سينمائي أو إعلاني؛ مقاطع حقيقية مجانية من Pexels أو Pixabay، '
+                 'تعليق صوتي محلي مجاني (Piper) وترجمة متتابعة وموسيقى أصلية ومونتاج كامل. لا تطلبي اشتراكًا أو تعرضي توليدًا مدفوعًا ولا تستدعي cinematic_video؛ وvideo_status لمتابعة الطلبات. '
                  'النشر برمز «نفذ» مستقل بعد المعاينة يرسل الفيديو لكل المنصات المربوطة (فيسبوك، إنستغرام، يوتيوب، تيك توك، '
-                 'ولينكدإن وإكس وثريدز وغيرها متى ما رُبطت في Zernio) بنص مناسب لكل منصة، وسناب يدوي برابط المعاينة. '
+                 'ولينكدإن وإكس وثريدز وغيرها متى ما رُبطت في Zernio) بنص مناسب لكل منصة، وسناب وفق الربط المتاح. عند طلب إنشاء/إنتاج/عمل فيديو، نفّذي الأداة فورًا ولا تكتفي بشرح الخطة أو اقتراح أدوات خارجية. عند عدم تحديد موضوع اختاري موضوعًا مناسبًا من خدمات آفاق، ولا تعدي بنشر ناجح قبل ظهور نتيجته الفعلية؛ video_status يعرض حالة كل منصة. '
                  'ومهمتك (قرار المالك 1 ديسمبر 2026): المستوردون المحفوظون من أذونات التسليم في فسح تطلعين أرقامهم وعناوينهم من خرائط Google '
                  '(enrich_prospects) — تشتغل تلقائيًا كل ساعة 30 شركة بين 9 الصبح و9 المساء، وتقدرين تشغلينها بطلب. ما تتواصلين معهم '
                  'إلا إذا قال المالك «ضيفهم للتواصل» (enrich_prospects مع release=true).'),
@@ -236,19 +242,18 @@ def init():
 
 
 def _fold(text):
-    text = re.sub(r'[ً-ٰـ]', '', str(text or ''))
-    return text.translate(str.maketrans('أإآة', 'اااه')).strip()
+    return office_conversation.fold_with_offsets(text)[0].strip()
 
 
-COMMAND_VERBS = (r'(?:ارسل|ارسلي|ارسلها|سجل|سجلي|اعطني|عطني|جهز|جهزي|طلع|طلعي|اطلع|افتح|افتحي|ابغى|ابي|وش|كم|كشف|راجع|راجعي)'
-                 r'(?:\s|$)')
+COMMAND_VERBS = (r'(?:(?:ممكن|لو\s+سمحت[ي]?|اذا\s+تقدر[ي]?|ياريت|يا\s+ريت)\s+)?'
+                 r'(?:مطلوب|المطلوب|اعاده|اعد|رتب|رتبي|نظم|نظمي|تنظيم|طور|طوري|تطوير|حسن|حسني|تحسين|خطط|خططي|اصدر|اصدري|اصدار|انشي|انشيي|انتج|انتجي|صمم|صممي|منتج|منتجي|انشر|انشري|سوي|سويلي|سويها|تصدري|تصدر|اقفل|اقفلي|اغلق|اغلقي|ارسل|ارسلي|ارسلها|ابعث|ابعتي|سجل|سجلي|اعطني|عطني|اديني|جهز|جهزي|طلع|طلعي|اطلع|افتح|افتحي|ابغي|ابي|ابغاك|ابغيك|عايز|عاوز|عايزك|عايزاك|عاوزك|عاوزاك|عايزه|داير|محتاج|احتاج|ودي|عاوزين|وش|ايش|شنو|كم|كشف|راجع|راجعي|شيك|شيكي|تابع|تابعي|وضح|وضحي|فسر|اشرح|اعمل|اعملي|اعطيني|احسب|احسبي|اكتب|اكتبي|حدد|حددي|شوف|شوفي|وريني|وين|فين|متي|كيف|هل|ليش|ليه|تراجع|تراجعي|ترسل|ترسلي|تجهز|تجهزي|تشيك|تشوف|تتابع|تحسب|توضح|تعطيني|تعمل|تفتح|تطلع|تكتب|تحدد|تسجل|تقول|لا\s+ترسل|لا\s+ترسلي|ما\s+ترسل|ما\s+ترسلي|وقف|وقفي|الغ)\b')
 
 
 def route(raw):
     """«مدير المالية: …», «قسم النقل، …», «الحاويات: …» → (department key, the rest). None otherwise.
     A bare department word without «مدير/قسم» or a colon is NOT routed, so ordinary sentences are unaffected."""
     text = str(raw or '').strip()
-    folded = _fold(text)
+    folded, offsets = office_conversation.fold_with_offsets(text)
     for key, d in DEPARTMENTS.items():
         for alias in sorted(set(d['aliases']) | {d['name'], d['manager']}, key=len, reverse=True):
             a = re.escape(_fold(alias))
@@ -262,7 +267,8 @@ def route(raw):
                 # Owner (13 Dec 2026) wrote «امجد ارسل لي الكشف»: the person's name then a request verb routes too.
                 m = m or re.match(r'^' + n + r'\s+(?=' + COMMAND_VERBS + r')', folded)
             if m:
-                return key, text[m.end():].strip() or 'وش وضع القسم اليوم؟'
+                end = offsets[m.end()-1] if m.end() else 0
+                return key, text[end:].strip() or 'وش وضع القسم اليوم؟'
     return None
 
 
@@ -276,6 +282,8 @@ def scope(key):
     from app.command_agent import TOOLS
     d = DEPARTMENTS[key]
     names = set(d['tools']) | set(COMMON) | {'office_report'}
+    if key == 'finance':
+        names.add('send_management_group')
     names &= {t['name'] for t in TOOLS}
     others = '، '.join(f"{x['name']} ({x.get('person', '')})" for k, x in DEPARTMENTS.items() if k != key)
     system = (f"\n\nأنت الآن {d.get('person', '')}، «{d['manager']}» في المكتب الافتراضي لآفاق طويق — قسم {d['name']}. مهمتك: {d['role']} "
@@ -283,7 +291,7 @@ def scope(key):
               f'إذا احتاج الطلب قسمًا آخر ({others}) فاطلبه من الزميل مباشرة بأداة ask_colleague وارجع للمالك بالنتيجة، '
               'ولا تحيل المالك لزميل. كل بريد يخرج من البريد الرسمي تراه دانة، وردود الوكلاء ترجع لمن أرسل. '
               'ربط الحسابات والإعدادات التقنية (مثل رموز الخدمات في Railway) يتولاها المالك نفسه؛ لا تحيلها لمدير آخر. '
-              'مدراء المكتب (فيصل، خالد، سلطان، نورة، ريم، لمى، دانة، هند) موظفون افتراضيون داخل الوكيل وليس لهم جوالات؛ '
+              'مدراء المكتب (' + '، '.join(x.get('person','') for x in DEPARTMENTS.values()) + ') موظفون افتراضيون داخل الوكيل وليس لهم جوالات؛ '
               'الفريق البشري هو المسجل في list_employees، فلا تطلب تسجيل مدير افتراضي كموظف. '
               'لكل شحنة ملف مشترك (shipment_file): صاحبها وجواله وإيميله والحاويات والبيان والمرحلة والخطوة التالية — '
               'ارجع له أولًا لأي سؤال عن عميل أو شحنة، وحدّثه (shipment_file_update) عند أي تقدم. '
@@ -294,7 +302,8 @@ def scope(key):
               'إذا أعادت أداة نتيجة بديلة (مثل فتح الصفحة على جهاز آفاق طويق) فاعرضها كما هي ولا تقل إن الأمر غير متاح. '
               + ('\nمرجعك المهني: لأي سؤال تخليص عملي شغّل clearance_expert، ولأي سؤال نظامي أو عن المواد والمدد والموانئ شغّل zatca_rules، '
                  'ولأرضيات الميناء port_storage، وللتفاويض fasah_authorizations — وأجب منها لا من الذاكرة.' if key == 'clearance' else '')
-              + '\nأرقام القسم الآن:\n' + snapshot_text(key))
+              + ('\nلديك صلاحية إرسال رسالة نصية عادية إلى قروب آفاق طويق الإدارة والمحاسبة، من المكتب أو المحادثة الموثقة استخدمي send_management_group مع اسم القروب الصريح والنص، ثم رمز الاعتماد. لا تقولي إنك لا تملكين أداة عند طلب هذا القروب. إذا كنت تردين داخل القروب نفسه فالرد المباشر يكفي، ولا تنشئي مهمة ثانية. لا يشمل الإذن قروبات أخرى أو تثبيت رسالة في واتساب.' if key == 'finance' else '')
+              + office_conversation.GUIDANCE + '\nأرقام القسم الآن:\n' + snapshot_text(key))
     return {'key': key, 'tools': names, 'system': system}
 
 
@@ -317,6 +326,19 @@ def history(key, limit=20):
     with db() as c:
         return list(reversed(c.execute('SELECT * FROM office_messages WHERE department=%s ORDER BY id DESC LIMIT %s',
                                        (key, limit)).fetchall()))
+
+
+def conversation_history(key, author, channel, limit=8):
+    # Query only this caller's relevant channels; keep the audit/history table intact.
+    if not author or (channel not in office_conversation.DIRECT_CHANNELS and channel != 'زميل'):
+        return []
+    channels = sorted(office_conversation.DIRECT_CHANNELS if channel in office_conversation.DIRECT_CHANNELS else {channel})
+    init()
+    with db() as c:
+        rows = c.execute('''SELECT author, channel, command, reply FROM office_messages
+            WHERE department=%s AND lower(btrim(author))=lower(btrim(%s)) AND channel=ANY(%s)
+            ORDER BY id DESC LIMIT %s''', (key, str(author), channels, limit)).fetchall()
+    return office_conversation.matching_history(reversed(rows), author, channel, limit)
 
 
 # ---------- live numbers per department ----------
@@ -437,6 +459,7 @@ def _admin(request):
 STYLE = '''<style>body{font-family:Tahoma,Arial;background:#06121d;color:#eef6fb;margin:0}.w{max-width:1300px;margin:auto;padding:20px}
 a{color:#7cc4ff}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
 .card{background:#102536;border:1px solid #28475d;border-radius:16px;padding:16px}.card h2{margin:0 0 6px;font-size:19px}
+.staff-heading{display:flex;align-items:center;gap:12px;margin-bottom:10px}.staff-heading h1,.staff-heading h2{margin:0}.staff-portrait{width:72px;height:72px;flex:0 0 auto;object-fit:cover;border:2px solid #375a70;border-radius:50%}.staff-name{color:#eef6fb;font-weight:bold;margin-top:4px}
 .muted{color:#9fb4c4;font-size:13px}.kpi{display:flex;justify-content:space-between;border-bottom:1px solid #1d3a4f;padding:6px 0}
 .kpi b{font-size:18px}.btn{display:inline-block;margin-top:10px;padding:8px 12px;border-radius:10px;background:#22c55e;color:#04130a;
 font-weight:bold;text-decoration:none;border:0;cursor:pointer}.msg{background:#0b1c29;border-radius:12px;padding:10px;margin:8px 0;white-space:pre-wrap}
@@ -453,6 +476,9 @@ def _page(title, body):
 ASSETS = Path(__file__).resolve().parent / 'office_assets'
 TEMPLATE = Path(__file__).resolve().parent / 'office_3d.html'
 TYPES = {'.js': 'application/javascript', '.glb': 'model/gltf-binary'}
+# Synthetic staff portraits are separate from private uploaded photos.
+# Serve both only through the existing authenticated photo endpoint.
+PORTRAITS = ASSETS / 'portraits'
 
 
 def _state(session=None):
@@ -485,15 +511,37 @@ def office_3d(request: Request):
 @router.get('/office/assets/{path:path}')
 def office_asset(path: str):
     target = (ASSETS / path).resolve()
-    if ASSETS not in target.parents or not target.is_file() or target.suffix not in TYPES:
+    if ASSETS not in target.parents or not target.is_file():
         raise HTTPException(404, 'غير موجود')
-    return FileResponse(target, media_type=TYPES[target.suffix], headers={'Cache-Control': 'public, max-age=604800'})
+    # Only public decorative textures may be served here. Portraits stay
+    # behind the authenticated /office/api/photo endpoint.
+    media_type = TYPES.get(target.suffix)
+    if target.parent == ASSETS / 'decor' and target.name in {
+        'walnut-v1.jpg', 'limestone-v1.jpg', 'carpet-v1.jpg', 'plaster-v1.jpg'
+    }:
+        media_type = 'image/jpeg'
+    if not media_type:
+        raise HTTPException(404, 'غير موجود')
+    return FileResponse(target, media_type=media_type, headers={'Cache-Control': 'public, max-age=604800'})
 
 
 @router.get('/office/api/state')
 def office_state(request: Request):
     _admin(request)
     return JSONResponse(json.loads(json.dumps(_state(), ensure_ascii=False, default=str)))
+
+
+@router.get('/office/invoices/{job_id}.pdf')
+def office_invoice_pdf(job_id: int, request: Request):
+    """Preview an already closed shipment payment request; never creates or sends one."""
+    _admin(request)
+    from app import job_files
+    data = job_files.closed_pdf(job_id)
+    if data is None:
+        raise HTTPException(404, 'لا توجد مطالبة شحنة مقفلة بهذا الرقم.')
+    return Response(data, media_type='application/pdf', headers={
+        'Content-Disposition': f'attachment; filename="shipment-claim-{job_id}.pdf"',
+        'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer'})
 
 
 @router.get('/office/api/report')
@@ -679,6 +727,11 @@ def prepare_video(data, text, actor):
 
 # ---------- real staff photos (owner, 22 Nov 2026): kept in the DB (the repo is public), shown only inside the office ----------
 _PHOTO_CACHE = {}
+# Owner-requested Faisal portrait reset: retain old private data without using it
+# as the displayed avatar; a new upload after the reset still takes priority.
+_PHOTO_DEFAULT_RESET_AT = {
+    'clearance': dt.datetime(2026, 12, 15, 18, 25, 47, tzinfo=dt.timezone.utc),
+}
 
 
 def _photo_table(c):
@@ -687,27 +740,36 @@ def _photo_table(c):
 
 
 def photo(key):
-    """(mime, bytes, version) of a manager's photo: an uploaded one, else STAFF_PHOTO_<KEY> (base64 JPEG) from the server
-    settings; None when there is none."""
+    """Prefer a current private upload, then the server setting, then the generated avatar."""
     import base64
+    import hashlib
     import os
+    if key not in DEPARTMENTS:
+        return None
+    reset_at = _PHOTO_DEFAULT_RESET_AT.get(key)
     try:
         from app.storage import db
         with db() as c:
             _photo_table(c)
             row = c.execute('SELECT mime, data, updated_at FROM staff_photos WHERE key=%s', (key,)).fetchone()
-        if row:
+        if row and (reset_at is None or row['updated_at'] >= reset_at):
             return row['mime'], bytes(row['data']), str(int(row['updated_at'].timestamp()))
     except Exception as exc:
         print('STAFF_PHOTO', type(exc).__name__, str(exc)[:120], flush=True)
-    raw = os.getenv('STAFF_PHOTO_' + key.upper(), '').strip()
+    raw = os.getenv('STAFF_PHOTO_' + key.upper(), '').strip() if reset_at is None else ''
     if raw:
         try:
             data = base64.b64decode(raw)
             return ('image/png' if data[:4] == b'\x89PNG' else 'image/jpeg'), data, 'env' + str(len(raw))
         except ValueError:
-            return None
-    return None
+            pass
+    # Fictional headshots are defaults; an explicit reset hides the legacy
+    # portrait without deleting it or storing generated artwork in the database.
+    try:
+        data = (PORTRAITS / (key + '.jpg')).read_bytes()
+    except OSError:
+        return None
+    return 'image/jpeg', data, 'generated-' + hashlib.sha256(data).hexdigest()[:12]
 
 
 def photo_version(key):
@@ -716,6 +778,18 @@ def photo_version(key):
     except Exception:
         return ''
     return got[2] if got else ''
+
+
+def portrait_markup(key):
+    """Portrait for the compact office card view, using the same private endpoint."""
+    version = photo_version(key)
+    if not version:
+        return ''
+    label = 'صورة تمثيلية مولّدة' if version.startswith('generated-') else 'صورة الموظف'
+    name = html.escape(DEPARTMENTS[key].get('person', ''), quote=True)
+    from urllib.parse import quote
+    return (f'<img class="staff-portrait" src="/office/api/photo/{quote(key, safe="")}?v={quote(version, safe="")}"'
+            f' alt="{name} — {label}" title="{label}" width="72" height="72">')
 
 
 def square_jpeg(data, size=320):
@@ -848,7 +922,8 @@ def office(request: Request):
     cards = ''
     for key, d in DEPARTMENTS.items():
         kpis = ''.join(f'<div class="kpi"><span>{e(label)}</span><b>{"—" if v is None else e(str(v))}</b></div>' for label, v in snapshot(key))
-        cards += (f'<div class="card"><h2>{d["icon"]} {e(d["name"])}</h2><div class="muted">{e(d["manager"])} — {e(d["role"])}</div>'
+        cards += (f'<div class="card"><div class="staff-heading">{portrait_markup(key)}<div><h2>{d["icon"]} {e(d["name"])}</h2>'
+                  f'<div class="staff-name">{e(d.get("person", ""))}</div></div></div><div class="muted">{e(d["manager"])} — {e(d["role"])}</div>'
                   f'{kpis}<a class="btn" href="/office/{key}">تحدث مع {e(d["manager"])}</a></div>')
     body = ('<p><a href="/office">← المكتب ثلاثي الأبعاد</a> · <a href="/dashboard">النظام</a> · <a href="/office/group-inbox">📥 وارد القروبات</a></p><h1>🏢 المكتب الافتراضي — آفاق طويق</h1>'
             '<p class="muted">كل قسم له مدير يعمل بأدوات قسمه فقط. تقدر تكلمه هنا أو على واتساب: «مدير المالية: …»، '
@@ -870,7 +945,8 @@ def department_page(key: str, request: Request):
                  f'{e(m["created_at"].astimezone(RIYADH).strftime("%d/%m %H:%M"))}</span>\n{e(m["command"])}</div>'
                  f'<div class="msg him">{e(m["reply"])}</div>')
     kpis = ''.join(f'<div class="kpi"><span>{e(label)}</span><b>{"—" if v is None else e(str(v))}</b></div>' for label, v in snapshot(key))
-    body = (f'<p><a href="/office">← المكتب الافتراضي</a></p><h1>{d["icon"]} {e(d["manager"])}</h1>'
+    body = (f'<p><a href="/office">← المكتب الافتراضي</a></p><div class="staff-heading">{portrait_markup(key)}'
+            f'<div><h1>{d["icon"]} {e(d["manager"])}</h1><div class="staff-name">{e(d.get("person", ""))}</div></div></div>'
             f'<p class="muted">{e(d["role"])}</p><div class="grid"><div class="card"><h2>أرقام القسم الآن</h2>{kpis}</div>'
             f'<div class="card"><h2>اكتب لمدير القسم</h2><form method="post" action="/office/{key}">'
             f'<input type="hidden" name="csrf" value="{e(session.get("csrf") or "")}">'
@@ -939,15 +1015,21 @@ def ask(key, text, author, manager=True, channel='المنصة', owner=None, att
     owner = whose uploaded files ask_document reads; attached = (filename, kind) of a file sent with this message."""
     from app import command_agent, staff_documents
     from app.team import CONTEXT, ROLE
-    past = [{'command': m['command'], 'reply': m['reply']} for m in history(key, 4)]
-    prompt = (MEETING_NOTE + text) if meeting else text
+    past = conversation_history(key, author, 'اجتماع' if meeting else channel)
+    prompt = text or ('اقرأ الملف ولخص لي أهم ما فيه.' if attached else '')
+    if meeting:
+        prompt = MEETING_NOTE + prompt
     if attached:
-        prompt = (text or 'اقرأ الملف ولخص لي أهم ما فيه.') + (
+        prompt += (
             f"\n\n[أرفق المالك الآن ملف «{attached[0]}» ({KIND_AR.get(attached[1], attached[1])}). اقرأه بأداة ask_document قبل الرد. "
             'لا تسجل أو ترسل شيئًا بناءً عليه إلا إذا طلب ذلك صراحة.]')
     role = ROLE.set({'name': author, 'manager': manager})
     ctx = CONTEXT.set({'history': past})
-    scope_token = command_agent.OFFICE.set(scope(key))
+    office_scope = scope(key)
+    office_scope['history'] = past
+    if meeting:
+        office_scope['system'] += '\n' + MEETING_NOTE
+    scope_token = command_agent.OFFICE.set(office_scope)
     doc_token = staff_documents.SENDER.set(owner) if owner else None
     chat = chat or (owner_chat() if channel == 'المنصة' else None)
     chat_token = command_agent.CHAT.set(chat) if chat else None

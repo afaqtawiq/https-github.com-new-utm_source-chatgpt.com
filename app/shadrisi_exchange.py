@@ -78,6 +78,9 @@ def init():
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(group_message_id, seq))''')
         c.execute('CREATE INDEX IF NOT EXISTS shadrisi_entries_date ON shadrisi_entries(entry_date)')
         c.execute('CREATE TABLE IF NOT EXISTS shadrisi_daily(day DATE PRIMARY KEY, outcome TEXT NOT NULL, sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW())')
+        c.execute('''CREATE TABLE IF NOT EXISTS shadrisi_deductions(id BIGSERIAL PRIMARY KEY, entry_date DATE NOT NULL,
+            amount NUMERIC NOT NULL, parties TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), cancelled BOOLEAN NOT NULL DEFAULT FALSE)''')
     _READY = True
 
 
@@ -385,6 +388,73 @@ def split(total):
     return out
 
 
+def _parties(text):
+    """«فهد وامل وايه» → the partners named; nothing named → the three partners (not محمد عبدالعزيز)."""
+    f = _fold(text or '')
+    keys = {'أمل عبدالعزيز': ('امل',), 'فهد عبدالعزيز': ('فهد',), 'آية محمد عوض': ('ايه', 'ايه', 'اية', 'ايه محمد')}
+    hit = [n for n, ks in keys.items() if any(k in f for k in ks)]
+    if 'محمد عبدالعزيز' in (text or '') and 'محمد عوض' not in (text or ''):
+        hit = [OWNER_SHARE[0]] + hit
+    return hit or list(OTHERS)
+
+
+def deduct(a, actor=''):
+    """Owner (16 Dec 2026): «خلي أمجد يخصم 134000 من أرباح أمس من أرباح فهد وأمل وآية ويرسل الكشف» — a deduction from the
+    day's profit, in Sudanese pounds, shared equally by the partners named; the statement shows it and the net shares."""
+    from app.storage import db
+    init()
+    amount = num(a.get('amount'))
+    if not amount or amount <= 0:
+        return 'اذكر مبلغ الخصم بالجنيه.'
+    day = _date(a.get('date')) if a.get('date') else None
+    day = day or (dt.datetime.now(RIYADH).date() - dt.timedelta(days=1))
+    parties = _parties(a.get('party') or a.get('note') or '')
+    with db() as c:
+        c.execute('INSERT INTO shadrisi_deductions(entry_date,amount,parties,note,created_by) VALUES(%s,%s,%s,%s,%s)',
+                  (day, amount, '|'.join(parties), str(a.get('note') or '')[:300], actor[:80]))
+    each = (Decimal(amount) / len(parties)).quantize(Decimal('0.01'))
+    return (f"✂️ سجلت خصم {_m(amount)} جنيه من أرباح {day} على {'، '.join(parties)} ({_m(each)} جنيه لكل واحد). "
+            'الكشف يظهر الخصم وصافي نصيب كل شريك.')
+
+
+def _date(text):
+    t = str(text or '').strip()
+    if t in ('امس', 'أمس', 'yesterday'):
+        return dt.datetime.now(RIYADH).date() - dt.timedelta(days=1)
+    if t in ('اليوم', 'today'):
+        return dt.datetime.now(RIYADH).date()
+    for fmt in ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y', '%d/%m'):
+        try:
+            d = dt.datetime.strptime(t, fmt).date()
+            return d.replace(year=dt.datetime.now(RIYADH).year) if fmt == '%d/%m' else d
+        except ValueError:
+            pass
+    return None
+
+
+def net_split(s):
+    """[(name, pounds, riyals)] after the month's deductions (each split equally on its partners; riyals at that
+    day's profit rate, or the month's)."""
+    base = [[n, v, r] for (n, v), (_, r) in zip(split(s['profit']), split(s.get('profit_sar') or 0))]
+    month_rate = (Decimal(s['profit']) / Decimal(s['profit_sar'])) if s.get('profit') and s.get('profit_sar') else None
+    for d in s.get('deductions') or []:
+        day_t = [t for t in s['transfers'] if t['entry_date'] == d['entry_date'] and t['profit'] and t.get('profit_sar')]
+        rate = (sum(t['profit'] for t in day_t) / sum(t['profit_sar'] for t in day_t)) if day_t else month_rate
+        names = [n for n in str(d['parties']).split('|') if n]
+        each = (Decimal(d['amount']) / len(names)).quantize(Decimal('0.01'))
+        for row in base:
+            if row[0] in names:
+                row[1] = Decimal(row[1]) - each
+                if rate:
+                    row[2] = (Decimal(row[2]) - each / rate).quantize(Decimal('0.01'))
+    return [tuple(r) for r in base]
+
+
+def deductions_text(s):
+    return '\n'.join(f"✂️ خصم {_m(d['amount'])} جنيه من أرباح {d['entry_date']} على {'، '.join(str(d['parties']).split('|'))}"
+                     + (f" ({d['note']})" if d.get('note') else '') for d in s.get('deductions') or [])
+
+
 def statement(month_text=''):
     from app.storage import db
     init()
@@ -411,7 +481,10 @@ def statement(month_text=''):
                            if t['profit'] is not None and t.get('sell_rate') else None)
         t['sdg'] = t['amount'] if str(t.get('currency') or '').upper() != 'SAR' else (
             t['amount'] * t['buy_rate'] if t.get('amount') is not None and t.get('buy_rate') else None)
-    return {'month': start.strftime('%Y-%m'), 'sales': sales, 'payments': payments, 'transfers': transfers, 'rate_today': rate_today,
+    with db() as c:
+        deductions = c.execute('''SELECT * FROM shadrisi_deductions WHERE NOT cancelled AND entry_date>=%s AND entry_date<%s
+            ORDER BY entry_date, id''', (start, end)).fetchall()
+    return {'month': start.strftime('%Y-%m'), 'deductions': deductions, 'deducted': sum(Decimal(d['amount']) for d in deductions), 'sales': sales, 'payments': payments, 'transfers': transfers, 'rate_today': rate_today,
             'sold': Decimal(sold), 'sold_sdg': sum((r['sdg'] or 0) for r in sales), 'paid': Decimal(paid), 'remaining': Decimal(sold) - Decimal(paid),
             'profit': sum((t['profit'] or 0) for t in transfers), 'profit_sar': sum((t['profit_sar'] or 0) for t in transfers),
             'transfer_sdg': sum((t['sdg'] or 0) for t in transfers),
@@ -537,8 +610,11 @@ def text(s):
                      f"{_m(t['sar']) or '؟'} ريال — بيع {_m(t['sell_rate']) or '؟'} شراء {_m(t['buy_rate']) or '؟'} — "
                      f"ربح {_m(t['profit']) or '؟'} جنيه = {_m(t.get('profit_sar')) or '؟'} ريال")
     lines.append(f"رصيد الجنيه: المباع {_m(s.get('sold_sdg'))} − المحوّل {_m(s['transfer_sdg'])} = الباقي {_m(s.get('balance_sdg'))} جنيه")
-    lines.append('توزيع الأرباح: ' + '، '.join(f'{n} {_m(v)} جنيه = {_m(r)} ريال'
-                                              for (n, v), (_, r) in zip(split(s['profit']), split(s.get('profit_sar') or 0))))
+    if s.get('deductions'):
+        lines.append(deductions_text(s))
+        lines.append(f"صافي الربح بعد الخصم: {_m(Decimal(s['profit']) - s['deducted'])} جنيه")
+    lines.append('توزيع الأرباح' + (' بعد الخصم' if s.get('deductions') else '') + ': ' + '، '.join(
+        f'{n} {_m(v)} جنيه = {_m(r)} ريال' for n, v, r in net_split(s)))
     if s['incomplete']:
         lines.append(f"⚠️ {s['incomplete']} قيد ناقص رقم (السعر أو المبلغ غير مكتوب)؛ ربحه غير محسوب في الإجمالي.")
     return '\n'.join(lines)
@@ -630,9 +706,13 @@ def pdf(s):
     say(f"إجمالي المحوّل: {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — إجمالي الربح: {_m(s['profit'])} جنيه = "
         f"{_m(s.get('profit_sar'))} ريال")
     say(f"رصيد الجنيه: إجمالي المباع {_m(s.get('sold_sdg'))} − إجمالي المحوّل {_m(s['transfer_sdg'])} = الباقي {_m(s.get('balance_sdg'))} جنيه")
+    if s.get('deductions'):
+        for line in deductions_text(s).split('\n'):
+            say(line)
+        say(f"صافي الربح بعد الخصم: {_m(Decimal(s['profit']) - s['deducted'])} جنيه")
     table(['الشريك', 'النسبة', 'نصيبه (جنيه)', 'نصيبه (ريال)'],
           [[n, '50%' if i == 0 else 'ثلث النصف الباقي', _m(v), _m(r)]
-           for i, ((n, v), (_, r)) in enumerate(zip(split(s['profit']), split(s.get('profit_sar') or 0)))], [2.5, 2, 1.8, 1.6])
+           for i, (n, v, r) in enumerate(net_split(s))], [2.5, 2, 1.8, 1.6])
     if s['incomplete']:
         say(f"تنبيه: {s['incomplete']} قيد ناقص رقم في الرسالة الأصلية.", font)
     doc.save()
@@ -704,8 +784,8 @@ def prepare_send(month_text, make_code):
 def _caption(s):
     return (f"كشف حسابات الشدريسي {s['month']} — المباع {_m(s['sold'])}، المسدد {_m(s['paid'])}، الباقي {_m(s['remaining'])} — "
             f"تحاويل {_m(s['transfer_sdg'])} جنيه = {_m(s['transfer_sar'])} ريال — الربح {_m(s['profit'])} جنيه = "
-            f"{_m(s.get('profit_sar'))} ريال (" + '، '.join(f'{n} {_m(v)} ج / {_m(r)} ر' for (n, v), (_, r)
-                                                       in zip(split(s['profit']), split(s.get('profit_sar') or 0))) + ')')
+            f"{_m(s.get('profit_sar'))} ريال" + (f" — خصم {_m(s['deducted'])} جنيه" if s.get('deductions') else '') + " ("
+            + '، '.join(f'{n} {_m(v)} ج / {_m(r)} ر' for n, v, r in net_split(s)) + ')')
 
 
 def to_owner(month_text=''):
@@ -725,8 +805,11 @@ def post_to_group(s):
     """Queue the statement text in «حسابات تحاويل الشدريسي» through WhatsApp Web on the work computer (the agent's
     number). Returns (task id or None, error). A failed post sends the PDF to the owner (post_failed)."""
     from app import agent_runner
-    tid, err = agent_runner.create_task('wa_group_post', {'group': STATEMENT_GROUP, 'text': text(s)[:3800], 'purpose': 'shadrisi'},
-                                        'تلقائي')
+    import base64
+    # Owner, 16 Dec 2026: «أمجد يرسل كشف الحساب PDF فقط للقروب وما يرسل الكشف كتابة».
+    tid, err = agent_runner.create_task('wa_group_post', {
+        'group': STATEMENT_GROUP, 'text': '', 'purpose': 'shadrisi', 'file_name': f"كشف الشدريسي {s['month']}.pdf",
+        'file_b64': base64.b64encode(pdf(s)).decode()}, 'تلقائي')
     return tid, err
 
 
@@ -821,8 +904,8 @@ def request_read(force=False):
     from app import agent_runner
     from app.storage import db
     with db() as c:
-        busy = c.execute("""SELECT 1 FROM runner_tasks WHERE kind='wa_group_read' AND (status IN ('queued','running')
-            OR (%s = FALSE AND created_at > NOW() - %s)) LIMIT 1""", (force, READ_EVERY)).fetchone()
+        busy = c.execute("""SELECT 1 FROM runner_tasks WHERE kind='wa_group_read' AND params_json LIKE %s AND (status IN ('queued','running')
+            OR (%s = FALSE AND created_at > NOW() - %s)) LIMIT 1""", ('%حسابات الشدريسي%', force, READ_EVERY)).fetchone()
     if busy:
         return None
     from app.amjad_replies import REPLY_GROUPS
@@ -857,6 +940,39 @@ def parse_meta(meta, now=None):
     return now, m.group(7).strip()
 
 
+def management_message_time(meta, now=None):
+    """WhatsApp locales can use an Arabic comma, two-digit year, or year-first dates."""
+    now = now or dt.datetime.now(RIYADH)
+    t = str(meta or '').translate(str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789'))
+    t = re.sub(r'[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', t)
+    header = re.search(r'\[([^\]]+)\]', t)
+    if not header:
+        return None
+    value = header.group(1)
+    tm = re.search(r'(\d{1,2})\s*[:：]\s*(\d{2})\s*(ص|م|AM|PM|am|pm)?', value)
+    dm = re.search(r'(?<!\d)(\d{1,4})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,4})(?!\d)', value)
+    if not tm or not dm:
+        return None
+    h, mi, period = int(tm.group(1)), int(tm.group(2)), (tm.group(3) or '').lower()
+    if period in ('م','pm') and h < 12:
+        h += 12
+    if period in ('ص','am') and h == 12:
+        h = 0
+    a,b,c = (int(dm.group(i)) for i in (1,2,3))
+    if len(dm.group(1)) == 4:
+        dates = [(a,b,c)]
+    else:
+        year = c + 2000 if c < 100 else c
+        dates = [(year,b,a), (year,a,b)]
+    values = []
+    for year,month,day in dates:
+        try:
+            values.append(dt.datetime(year, month, day, h, mi, tzinfo=RIYADH))
+        except ValueError:
+            continue
+    return min(values, key=lambda at: abs((now-at).total_seconds())) if values else None
+
+
 def read_picture(b64):
     """The text of a receipt picture from WhatsApp Web (owner, 14 Dec 2026: transfers in «تحاويل شدرة» are pictures)."""
     import httpx
@@ -880,7 +996,7 @@ def read_picture(b64):
 
 def after_read(tid):
     """A finished WhatsApp Web read: store the messages as group messages (once each), then record the entries."""
-    from app import group_watch
+    from app import group_watch, mgmt_group
     from app.storage import db
     try:
         with db() as c:
@@ -892,11 +1008,14 @@ def after_read(tid):
         every = bool(params.get('unread'))  # wa_follow: all groups with new messages go to the departments
         groups = json.loads(bytes(row['data']).decode('utf-8')) if row else []
         new = 0
+        mgmt_read = 0
         replies = []
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
             work = any(w in name for w in READ_GROUPS)
-            if not work and not every and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
+            management = mgmt_group.enabled() and mgmt_group.is_mgmt(name) and (every or any(
+                mgmt_group.is_mgmt(g) for g in params.get('groups') or []))
+            if not work and not every and not management and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
                 continue  # only the work groups asked for (14 Dec 2026: a chat preview matched)
             if work:
                 try:  # أمجد answers new messages of the transfers accounts group (owner, 15 Dec 2026)
@@ -922,11 +1041,35 @@ def after_read(tid):
                         pic = read_picture(m['shot'])
                         if pic:
                             body = (body + '\n' if body else '') + '[صورة إشعار تحويل]\n' + pic
+                if management:
+                    mgmt_read += 1
                 mine = bool(m.get('mine')) or str(m.get('id')).startswith('true_')  # our own message is not a request
                 new += bool(group_watch.store('waweb', 'waweb:' + name, name, mid, 'outgoing' if mine else 'incoming', '',
                                               who, body, int(m.get('media') or 0), at))
+                if management and mgmt_group.web_request(body):
+                    when = management_message_time(m.get('meta'))
+                    # A benign presence check, and only the latest visible message, can be answered once
+                    # using the first-seen time if WA omitted a usable date. No financial data or action
+                    # is ever authorised by a missing timestamp. DB idempotency prevents repeated replies.
+                    targeted = mgmt_group.web_request(body)
+                    if when is None and m is (g.get('messages') or [])[-1] and mgmt_group.presence_reply(*targeted):
+                        with db() as c:
+                            observed = c.execute('SELECT created_at FROM whatsapp_group_messages WHERE message_id=%s',
+                                                 (mid,)).fetchone()
+                        when = (observed or {}).get('created_at')
+                    print('MGMT_GROUP_CANDIDATE', bool(mine), bool(when), flush=True)
+                    mgmt_group.note_web_observation(name, mid, body, when, mine)
         read, stored = sync()
         print('SHADRISI_READ', tid, new, read, stored, flush=True)
+        if mgmt_read or any(mgmt_group.is_mgmt(g) for g in params.get('groups') or []):
+            print('MGMT_GROUP_READ_RESULT', tid, mgmt_read, flush=True)
+            # This is a background thread; send authorised, queued web replies immediately
+            # rather than waiting for the general worker startup delay. Atomic claim prevents duplicates.
+            if mgmt_read:
+                try:
+                    asyncio.run(mgmt_group.process(web_only=True))
+                except Exception as exc:
+                    print('MGMT_GROUP_DIRECT_PROCESS', type(exc).__name__, flush=True)
         for name, items in replies:  # after sync: the numbers أمجد quotes include what was just recorded
             from app import amjad_replies
             amjad_replies.handle(name, items)

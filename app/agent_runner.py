@@ -234,11 +234,15 @@ def create_task(kind, params, actor=''):
                                and re.fullmatch(r'[0-9a-f-]{36}', str(d.get('doc_id') or ''))][:6]
     if kind == 'wa_group_post':
         audio = str(params.get('audio_b64') or '')
+        doc, doc_name = str(params.get('file_b64') or ''), str(params.get('file_name') or '')
         params = {'group': str(params.get('group') or 'المحاسبة')[:60], 'text': str(params.get('text') or '')[:3800],
                   'purpose': str(params.get('purpose') or '')[:20]}
+        if doc and re.fullmatch(r'[A-Za-z0-9+/=]{100,4000000}', doc):  # a PDF statement, sent alone (owner 16 Dec 2026)
+            params['file_b64'] = doc
+            params['file_name'] = re.sub(r'[^\w.\- \u0600-\u06FF]', '', doc_name)[:80] or 'statement.pdf'
         if audio and re.fullmatch(r'[A-Za-z0-9+/=]{100,2800000}', audio):  # أمجد's voice answer (≈2 MB at most)
             params['audio_b64'] = audio
-        if not params['text'].strip() and not params.get('audio_b64'):
+        if not params['text'].strip() and not params.get('audio_b64') and not params.get('file_b64'):
             return None, 'لا يوجد نص للإرسال.'
         if not params['purpose']:
             params.pop('purpose')
@@ -569,6 +573,12 @@ async def finish(tid: int, request: Request):
         import threading
         from app import shadrisi_exchange
         threading.Thread(target=shadrisi_exchange.after_read, args=(tid,), daemon=True).start()
+    if task['kind'] == 'wa_group_post' and json.loads(task['params_json'] or '{}').get('purpose') == 'mgmt_web_reply':
+        print('MGMT_GROUP_REPLY_RESULT', tid, status, flush=True)
+    if task['kind'] == 'wa_group_read' and any(
+            g in ('افاق طويق الادارة والمحاسبة', 'آفاق طويق الإدارة والمحاسبة')
+            for g in json.loads(task['params_json'] or '{}').get('groups') or []):
+        print('MGMT_GROUP_READ_FINISH', tid, status, flush=True)
     if task['kind'] == 'wa_group_post' and status != 'done':
         import threading
         p = json.loads(task['params_json'] or '{}')
@@ -601,10 +611,12 @@ _LAST_FAILURE = {}
 
 
 def should_notify(kind, status, body):
-    """One message per distinct failure every 30 minutes; successes always."""
+    """Suppress routine successful group reads; report other results and deduplicate failures."""
     import time
     if status == 'done':
-        return True
+        # Owner: reading WhatsApp groups is background work, not a manager update.
+        # The saved result and after_read (including requested files) still run.
+        return kind != 'wa_group_read'
     res = (body or {}).get('result') or {}
     res = res if isinstance(res, dict) else {}
     err = str(res.get('error') or res.get('note') or status)[:80]

@@ -48,13 +48,60 @@ def _fold(text):
 def find(c, hint=''):
     """The open invoice by number, customer or shipment ref; with no hint, the only open one."""
     rows = c.execute("SELECT * FROM job_files WHERE status='open' ORDER BY id").fetchall()
-    h = _fold(hint).lstrip('#')
+    raw = str(hint or '').strip()
+    h = _fold(raw).lstrip('#')
+    if raw.startswith('#'):
+        exact = [r for r in rows if str(r['id']) == h]
+        return (exact[0] if len(exact) == 1 else None), (exact or rows)
     if h.isdigit():
         exact = [r for r in rows if str(r['id']) == h or r['ref'] == h]
         if exact:
-            return exact[0], rows
+            return (exact[0] if len(exact) == 1 else None), exact
     hits = [r for r in rows if h and (h in _fold(r['customer']) or h in _fold(r['ref']) or _fold(r['customer']) in h)] if h else rows
     return (hits[0] if len(hits) == 1 else None), (hits or rows)
+
+
+def find_closed(c, hint):
+    """Reuse a closed claim only when a nonempty reference identifies it uniquely."""
+    raw = str(hint or '').strip()
+    h = _fold(raw).lstrip('#')
+    if not h:
+        return None, []
+    rows = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL ORDER BY id DESC").fetchall()
+    if raw.startswith('#'):
+        hits = [r for r in rows if str(r['id']) == h]
+    else:
+        hits = [r for r in rows if str(r['id']) == h or _fold(r['ref']) == h or _fold(r['customer']) == h]
+    return (hits[0] if len(hits) == 1 else None), hits
+
+
+def _closed_links(job):
+    return (f"تحميل المطالبة PDF: /office/invoices/{job['id']}.pdf"
+            f"\nالمستند المالي #{job['finance_id']}: /finance/documents/{job['finance_id']}")
+
+
+def _closed_text(job, items):
+    return ('المطالبة سبق تجهيزها لهذه الشحنة؛ لم تُنشأ مطالبة جديدة.\n'
+            + _lines(job, items).replace('فاتورة مفتوحة', 'مطالبة مقفلة', 1) + '\n' + _closed_links(job))
+
+
+def _closed_or_which(c, hint, open_rows):
+    closed, matches = find_closed(c, hint)
+    if closed:
+        return _closed_text(closed, _items(c, closed['id']))
+    if matches:
+        return 'توجد عدة مطالبات مقفلة مطابقة؛ حددي رقم المطالبة: ' + '، '.join(f"#{r['id']} ({r['ref'] or r['customer']})" for r in matches[:8])
+    return _which(open_rows)
+
+
+def closed_pdf(job_id):
+    init()
+    with db() as c:
+        job = c.execute("SELECT j.* FROM job_files j JOIN finance_documents d ON d.id=j.finance_id WHERE j.id=%s AND j.status='closed' AND d.kind='claim' AND d.status IN ('draft','reviewed','posted')", (job_id,)).fetchone()
+        if not job:
+            return None
+        items = _items(c, job['id'])
+    return pdf(dict(job), items)
 
 
 def _which(rows):
@@ -116,6 +163,10 @@ def open_job(customer, ref='', note='', actor=''):
     if party:
         return f'⛔ {party} {CONTRACT_HINT}'
     with db() as c:
+        if ref:
+            existing = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL AND lower(trim(customer))=lower(trim(%s)) AND ref=%s ORDER BY id DESC LIMIT 1", (customer, str(ref)[:80])).fetchone()
+            if existing:
+                return _closed_text(existing, _items(c, existing['id']))
         same = c.execute("SELECT id FROM job_files WHERE status='open' AND customer=%s AND ref=%s", (customer, str(ref or '')[:80])).fetchone()
         if same:
             return f"الفاتورة #{same['id']} مفتوحة أصلًا لـ{customer}؛ أضيفي لها البنود."
@@ -158,7 +209,7 @@ def show(hint=''):
         if not job:
             if not hint and len(rows) > 1:
                 return '\n\n'.join(_lines(r, _items(c, r['id'])) for r in rows[:6])
-            return _which(rows)
+            return _closed_or_which(c, hint, rows)
         return _lines(job, _items(c, job['id']))
 
 
@@ -184,10 +235,17 @@ def close(hint, actor_id, make_code):
     with db() as c:
         job, rows = find(c, hint)
         if not job:
-            return _which(rows)
+            return _closed_or_which(c, hint, rows)
+        party = contract_customer(job['customer'])
+        if party:
+            return f'⛔ {party} {CONTRACT_HINT} لم تُقفل الفاتورة ولم يُنشأ قيد.'
+        if job['ref']:
+            existing = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL AND lower(trim(customer))=lower(trim(%s)) AND ref=%s ORDER BY id DESC LIMIT 1", (job['customer'], job['ref'])).fetchone()
+            if existing:
+                return _closed_text(existing, _items(c, existing['id']))
         items = _items(c, job['id'])
         if not items:
-            return 'الفاتورة فاضية؛ ما يتقفل شيء.'
+            return 'الفاتورة مفتوحة بلا بنود؛ أضيفي المدفوعات والخدمات المثبتة أولًا، ثم أصدري المطالبة. لم يُنشأ قيد.'
         t = totals(items)
         owner = billing_rules.owner_id(c)
         party = billing_rules.party_id(c, job['customer'], actor_id)
@@ -210,7 +268,8 @@ def close(hint, actor_id, make_code):
     code = make_code({'tool': 'job_claim_send', 'job': job['id']})
     send = (f'\nلإرسال المطالبة PDF في قروب {job["customer"]} اكتب: نفذ {code}' if code and len(str(code)) <= 8
             else '\n' + str(code))
-    return ('🔒 أُقفلت الفاتورة وسُجّلت مطالبة واحدة مسودة في المالية.\n' + _lines(job, items).replace('فاتورة مفتوحة', 'فاتورة', 1) + send)
+    closed = dict(job, finance_id=doc_id)
+    return ('🔒 أُقفلت الفاتورة وسُجّلت مطالبة واحدة مسودة في المالية.\n' + _lines(job, items).replace('فاتورة مفتوحة', 'مطالبة مقفلة', 1) + '\n' + _closed_links(closed) + send)
 
 
 LOGO = __import__('pathlib').Path(__file__).resolve().parent / 'assets' / 'afaq-logo-official.png'
@@ -250,8 +309,9 @@ def pdf(job, items):
     out = BytesIO()
     p = canvas.Canvas(out, pagesize=A4)
     p.setTitle(f"Afaq Twiq - Payment Request AFT-{int(job['id']):05d}")
-    now = dt.datetime.now(dt.timezone(dt.timedelta(hours=3)))
-    today = now.strftime('%d/%m/%Y')
+    riyadh = dt.timezone(dt.timedelta(hours=3))
+    now = job.get('closed_at') or dt.datetime.now(riyadh)
+    today = now.astimezone(riyadh).strftime('%d/%m/%Y')
     profile = {}
     try:
         from app import transport_platforms

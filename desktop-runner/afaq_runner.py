@@ -24,6 +24,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from urllib.parse import urlparse
 
 import requests
@@ -338,7 +339,8 @@ class Task:
         session is the one the owner signed in by scanning the QR code in this Chrome window; nothing else is touched."""
         group, text = str(self.params.get('group') or 'المحاسبة'), str(self.params.get('text') or '').strip()
         audio = str(self.params.get('audio_b64') or '')
-        if not text and not audio:
+        doc = str(self.params.get('file_b64') or '')
+        if not text and not audio and not doc:
             raise ValueError('لا يوجد نص للإرسال.')
         page = next((p for p in self.context.pages if 'web.whatsapp.com' in (p.url or '')), None)
         if page is None:
@@ -361,6 +363,10 @@ class Task:
             self.wait(page, 2.5)
             if not self.wa_open_chat(page, group):
                 raise ValueError('ما لقيت قروب «' + group + '» في واتساب ويب.')
+        if doc:  # owner, 16 Dec 2026: أمجد sends the statement as a PDF only — no text
+            self.wa_send_file(page, doc, str(self.params.get('file_name') or 'statement.pdf'))
+            self.step('📎 أرسلت ملف الكشف PDF في القروب')
+            return True
         if audio:  # أمجد's voice answer (owner, 15 Dec 2026: «الصوتي بالصوتي»)
             self.wa_send_audio(page, audio)
             self.step('🎙️ أرسلت رد أمجد الصوتي في القروب')
@@ -376,32 +382,152 @@ class Task:
         self.wait(page, 0.8)
         before = {r['id'] for r in page.evaluate(self.WA_ROWS_JS) or []}
         page.keyboard.press('Enter')
+        expanded = set()
         for _ in range(6):
             self.wait(page, 2)
-            if self.wa_posted(lines, before, page.evaluate(self.WA_ROWS_JS) or []):
+            rows = page.evaluate(self.WA_ROWS_JS) or []
+            if self.wa_posted(lines, before, rows):
                 break
+            # The visible prefix is only a hint for finding Read more, not
+            # proof of delivery. Expand only a new outgoing text candidate.
+            for mid in self.wa_collapsed_candidates(lines, before, rows):
+                if mid not in expanded:
+                    expanded.add(mid)
+                    page.evaluate(self.WA_ROWS_JS, [mid])
         else:
-            raise ValueError('كتبت الرسالة لكن ما ظهرت في القروب؛ أعيد المحاولة بالخاص.')
+            # An expansion in the last poll may already have exposed the body.
+            if not self.wa_posted(lines, before, page.evaluate(self.WA_ROWS_JS) or []):
+                raise ValueError('كتبت الرسالة لكن تعذّر تأكيد ظهورها في القروب؛ تحقّق قبل إعادة الإرسال.')
         self.step('✍️ كتبت رسالة المكتب في القروب')
         return True
 
-    WA_ROWS_JS = """() => Array.from(document.querySelectorAll('#main [data-id]'))
-      .map(r => ({id: r.getAttribute('data-id'), text: r.innerText || ''}))"""
+    WA_ROWS_JS = r"""(requestedIds) => {
+      // Playwright may pass null, not undefined, for a missing Python arg.
+      // Only an explicit array of nonempty string ids can request a click.
+      const expandIds = new Set(Array.isArray(requestedIds)
+        ? requestedIds.filter(id => typeof id === 'string' && id.trim()) : []);
+      const main = document.querySelector('#main');
+      if (!main) return [];
+        const excluded = 'header, footer, [contenteditable="true"], .quoted-message, [data-testid*="quoted"], [data-testid*="reply-context"], ' +
+                       '[data-testid*="reply-preview"], [data-testid="reply-message"], [data-testid="msg-time"], ' +
+                       '[data-testid="msg-meta"], [data-testid*="reaction"], [data-testid*="link-preview"]';
+      const visible = el => !el.hidden && getComputedStyle(el).display !== 'none' &&
+        getComputedStyle(el).visibility !== 'hidden' && el.getClientRects().length > 0;
+      const rows = [...main.querySelectorAll('[data-id]')].filter(r =>
+        !r.closest(excluded) && !r.parentElement.closest('#main [data-id]'));
+      const describe = row => {
+        const id = row.getAttribute('data-id');
+        const owned = el => el.closest('[data-id]') === row && !el.closest(excluded);
+        const has = cls => {
+          for (let el = row; el && el !== main; el = el.parentElement)
+            if (el.classList.contains(cls)) return true;
+          return [...row.querySelectorAll('.' + cls)].some(owned);
+        };
+        // Direction must be positive evidence, not the absence of message-in.
+        // A contradictory WhatsApp data-id prefix is also a reason to reject.
+        const outgoing = !!id.trim() && has('message-out') && !has('message-in') && !id.startsWith('false_');
+        const moreMarker = '[data-testid="read-more"], [data-testid="read-more-button"], .read-more';
+        const more = [...row.querySelectorAll('button, [role="button"], ' + moreMarker)]
+          .filter(el => owned(el) && !el.closest('a[href]') && (el.matches(moreMarker) ||
+            /^(read more|قراءة المزيد|اقرأ المزيد|إقرأ المزيد|عرض المزيد|المزيد)$/i.test(
+              (el.innerText || el.getAttribute('aria-label') || '').replace(/[\u200e\u200f\u061c]/g, '').trim())));
+        const emojiOf = el => {
+          const value = el.getAttribute('data-plain-text') || el.getAttribute('alt') || '';
+          // A generic image's descriptive alt (e.g. "invoice") isn't message text.
+          return /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value) ? value : '';
+        };
+        let bodies = [...row.querySelectorAll('.selectable-text, [data-testid="msg-text"]')].filter(owned);
+        // Emoji-only bubbles may use an image directly in the message's
+        // copyable body. Do not fall back to row.innerText (sender/time/quote).
+        if (!bodies.length) bodies = [...row.querySelectorAll('[data-pre-plain-text]')].filter(el =>
+          owned(el) && [...el.querySelectorAll('img')].some(img => owned(img) && emojiOf(img)));
+        // Some large emoji bubbles have no selectable/copyable wrapper.
+        // Only explicitly marked emoji images qualify; not arbitrary image alt text.
+        const jumbo = !bodies.length;
+        if (jumbo) bodies = [...row.querySelectorAll('img.emoji, img[data-emoji]')]
+          .filter(el => owned(el) && !el.closest('button, [role="button"]'));
+        bodies = bodies.filter(el => !bodies.some(other => other !== el && other.contains(el)));
+        let complete = true;
+        const read = node => {
+          if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
+          if (node.nodeType !== Node.ELEMENT_NODE || !owned(node) || more.some(el => el.contains(node))) return '';
+          if (node.hidden || getComputedStyle(node).display === 'none' || getComputedStyle(node).visibility === 'hidden') return '';
+          if (node.tagName === 'IMG') {
+            const emoji = emojiOf(node);
+            if (!emoji) complete = false; // an unlabelled image is not a match
+            return emoji || '';
+          }
+          if (node.tagName === 'BR') return '\n';
+          const text = [...node.childNodes].map(read).join('');
+          return ['DIV', 'P'].includes(node.tagName) ? '\n' + text + '\n' : text;
+        };
+        const text = bodies.map(read).join(jumbo ? '' : '\n').trim();
+        return {id, outgoing, text: complete ? text : '', collapsed: more.length > 0, more};
+      };
+      const described = rows.map(describe);
+      if (expandIds.size) {
+        for (const id of expandIds) {
+          const matches = described.filter(r => r.id === id);
+          if (matches.length === 1 && matches[0].outgoing && matches[0].more.length === 1 &&
+              visible(matches[0].more[0]))
+            matches[0].more[0].click();
+        }
+        // Callers must obtain a fresh snapshot after expansion.
+        return [];
+      }
+      return described.map(({more, ...row}) => row);
+    }"""
 
     @staticmethod
-    def wa_posted(lines, before, rows):
-        """Is the text just written in a NEW message of the open chat? 15 Dec 2026: the statement ends with «⚠️ …» and
-        WhatsApp Web draws emoji as pictures, hides the end of a long text behind «Read more» and removes * and _ marks,
-        so looking for the last line as typed reported posted messages as failed. Letters and digits only are compared,
-        any line counts, and the compose box or an older identical message never does."""
-        def plain(t):
-            return re.sub(r'[\W_]+', '', str(t or ''))
-        probes = [plain(l)[:40] for l in lines]
-        probes = [p for p in probes if len(p) >= 6] or [p for p in probes if p]
-        new = [r for r in rows if r.get('id') not in before]
-        if not probes:  # only emoji or signs: a new message is the proof
-            return bool(new)
-        return any(p in plain(r.get('text')) for r in new for p in probes)
+    def wa_normalize(text):
+        # Keep punctuation, numbers, emoji (including skin tones and ZWJ).
+        # Ignore layout whitespace, bidi controls and emoji presentation selectors.
+        text = unicodedata.normalize('NFC', str(text or ''))
+        text = re.sub(r'[\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff\ufe0e\ufe0f]', '', text)
+        return ' '.join(text.split())
+
+    @classmethod
+    def wa_expected(cls, lines):
+        raw = '\n'.join(lines)
+        # WhatsApp renders paired formatting marks instead of displaying them.
+        # Never strip all non-alphanumerics: e.g. 👍 != 👎 and 1.5 != 15.
+        rendered = raw
+        for mark in ('```', '*', '_', '~', '`'):
+            delim = re.escape(mark)
+            rendered = re.sub(r'(?<!\w)' + delim + r'(?!\s)(.+?)(?<!\s)' + delim + r'(?!\w)',
+                              lambda m: m[1] if m[1].strip('*_~` ') else m[0], rendered,
+                              flags=re.S if mark == '```' else 0)
+        return {cls.wa_normalize(raw), cls.wa_normalize(rendered)} - {''}
+
+    @staticmethod
+    def wa_new_outgoing(before, rows):
+        # Missing, repeated or previously seen ids cannot prove a new send.
+        counts = {}
+        for row in rows:
+            mid = row.get('id')
+            if isinstance(mid, str) and mid.strip():
+                counts[mid] = counts.get(mid, 0) + 1
+        return [r for r in rows if isinstance(r.get('id'), str) and counts.get(r['id']) == 1
+                and r['id'] not in before and r.get('outgoing') is True]
+
+    @classmethod
+    def wa_posted(cls, lines, before, rows):
+        """Only a new outgoing bubble with the complete matching body counts."""
+        expected = cls.wa_expected(lines)
+        return any(not r.get('collapsed') and cls.wa_normalize(r.get('text')) in expected
+                   for r in cls.wa_new_outgoing(before, rows))
+
+    @classmethod
+    def wa_collapsed_candidates(cls, lines, before, rows):
+        expected = cls.wa_expected(lines)
+        candidates = []
+        for row in cls.wa_new_outgoing(before, rows):
+            if not row.get('collapsed'):
+                continue
+            prefix = cls.wa_normalize(row.get('text')).rstrip('…').removesuffix('...').rstrip()
+            if prefix and any(text.startswith(prefix) for text in expected):
+                candidates.append(row['id'])
+        return candidates
 
     WA_READ_JS = """() => {
       const out = [];
@@ -731,31 +857,52 @@ class Task:
         const audio = resolve();
         if (!audio || [...sessions.values()].some(s => s.audio === audio)) return 'unbound';
         const valid = () => resolve() === audio;
-        // currentSrc can lag behind a new src during resource selection. Do
-        // not read the previous source in that interval.
-        const source = () => {
-            const declared = audio.getAttribute('src') ? audio.src : '';
-            const selected = audio.currentSrc || '';
-            if (declared && selected && declared !== selected) return '';
-            return selected || declared;
+        // currentSrc can lag behind resource selection, including after src
+        // is removed or a child <source> is replaced. Require a declaration
+        // on this exact element; never treat an orphaned currentSrc as proof.
+        const declarations = () => {
+            if (audio.srcObject) return [];
+            if (audio.getAttribute('src') !== null)
+                return audio.getAttribute('src') ? [audio.src] : [];
+            return Array.from(audio.querySelectorAll('source'))
+                .filter(el => el.parentElement === audio && el.getAttribute('src'))
+                .map(el => el.src);
         };
-        const session = {id, audio, valid, source, started: false, abort: new AbortController()};
+        const source = () => {
+            const declared = declarations();
+            const selected = audio.currentSrc || '';
+            if (selected) return declared.includes(selected) ? selected : '';
+            // With child <source> elements the browser must select one first.
+            return audio.getAttribute('src') && declared.length === 1 ? declared[0] : '';
+        };
+        const initial = declarations();
+        const session = {id, audio, valid, source, declarations, initial, started: false,
+            pinned: source() || (initial.length === 1 ? initial[0] : ''), captured: '',
+            abort: new AbortController()};
         session.close = () => {
             sessions.delete(token);
             session.abort.abort();
             clearTimeout(session.expiry);
-            if (!session.started) return true;
-            const before = session.before;
+            // Recheck ownership/source at the final commit boundary, not just
+            // when fetch resolves. A vanished/expired session cannot commit.
             let restored = true;
+            try {
+                if (session.captured && (!valid() || source() !== session.captured)) restored = false;
+            } catch (e) { restored = false; }
+            if (!session.started) return restored;
+            const before = session.before;
             const attempt = fn => { try { fn(); } catch (e) { restored = false; } };
             // If reassigned, do not pause/seek somebody else's playback.
             // Always undo the mute applied by this capture.
             try {
-                if (valid() || !audio.isConnected) {
+                if ((valid() || !audio.isConnected) &&
+                    (!session.pinned || declarations().includes(session.pinned))) {
                     attempt(() => { if (before.paused) audio.pause(); });
                     attempt(() => { if (audio.currentTime !== before.time) audio.currentTime = before.time; });
                     attempt(() => { if (audio.volume !== before.volume) audio.volume = before.volume; });
                     attempt(() => { if (audio.playbackRate !== before.rate) audio.playbackRate = before.rate; });
+                    if (audio.paused !== before.paused || Math.abs(audio.currentTime - before.time) > 0.05 ||
+                        audio.volume !== before.volume || audio.playbackRate !== before.rate) restored = false;
                 } else {
                     restored = false;
                 }
@@ -763,6 +910,7 @@ class Task:
                 restored = false;
             } finally {
                 attempt(() => { audio.muted = before.muted; });
+                if (audio.muted !== before.muted) restored = false;
             }
             return restored;
         };
@@ -771,7 +919,7 @@ class Task:
         session.expiry = setTimeout(session.close, 15000);
         // Prefer an already assigned source; do not interrupt an existing
         // playback, even when another message is playing at the same time.
-        if (audio.currentSrc || audio.getAttribute('src') || !audio.paused) return 'ready';
+        if (audio.currentSrc || audio.srcObject || initial.length || !audio.paused) return 'ready';
         // PR #492 left a permanent prototype hook in already-open tabs. Its
         // original function is not recoverable; do not invoke it again.
         if (window.__afaqHook2) return 'legacy';
@@ -802,8 +950,12 @@ class Task:
     LAST_BLOB_JS = """async (token) => {
         const session = window.__afaqVoiceCaptures?.get(token);
         if (!session || !session.valid()) return {status: 'unbound'};
+        if (session.pinned && !session.declarations().includes(session.pinned)) return {status: 'unbound'};
         const src = session.source();
         if (!src) return {status: 'pending'};
+        if ((session.pinned && session.pinned !== src) ||
+            (session.initial.length && !session.initial.includes(src))) return {status: 'unbound'};
+        session.pinned = src;
         // Local object URLs only: no network request for a remote media URL.
         if (!src.startsWith('blob:')) return {status: 'invalid'};
         const controller = new AbortController();
@@ -817,19 +969,55 @@ class Task:
             const mime = blob.type.split(';')[0].trim().toLowerCase();
             // Enforce the existing base64 payload bound BEFORE allocation.
             if (!blob.size || Math.ceil(blob.size / 3) * 4 >= 5600000) return {status: 'invalid'};
-            if (!/^audio\\/[a-z0-9][a-z0-9.+-]*$/.test(mime) && mime !== 'application/ogg')
-                return {status: 'invalid'};
+            const ogg = ['application/ogg', 'audio/ogg', 'audio/opus'].includes(mime);
+            const wav = ['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/vnd.wave'].includes(mime);
+            // Supported voice containers only. A Blob's MIME is caller-
+            // supplied metadata, so an arbitrary audio/* label is not proof.
+            if (!ogg && !wav) return {status: 'invalid'};
             const buf = new Uint8Array(await blob.arrayBuffer());
-            // application/ogg is ambiguous (it can also contain video); and
-            // an Ogg audio label alone is insufficient. Require an audio BOS
-            // packet (OpusHead or Vorbis), not a video/unknown Ogg stream.
-            if (mime === 'application/ogg' || mime === 'audio/ogg' || mime === 'audio/opus') {
-                const ascii = (i, n) => String.fromCharCode(...buf.subarray(i, i + n));
-                const offset = 27 + (buf[26] || 0);
-                if (ascii(0, 4) !== 'OggS' || !(buf[5] & 2) ||
-                    !(ascii(offset, 8) === 'OpusHead' ||
-                      (buf[offset] === 1 && ascii(offset + 1, 6) === 'vorbis')))
-                    return {status: 'invalid'};
+            const ascii = (i, n) => String.fromCharCode(...buf.subarray(i, i + n));
+            const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+            if (ogg) {
+                // Check every logical stream's BOS packet, not merely the
+                // first page (an audio+video multiplex must be refused).
+                const streams = new Set();
+                for (let pos = 0; pos < buf.length;) {
+                    if (pos + 27 > buf.length || ascii(pos, 4) !== 'OggS' || buf[pos + 4] !== 0)
+                        return {status: 'invalid'};
+                    const count = buf[pos + 26], offset = pos + 27 + count;
+                    if (offset > buf.length) return {status: 'invalid'};
+                    let size = 0;
+                    for (let i = pos + 27; i < offset; i++) size += buf[i];
+                    if (offset + size > buf.length) return {status: 'invalid'};
+                    const serial = view.getUint32(pos + 14, true);
+                    if (buf[pos + 5] & 2) {
+                        const first = count ? buf[pos + 27] : 0;
+                        if (streams.has(serial) || (buf[pos + 5] & 1) ||
+                            !((first >= 19 && ascii(offset, 8) === 'OpusHead') ||
+                              (first >= 30 && buf[offset] === 1 && ascii(offset + 1, 6) === 'vorbis')))
+                            return {status: 'invalid'};
+                        streams.add(serial);
+                    } else if (!streams.has(serial)) return {status: 'invalid'};
+                    pos = offset + size;
+                }
+                if (!streams.size) return {status: 'invalid'};
+            } else {
+                // Validate RIFF/WAVE structure and nonempty audio data.
+                if (buf.length < 12 || ascii(0, 4) !== 'RIFF' || ascii(8, 4) !== 'WAVE' ||
+                    view.getUint32(4, true) !== buf.length - 8) return {status: 'invalid'};
+                let format = false, samples = false;
+                for (let pos = 12; pos < buf.length;) {
+                    if (pos + 8 > buf.length) return {status: 'invalid'};
+                    const size = view.getUint32(pos + 4, true), end = pos + 8 + size;
+                    if (end + (size % 2) > buf.length) return {status: 'invalid'};
+                    if (ascii(pos, 4) === 'fmt ' && size >= 16) {
+                        const codec = view.getUint16(pos + 8, true);
+                        format = (codec === 1 || codec === 3) && view.getUint16(pos + 10, true) > 0 &&
+                            view.getUint32(pos + 12, true) > 0 && view.getUint16(pos + 20, true) > 0;
+                    } else if (ascii(pos, 4) === 'data' && size > 0) samples = true;
+                    pos = end + (size % 2);
+                }
+                if (!format || !samples) return {status: 'invalid'};
             }
             // A player can be recycled or switch source during fetch.
             if (session.abort.signal.aborted || !session.valid() || session.source() !== src ||
@@ -837,6 +1025,7 @@ class Task:
             let bin = '';
             for (let i = 0; i < buf.length; i += 0x8000)
                 bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+            session.captured = src;
             return {status: 'ok', id: session.id, audio: btoa(bin)};
         } catch (e) {
             return {status: 'invalid'};
@@ -847,7 +1036,7 @@ class Task:
     }"""
     VOICE_CLEANUP_JS = """(token) => {
         const session = window.__afaqVoiceCaptures?.get(token);
-        return session ? session.close() : true;
+        return session ? session.close() : null;
     }"""
 
     def wa_fetch_voices(self, page, group, msgs, limit=3):
@@ -889,7 +1078,8 @@ class Task:
             finally:
                 # Runs even after click/fetch failure, timeout, or manager stop.
                 try:
-                    if not page.evaluate(self.VOICE_CLEANUP_JS, token):
+                    restored = page.evaluate(self.VOICE_CLEANUP_JS, token)
+                    if restored is False or (data is not None and restored is not True):
                         data = None
                         self.step('تعذّرت استعادة حالة مشغّل الصوت بالكامل', False)
                 except Exception:
@@ -902,6 +1092,41 @@ class Task:
                 self.step('ما التقطت صوت الرسالة من «' + group + '»', False)
         if got:
             self.step('🎙️ التقطت ' + str(got) + ' رسالة صوتية من «' + group + '»')
+
+    # Audio confirmation is independent of text matching; keep its legacy snapshot.
+    WA_AUDIO_ROWS_JS = """() => Array.from(document.querySelectorAll('#main [data-id]'))
+      .map(r => ({id: r.getAttribute('data-id'), text: r.innerText || ''}))"""
+
+    def wa_send_file(self, page, b64, name):
+        """Send a document (the statement PDF) in the open chat, with no caption — nothing else is clicked."""
+        import base64
+        path = self.dir / (name if name.lower().endswith('.pdf') else name + '.pdf')
+        path.write_bytes(base64.b64decode(b64))
+        mine = lambda: page.locator('#main [data-id^="true_"]').count()
+        before = mine()
+        plus = page.locator('#main footer [data-icon="plus"], #main footer [data-icon="plus-rounded"], #main footer '
+                            '[data-icon="attach-menu-plus"], #main footer [data-icon="clip"], #main footer [title="إرفاق"], '
+                            '#main footer [aria-label="إرفاق"], #main footer [aria-label="Attach"]').first
+        plus.click(timeout=8000)
+        self.wait(page, 1.2)
+        inputs = page.locator('input[type="file"]')
+        target = None
+        for i in range(inputs.count()):
+            accept = inputs.nth(i).get_attribute('accept') or ''
+            if accept in ('', '*'):
+                target = inputs.nth(i)
+                break
+        if target is None:
+            raise ValueError('ما لقيت خانة إرفاق المستند في واتساب ويب')
+        target.set_input_files(str(path))
+        self.wait(page, 3)
+        send = page.locator('[data-icon="send"], [aria-label="إرسال"], [aria-label="Send"]').last
+        send.click(timeout=10000)
+        for _ in range(10):
+            self.wait(page, 2)
+            if mine() > before:
+                return True
+        raise ValueError('أرفقت ملف الكشف لكن ما ظهر في القروب')
 
     def wa_send_audio(self, page, audio_b64):
         """Send a voice reply (OGG) in the open chat as an attached audio file — nothing else is clicked."""
@@ -924,12 +1149,12 @@ class Task:
             raise ValueError('ما لقيت خانة إرفاق الملف في واتساب ويب')
         target.set_input_files(str(path))
         self.wait(page, 2.5)
-        before = {r['id'] for r in page.evaluate(self.WA_ROWS_JS) or []}
+        before = {r['id'] for r in page.evaluate(self.WA_AUDIO_ROWS_JS) or []}
         send = page.locator('[data-icon="send"], [aria-label="إرسال"], [aria-label="Send"]').last
         send.click(timeout=10000)
         for _ in range(8):
             self.wait(page, 2)
-            rows = page.evaluate(self.WA_ROWS_JS) or []
+            rows = page.evaluate(self.WA_AUDIO_ROWS_JS) or []
             if any(r.get('id') not in before for r in rows):
                 return True
         raise ValueError('أرفقت الصوت لكن ما ظهر في القروب')
@@ -937,8 +1162,8 @@ class Task:
     @staticmethod
     def wa_archive_candidate(m):
         mid = str(m.get('id') or '')
-        return (mid.startswith('false_') and '@g.us_' in mid and not m.get('mine')
-                and m.get('attachment') in ('document', 'image') and not m.get('voice'))
+        return (len(mid) <= 200 and bool(re.fullmatch(r'false_[^\s"\\]+@g\.us_[^\s"\\]+', mid))
+                and not m.get('mine') and m.get('attachment') in ('document', 'image') and not m.get('voice'))
 
     WA_ARCHIVE_IMAGE_JS = """async id => {
         const rows = Array.from(document.querySelectorAll('#main [data-id]')).filter(r => r.getAttribute('data-id') === id);
