@@ -967,18 +967,108 @@ class Task:
         return session ? session.close() : null;
     }"""
 
+    @staticmethod
+    def wa_voice_download_valid(data):
+        """Validate an Ogg voice container, including every logical stream."""
+        if not data or ((len(data) + 2) // 3) * 4 >= 5_600_000:
+            return False
+        streams, pos = set(), 0
+        while pos < len(data):
+            if pos + 27 > len(data) or data[pos:pos + 4] != b'OggS' or data[pos + 4] != 0:
+                return False
+            count = data[pos + 26]
+            offset = pos + 27 + count
+            if offset > len(data):
+                return False
+            sizes = data[pos + 27:offset]
+            end = offset + sum(sizes)
+            if end > len(data):
+                return False
+            serial = int.from_bytes(data[pos + 14:pos + 18], 'little')
+            flags = data[pos + 5]
+            if flags & 2:
+                first = sizes[0] if sizes else 0
+                if serial in streams or flags & 1 or not (
+                        (first >= 19 and data[offset:offset + 8] == b'OpusHead') or
+                        (first >= 30 and data[offset:offset + 7] == b'\x01vorbis')):
+                    return False
+                streams.add(serial)
+            elif serial not in streams:
+                return False
+            pos = end
+        return bool(streams)
+
+    def wa_download_voice(self, page, mid):
+        """Fallback for a shared/detached player: download ONLY via this row's menu.
+
+        An ambiguous row, menu, or download is not proof of ownership. Never
+        play a shared audio element, click the footer, or inspect a global blob.
+        """
+        import tempfile
+        if not re.fullmatch(r'false_[^\s"\\]+@g\.us_[^\s"\\]+', mid) or len(mid) > 200:
+            return None
+        row = page.locator('#main [data-id=' + json.dumps(mid, ensure_ascii=False) + ']')
+        if row.count() != 1:
+            return None
+        opened = False
+        try:
+            self.poll()
+            row.scroll_into_view_if_needed(timeout=4000)
+            row.hover(timeout=4000)
+            label = re.compile(r'^(?:Context menu|قائمة السياق)$', re.I)
+            trigger = row.get_by_role('button', name=label)
+            if trigger.count() == 0:
+                trigger = row.locator('[data-icon="down-context"]:visible, [data-icon="ic-chevron-down-menu"]:visible')
+            if trigger.count() != 1 or not trigger.is_visible() or not trigger.evaluate(
+                    "(el, id) => el.closest('[data-id]')?.getAttribute('data-id') === id && "
+                    "!el.closest('[data-testid*=\"quoted\"], [data-testid*=\"reply\"]')", mid):
+                return None
+            download = re.compile(r'^(?:Download|تنزيل)$', re.I)
+            item = page.get_by_role('menuitem', name=download).or_(page.get_by_role('button', name=download))
+            if item.count() != 0:  # somebody else's menu or a pre-existing download control
+                return None
+            opened = True
+            trigger.click(timeout=4000)
+            for _ in range(8):
+                self.poll()
+                if item.count():
+                    break
+                self.wait(page, 0.25)
+            if (row.count() != 1 or item.count() != 1 or not item.is_visible() or
+                    not item.evaluate("el => !el.closest('#main footer, [data-id]')")):
+                return None
+            # The event belongs to this newly opened row menu. Never take a
+            # global player blob; accept a complete bounded voice container.
+            with page.expect_download(timeout=7000) as event:
+                item.click(timeout=4000)
+            self.poll()
+            with tempfile.TemporaryDirectory(dir=self.dir) as tmp:
+                path = pathlib.Path(tmp) / 'voice.ogg'
+                event.value.save_as(path)
+                if path.stat().st_size > 4 * 1024 * 1024:
+                    return None
+                data = path.read_bytes()
+            self.poll()
+            if self.wa_voice_download_valid(data):
+                return base64.b64encode(data).decode('ascii')
+            return None
+        finally:
+            if opened:
+                # Escape dismisses the menu; no send or playback action.
+                page.keyboard.press('Escape')
+
     def wa_fetch_voices(self, page, group, msgs, limit=3):
         """Capture only a provably message-owned audio source. Never send a message."""
         import uuid
         got = 0
-        for m in [m for m in msgs if m.get('voice') and not m.get('mine')][::-1]:
+        for m in [m for m in msgs if m.get('voice') and not m.get('mine') and not str(m.get('id') or '').startswith('true_')][::-1]:
             if got >= limit:
                 break
             mid = str(m.get('id') or '')
             if not mid:
                 continue
             token = uuid.uuid4().hex
-            data = None
+            data, try_download = None, False
             try:
                 self.poll()
                 mode = page.evaluate(self.BLOB_HOOK_JS, {'id': mid, 'token': token})
@@ -986,19 +1076,20 @@ class Task:
                     self.step('حدّث صفحة واتساب ويب لإزالة ملتقط الصوت القديم', False)
                     continue
                 if mode != 'ready':
-                    self.step('تعذّر تحديد مشغّل صوت الرسالة بأمان من «' + group + '»', False)
-                    continue
-                for i in range(16):
-                    if i:
-                        self.wait(page, 0.5)
-                    result = page.evaluate(self.LAST_BLOB_JS, token) or {}
-                    self.poll()
-                    if result.get('status') == 'ok':
-                        if result.get('id') == mid:
-                            data = result.get('audio')
-                        break
-                    if result.get('status') != 'pending':
-                        break
+                    self.step('مشغّل الصوت غير متاح (' + str(mode)[:30] + ') من «' + group + '»', False)
+                    try_download = mode == 'unbound'
+                else:
+                    for i in range(16):
+                        if i:
+                            self.wait(page, 0.5)
+                        result = page.evaluate(self.LAST_BLOB_JS, token) or {}
+                        self.poll()
+                        if result.get('status') == 'ok':
+                            if result.get('id') == mid:
+                                data = result.get('audio')
+                            break
+                        if result.get('status') != 'pending':
+                            break
             except Stop:
                 raise
             except Exception as exc:
@@ -1008,11 +1099,19 @@ class Task:
                 try:
                     restored = page.evaluate(self.VOICE_CLEANUP_JS, token)
                     if restored is False or (data is not None and restored is not True):
-                        data = None
+                        data, try_download = None, False
                         self.step('تعذّرت استعادة حالة مشغّل الصوت بالكامل', False)
                 except Exception:
-                    data = None
+                    data, try_download = None, False
                     self.step('تعذّرت استعادة حالة مشغّل الصوت بالكامل', False)
+            if try_download:
+                try:
+                    data = self.wa_download_voice(page, mid)
+                    self.step('تنزيل صوت الرسالة من قائمتها في «' + group + '»', bool(data))
+                except Stop:
+                    raise
+                except Exception as exc:
+                    self.step('تعذّر تنزيل الصوت من قائمة الرسالة: ' + type(exc).__name__, False)
             if isinstance(data, str) and 0 < len(data) < 5_600_000:
                 m['audio'] = data
                 got += 1

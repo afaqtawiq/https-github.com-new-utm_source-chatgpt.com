@@ -1025,7 +1025,8 @@ def after_read(tid):
                         with db() as c:
                             seen = {r['message_id'] for r in c.execute(
                                 'SELECT message_id FROM whatsapp_group_messages WHERE message_id = ANY(%s)', (ids,)).fetchall()}
-                        replies.append((name, amjad_replies.candidates(name, g.get('messages') or [], seen, parse_meta)))
+                        replies.append((name, amjad_replies.candidates(
+                            name, g.get('messages') or [], seen, parse_meta, voice_retry_at=management_message_time)))
                 except Exception as exc:
                     print('AMJAD_REPLY_PICK', type(exc).__name__, str(exc)[:120], flush=True)
             for m in g.get('messages') or []:
