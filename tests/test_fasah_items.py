@@ -28,3 +28,17 @@ def test_runner_task_is_validated():
         c.execute('DELETE FROM runner_tasks WHERE id=%s', (tid,))
     assert '"storage": ""' in row['params_json']
     assert agent_runner.create_task('fasah_items', {'items': [], 'saber': 'X'})[0] is None
+
+
+def test_certificate_found_without_name_or_type():
+    if not os.path.exists(CERT):
+        return
+    from app import staff_documents
+    staff_documents.init()
+    with staff_documents.db() as c:
+        c.execute("INSERT INTO staff_documents(sender,filename,mime,data,created_at) VALUES('966500000099','','',%s,NOW())",
+                  (open(CERT, 'rb').read(),))
+    name, data = fasah_items.find_certificate()
+    assert data.startswith(b'%PDF')
+    with staff_documents.db() as c:
+        c.execute("DELETE FROM staff_documents WHERE sender='966500000099'")
