@@ -46,6 +46,7 @@ KINDS = {
     'inspect_form': 'وصف شاشة فسح المفتوحة (الخانات وأنواعها والأزرار) — قراءة فقط بدون تعبئة أو ضغط',
     'fasah_fill': 'إدخال بيانات البيان في شاشة فسح المفتوحة — بدون ضغط أي زر وبدون تقديم البيان',
     'fasah_items': 'إدخال أصناف البيان المفتوح في فسح حسب شهادة سابر وحفظها في المسودة — بدون تقديم البيان',
+    'fasah_declaration': 'إنشاء بيان استيراد جديد كامل في فسح (الصفحة الأولى والفاتورة والأصناف والمرفقات) كمسودة — بدون تقديم البيان',
     'platform_signup': 'تعبئة نموذج التسجيل في منصة نقل ورفع مستندات المؤسسة — بدون كلمة مرور وبدون إرسال',
     'wa_group_post': 'كتابة رسالة المكتب في قروب «آفاق طويق الإدارة والمحاسبة» من واتساب ويب (بطلب المالك)',
     'wa_group_read': 'قراءة آخر رسائل قروبات واتساب ويب (وتنزيل ملفاتها عند طلب قسم) — قراءة فقط بدون كتابة',
@@ -185,6 +186,53 @@ def register_worker(app):
             print('RUNNER_RECENT_FAILURE', type(exc).__name__, str(exc)[:120], flush=True)
 
 
+def _clean_items(raw, required=True):
+    if raw in (None, '', []) and not required:
+        return [], None
+    if not isinstance(raw, list) or not raw or len(raw) > 300:
+        return None, 'لا توجد أصناف جاهزة للإدخال (1–300 صنف).'
+    items = []
+    for it in raw:
+        it = it if isinstance(it, dict) else {}
+        try:
+            row = {'o': str(it.get('o') or '')[:40], 'h': re.sub(r'\D', '', str(it.get('h') or ''))[:16],
+                   'd': re.sub(r'[_\'`$;<>\[\]{}|^~]', '', str(it.get('d') or ''))[:300], 'g': float(it.get('g') or 0),
+                   'c': int(it.get('c') or 1), 'v': float(it.get('v') or 0), 'q': int(it.get('q') or 0), 'i': int(it.get('i') or 0)}
+        except (TypeError, ValueError):
+            return None, 'بيانات صنف غير صحيحة.'
+        if not row['h'] or row['q'] <= 0 or row['v'] <= 0 or row['g'] <= 0 or len(row['d']) < 2:
+            return None, 'صنف ناقص (البند أو الكمية أو القيمة أو الوزن أو الوصف).'
+        items.append(row)
+    return items, None
+
+
+def _clean_declaration(params):
+    """Owner (16 Dec 2026): Faisal's full declaration — page 1, invoice and attachments; the runner keeps it a draft."""
+    code = re.sub(r'\D', '', str(params.get('customs') or ''))[:4]
+    importer = re.sub(r'[<>{}$`]', '', str(params.get('importer') or '')).strip()[:120]
+    inv = params.get('invoice') if isinstance(params.get('invoice'), dict) else {}
+    inv = {'type': str(inv.get('type') or '').upper(), 'number': re.sub(r'[<>{}$`]', '', str(inv.get('number') or '')).strip()[:40],
+           'total': re.sub(r'[^\d.]', '', str(inv.get('total') or ''))[:20],
+           'currency': re.sub(r'[^A-Z]', '', str(inv.get('currency') or '').upper())[:3],
+           'exporter': re.sub(r'[<>{}$`]', '', str(inv.get('exporter') or '')).strip()[:120]}
+    if not code or not importer or inv['type'] not in ('X-FACTORY', 'FOB', 'C&I', 'C&F', 'CIF') or not all(inv.values()):
+        return None, 'ورقة الإدخال ناقصة (الجمرك، المستورد، الفاتورة: النوع والرقم والإجمالي والعملة والمصدّر).'
+    atts = []
+    for a in params.get('attachments') or []:
+        a = a if isinstance(a, dict) else {}
+        if a.get('where') not in ('invoice', 'page1') or a.get('type') not in ('فاتورة', 'بوليصة شحن'):
+            return None, 'مرفق غير معروف.'
+        name = str(a.get('name') or '')
+        b64 = str(a.get('b64') or '')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,21}\.pdf', name) or not b64 or len(b64) > 8_000_000:
+            return None, 'اسم المرفق أو حجمه غير مقبول (PDF، الاسم حتى 25 حرفًا).'
+        atts.append({'where': a['where'], 'type': a['type'], 'name': name, 'b64': b64,
+                     'number': re.sub(r'[^A-Za-z0-9]', '', str(a.get('number') or ''))[:20] or '1',
+                     'notes': re.sub(r'[<>{}$`]', '', str(a.get('notes') or ''))[:150]})
+    return {'customs': code, 'importer': importer, 'auth': re.sub(r'\D', '', str(params.get('auth') or ''))[:10],
+            'invoice': inv, 'attachments': atts}, None
+
+
 def create_task(kind, params, actor=''):
     init()
     if kind not in KINDS:
@@ -200,30 +248,24 @@ def create_task(kind, params, actor=''):
             label = str((f or {}).get('label') or '')
             if re.search(r'(password|كلمة\s*(ال)?(مرور|سر)|otp|رمز\s*(ال)?تحقق|cvv|iban|ايبان|بطاقة)', label, re.I):
                 return None, 'لا أعبئ كلمات المرور أو رموز التحقق أو بيانات البطاقات والحسابات البنكية.'
-    if kind == 'fasah_items':
+    if kind in ('fasah_items', 'fasah_declaration'):
         # Owner (16 Dec 2026): Faisal enters the draft's items; the runner saves batches into the draft, never submits.
-        raw = params.get('items')
-        if not isinstance(raw, list) or not raw or len(raw) > 300:
-            return None, 'لا توجد أصناف جاهزة للإدخال (1–300 صنف).'
-        items = []
-        for it in raw:
-            it = it if isinstance(it, dict) else {}
-            try:
-                row = {'o': str(it.get('o') or '')[:40], 'h': re.sub(r'\D', '', str(it.get('h') or ''))[:16],
-                       'd': re.sub(r'[_\'`$;<>\[\]{}|^~]', '', str(it.get('d') or ''))[:300], 'g': float(it.get('g') or 0),
-                       'c': int(it.get('c') or 1), 'v': float(it.get('v') or 0), 'q': int(it.get('q') or 0), 'i': int(it.get('i') or 0)}
-            except (TypeError, ValueError):
-                return None, 'بيانات صنف غير صحيحة.'
-            if not row['h'] or row['q'] <= 0 or row['v'] <= 0 or row['g'] <= 0 or len(row['d']) < 2:
-                return None, 'صنف ناقص (البند أو الكمية أو القيمة أو الوزن أو الوصف).'
-            items.append(row)
+        items, err = _clean_items(params.get('items'), required=(kind == 'fasah_items'))
+        if err:
+            return None, err
         storage = str(params.get('storage') or '')
-        params = {'items': items, 'saber': re.sub(r'[^A-Za-z0-9-]', '', str(params.get('saber') or ''))[:30],
-                  'storage': storage if storage.startswith('https://www.google.com/maps/') else '',
-                  'desc': re.sub(r'[_\'`$;<>\[\]{}|^~]', '', str(params.get('desc') or ''))[:300],
-                  'start': max(0, min(int(params.get('start') or 0), len(items)))}
-        if not params['saber']:
+        base = {'items': items, 'saber': re.sub(r'[^A-Za-z0-9-]', '', str(params.get('saber') or ''))[:30],
+                'storage': storage if storage.startswith('https://www.google.com/maps/') else '',
+                'desc': re.sub(r'[_\'`$;<>\[\]{}|^~]', '', str(params.get('desc') or ''))[:300],
+                'start': max(0, min(int(params.get('start') or 0), len(items)))}
+        if items and not base['saber']:
             return None, 'رقم شهادة سابر مطلوب.'
+        if kind == 'fasah_declaration':
+            head, err = _clean_declaration(params)
+            if err:
+                return None, err
+            base.update(head)
+        params = base
     if kind == 'fasah_fill':
         # Owner (26 Nov 2026): typing only — the runner never clicks a button, so no submit label is ever accepted.
         params.pop('submit_label', None)

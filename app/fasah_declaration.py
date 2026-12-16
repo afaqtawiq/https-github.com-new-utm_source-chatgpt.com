@@ -1,0 +1,139 @@
+"""Faisal creates a whole FASAH import declaration on the work computer (owner, 16 Dec 2026: «برمج فيصل واعطه مهارات
+إدخال البيانات، مافي شي يرجع فيه لأحد»).
+
+From Faisal's entry sheet the work computer opens a NEW import declaration and fills page 1 (customs office, import
+declaration, bank collection, Saudi Arabia, the importer's newest broker authorization), saves the transport step as it
+is, adds the invoice (type, number, currency, total, the exporter as registered in FASAH), enters the items from the SABER
+shipment certificate and archives the documents where they belong: the commercial invoice on its invoice row («فاتورة»)
+and the bill of lading — or, for a land shipment, the export declaration in its place — on page 1 («بوليصة شحن»). The
+SABER certificate is not uploaded (owner's rule). Everything stays a draft: «تقديم» is never clicked and nothing is paid.
+"""
+import base64
+import re
+
+from app import fasah_items
+from app import saber_certificate as sc
+
+PORTS = {  # FASAH customs codes the team uses (owner-checked 16 Dec 2026)
+    'البطحاء': '31', 'الملك عبد الله': '75', 'الملك عبدالله': '75', 'رابغ': '96',
+}
+INVOICE_TYPES = ('X-FACTORY', 'FOB', 'C&I', 'C&F', 'CIF')
+UNSAFE = r'[_\'`$;<>\[\]{}|^~]'
+
+
+def _fold(text):
+    return re.sub(r'\s+', '', str(text or '')).casefold()
+
+
+def _pdf_text(data):
+    try:
+        return '\n'.join(sc.pdf_pages(data, max_pages=4, max_mb=40))
+    except Exception:
+        return ''
+
+
+def recent_pdfs(hours=72):
+    from app import staff_documents
+    from app.storage import db
+    staff_documents.init()
+    with db() as c:
+        rows = c.execute(f"""SELECT id, filename, data FROM staff_documents WHERE created_at > NOW() - INTERVAL '{int(hours)} hours'
+            ORDER BY id DESC LIMIT 60""").fetchall()
+    return [(r['id'], r['filename'], bytes(r['data'])) for r in rows if bytes(r['data']).startswith(b'%PDF')]
+
+
+def find_document(docs, must, exclude_saber=True):
+    """The newest PDF whose text contains every string in `must` (spaces ignored)."""
+    keys = [_fold(m) for m in must if str(m or '').strip()]
+    for _id, name, data in docs:
+        text = _fold(_pdf_text(data))
+        if not text or (exclude_saber and sc.is_saber(_pdf_text(data))):
+            continue
+        if all(k in text for k in keys):
+            return name, data
+    return '', b''
+
+
+def short_name(prefix, ref):
+    ref = re.sub(r'[^A-Za-z0-9-]', '', str(ref or ''))
+    return (prefix + '_' + ref)[:21] + '.pdf'
+
+
+def plan(a):
+    """Validate Faisal's entry sheet. Returns (params, None) or (None, the missing things in Arabic)."""
+    missing = []
+    port = str(a.get('customs') or '').strip()
+    code = re.sub(r'\D', '', port) or next((v for k, v in PORTS.items() if k in port), '')
+    if not code:
+        missing.append('رمز الجمرك (مثل 75 لميناء الملك عبد الله)')
+    importer = re.sub(r'\s+', ' ', str(a.get('importer') or '')).strip()
+    if not importer:
+        missing.append('اسم المستورد بالعربي كما في التفويض')
+    inv_type = str(a.get('invoice_type') or 'CIF').upper().replace(' ', '')
+    if inv_type not in INVOICE_TYPES:
+        missing.append('نوع الفاتورة (' + ' / '.join(INVOICE_TYPES) + ')')
+    number = str(a.get('invoice_number') or '').strip()
+    total = re.sub(r'[^\d.]', '', str(a.get('invoice_total') or ''))
+    currency = re.sub(r'[^A-Za-z]', '', str(a.get('currency') or '')).upper()[:3]
+    exporter = str(a.get('exporter') or '').strip()
+    for label, value in (('رقم الفاتورة', number), ('إجمالي الفاتورة', total), ('العملة (رمز من 3 حروف)', currency),
+                         ('الشركة المصدّرة كما هي مسجلة في فسح', exporter)):
+        if not value:
+            missing.append(label)
+    if missing:
+        return None, 'ناقص في ورقة الإدخال: ' + '، '.join(missing)
+    auth = re.sub(r'\D', '', str(a.get('authorization') or ''))
+    return {'customs': code, 'importer': importer, 'auth': auth,
+            'invoice': {'type': inv_type, 'number': number[:40], 'total': total, 'currency': currency,
+                        'exporter': exporter[:120]}}, None
+
+
+def start(a, actor=''):
+    """Faisal's tool: entry sheet → items from SABER → documents → one work-computer task. Returns the message."""
+    from app import agent_runner
+    params, err = plan(a)
+    if err:
+        return err
+    inv = params['invoice']
+    lines = [f'🧾 ورقة الإدخال: جمرك {params["customs"]} | {params["importer"]}'
+             + (f' | تفويض {params["auth"]}' if params['auth'] else ' | التفويض: الأحدث')
+             + f' | فاتورة {inv["number"]} {inv["type"]} {inv["total"]} {inv["currency"]} | المصدّر: {inv["exporter"]}']
+    # items from the SABER certificate
+    fname, data = fasah_items.find_certificate(a.get('saber_name') or '')
+    if not data:
+        return lines[0] + '\nما لقيت شهادة إرسالية سابر (PDF) في آخر 3 أيام — أرسلها على واتساب الوكيل أو ارفعها ثم أعد الطلب.'
+    desc = re.sub(UNSAFE, '', str(a.get('description') or ''))[:300]
+    items, notes = fasah_items.build(data, desc, a.get('gross'), a.get('packages'))
+    if not items:
+        return lines[0] + '\nما قدرت أطلع أصناف من شهادة سابر: ' + ' '.join(notes)
+    cert_no = sc.parse(sc.pdf_pages(data, max_pages=3, max_mb=40)).get('number') or ''
+    lines.append(fasah_items.summary(items, cert_no))
+    lines += ['⚠️ ' + n for n in notes]
+    storage = str(a.get('storage') or 'جدة').strip()
+    params.update({'items': items, 'saber': cert_no, 'desc': desc,
+                   'storage': fasah_items.STORAGE.get(storage, storage if storage.startswith('https://www.google.com/maps/') else fasah_items.STORAGE['جدة'])})
+    # documents to archive
+    docs = recent_pdfs()
+    attachments = []
+    name, pdf = find_document(docs, [inv['number']])
+    if pdf:
+        attachments.append({'where': 'invoice', 'type': 'فاتورة', 'number': re.sub(r'[^A-Za-z0-9]', '', inv['number'])[:20],
+                            'notes': 'الفاتورة التجارية', 'name': short_name('inv', inv['number']),
+                            'b64': base64.b64encode(pdf).decode()})
+    else:
+        lines.append('⚠️ ما لقيت الفاتورة التجارية (PDF فيه رقم الفاتورة) — البيان يكمل بدون أرشفتها.')
+    bol = str(a.get('bill_of_lading') or '').strip()
+    if bol:
+        name, pdf = find_document(docs, [bol])
+        if pdf:
+            attachments.append({'where': 'page1', 'type': 'بوليصة شحن', 'number': re.sub(r'[^A-Za-z0-9]', '', bol)[-11:],
+                                'notes': ('البوليصة / بيان التصدير ' + bol)[:120], 'name': short_name('bl', bol),
+                                'b64': base64.b64encode(pdf).decode()})
+        else:
+            lines.append(f'⚠️ ما لقيت مستند البوليصة/بيان التصدير ({bol}) — البيان يكمل بدون أرشفتها.')
+    params['attachments'] = attachments
+    tid, err = agent_runner.create_task('fasah_declaration', params, actor or 'فيصل')
+    if not tid:
+        return '\n'.join(lines) + '\n' + (err or 'تعذر إنشاء مهمة جهاز العمل.')
+    return ('\n'.join(lines) + f'\n🖥 مهمة جهاز العمل #{tid}: يفتح فسح (سجّل دخولك بنفسك إذا طلب)، ينشئ بيان استيراد جديد، يعبّي الصفحة '
+            'الأولى والفاتورة، يدخل الأصناف من سابر، ويؤرشف الفاتورة على سطرها والبوليصة في الصفحة الأولى. يبقى مسودة — لا يضغط «تقديم».')

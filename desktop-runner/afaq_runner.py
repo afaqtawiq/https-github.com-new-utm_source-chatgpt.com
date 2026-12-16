@@ -1417,6 +1417,30 @@ class Task:
       return !!btn();
     }"""
 
+    def fasah_enter_items(self, page, items, cfg, start=0):
+        """Items 10 at a time through FASAH's multi-items Excel; every batch is saved into the draft."""
+        page.evaluate(self.FASAH_ITEMS_JS)
+        done = list(range(0, start))
+        result = {'total': len(items), 'start': start, 'saved': start, 'stopped': ''}
+        for f in range(start, len(items), 10):
+            self.poll()
+            t = min(f + 10, len(items))
+            res = page.evaluate('([f, t, items, done, cfg]) => window.__fx.batch(f, t, items, done, cfg)', [f, t, items, done, cfg]) or {}
+            if res.get('ok'):
+                done += res.get('committed') or []
+                result['saved'] = t
+                self.step(f'✅ حفظت الأصناف {f + 1}–{t} من {len(items)} في البيان', page=page)
+                continue
+            log = ' | '.join(str(x) for x in (res.get('log') or []))[:600]
+            if 'session' in log:
+                result['stopped'] = 'انتهت جلسة فسح'
+                self.step(f'⏸ انتهت جلسة فسح بعد حفظ {result["saved"]} صنف. سجّل الدخول وافتح البيان ثم قل «كمّل الأصناف من {result["saved"] + 1}».', False)
+            else:
+                result['stopped'] = log
+                self.step(f'توقفت في الأصناف {f + 1}–{t}: {log}', False, page=page)
+            break
+        return result
+
     def do_fasah_items(self):
         """Owner (16 Dec 2026): «أهّل فيصل لإدخال البيانات في فسح». The items of the declaration draft the broker opened
         (signed in, «الفواتير و الأصناف», invoice saved) are entered 10 at a time through FASAH's own multi-items Excel,
@@ -1440,29 +1464,245 @@ class Task:
         start = int(self.params.get('start') or 0)
         cfg = {'saber': str(self.params.get('saber') or ''), 'storage': str(self.params.get('storage') or ''),
                'desc': str(self.params.get('desc') or '')}
-        done = list(range(0, start))
-        result = {'total': len(items), 'start': start, 'saved': start, 'stopped': ''}
-        for f in range(start, len(items), 10):
-            self.poll()
-            t = min(f + 10, len(items))
-            res = page.evaluate('([f, t, items, done, cfg]) => window.__fx.batch(f, t, items, done, cfg)', [f, t, items, done, cfg]) or {}
-            if res.get('ok'):
-                done += res.get('committed') or []
-                result['saved'] = t
-                self.step(f'✅ حفظت الأصناف {f + 1}–{t} من {len(items)} في البيان', page=page)
-                continue
-            log = ' | '.join(str(x) for x in (res.get('log') or []))[:600]
-            if 'session' in log:
-                result['stopped'] = 'انتهت جلسة فسح'
-                self.step(f'⏸ انتهت جلسة فسح بعد حفظ {result["saved"]} صنف. سجّل الدخول وافتح البيان ثم قل «كمّل الأصناف من {result["saved"] + 1}».', False)
-            else:
-                result['stopped'] = log
-                self.step(f'توقفت في الأصناف {f + 1}–{t}: {log}', False, page=page)
-            break
+        result = self.fasah_enter_items(page, items, cfg, start)
         path = self.dir / 'fasah_items.txt'
         path.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
         self.upload(path)
         return result['saved'] >= len(items)
+
+
+    FASAH_DECL_JS = r"""() => {
+      if (window.__fd) return true;
+      const vis = e => !!(e && e.getClientRects().length);
+      const fd = {};
+      fd.modal = () => { const m = [...document.querySelectorAll('.modal')].filter(vis); return m[m.length - 1] || null; };
+      fd.root = (inModal) => (inModal ? fd.modal() : document.querySelector('main')) || document;
+      fd.mark = (el, key) => { if (!el) return ''; el.setAttribute('data-afq', key); return key; };
+      fd.byPh = (ph, inModal, key) => fd.mark([...fd.root(inModal).querySelectorAll('input,textarea')].find(i => vis(i) && (i.placeholder || '').trim() === ph), key);
+      fd.near = (label, inModal, key) => {
+        const l = [...fd.root(inModal).querySelectorAll('label')].find(x => vis(x) && x.innerText.replace('*', '').trim() === label);
+        let p = l; for (let k = 0; p && k < 5; k++) { p = p.parentElement; const i = p && [...p.querySelectorAll('input,textarea')].find(vis); if (i) return fd.mark(i, key); }
+        return '';
+      };
+      fd.results = () => [...document.querySelectorAll('li.autocomplete-result')].filter(vis).map(l => l.textContent.trim());
+      fd.pick = (text) => { const l = [...document.querySelectorAll('li.autocomplete-result')].filter(vis).find(x => x.textContent.trim() === text); if (l) { l.dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); l.click(); } return !!l; };
+      fd.options = () => [...document.querySelectorAll('[role=option]')].filter(vis).map(o => o.textContent.trim());
+      fd.text = () => (document.querySelector('main') || document.body).innerText;
+      fd.radio = (label, inModal) => { const l = [...fd.root(inModal).querySelectorAll('label')].find(x => vis(x) && x.innerText.trim() === label); if (!l) return false; const i = l.querySelector('input') || document.getElementById(l.htmlFor); (i || l).click(); return true; };
+      fd.btn = (name, inModal, key) => fd.mark([...fd.root(inModal).querySelectorAll('button')].filter(vis).find(b => b.innerText.trim() === name), key);
+      fd.rowBtn = (rowText, name, key) => { const r = [...document.querySelectorAll('main tr')].filter(vis).find(t => t.innerText.includes(rowText)); return fd.mark(r && [...r.querySelectorAll('button')].find(b => vis(b) && b.innerText.trim() === name), key); };
+      fd.day = (d) => { const m = fd.modal(); const c = m && [...m.querySelectorAll('span,div,td,button')].find(e => e.childElementCount === 0 && vis(e) && e.textContent.trim() === String(d)); if (c) c.click(); return !!c; };
+      fd.files = () => { const m = fd.modal(); return m ? [...m.querySelectorAll('table tbody tr')].map(r => r.innerText.replace(/\s+/g, ' ').trim()) : []; };
+      fd.fileInput = (key) => { const m = fd.modal(); return fd.mark(m && m.querySelector('input[type=file]'), key); };
+      window.__fd = fd; return true;
+    }"""
+
+    def fd(self, page, expr, arg=None):
+        page.evaluate(self.FASAH_DECL_JS)
+        return page.evaluate(f'(a) => window.__fd.{expr}', arg)
+
+    def fd_type(self, page, key, text, clear=True):
+        loc = page.locator(f'[data-afq="{key}"]').first
+        loc.click(timeout=8000)
+        if clear:
+            loc.press('Control+A')
+            loc.press('Backspace')
+        loc.press_sequentially(str(text), delay=60)
+        self.wait(page, 2.5)
+
+    def fd_autocomplete(self, page, key, query, choose):
+        """Type into a FASAH search box and pick the result chosen by `choose(list_of_texts)`."""
+        self.fd_type(page, key, query)
+        res = []
+        for _ in range(6):
+            res = self.fd(page, 'results()') or []
+            if res:
+                break
+            self.wait(page, 1.5)
+        pick = choose(res) if res else None
+        if not pick or not self.fd(page, 'pick(a)', pick):
+            raise ValueError(f'ما لقيت «{query}» في قائمة فسح' + (f' (المعروض: {" | ".join(res[:6])})' if res else ''))
+        self.wait(page, 2)
+        return pick
+
+    def fd_option(self, page, key, name):
+        page.locator(f'[data-afq="{key}"]').first.click(timeout=8000)
+        self.wait(page, 1.5)
+        opt = page.get_by_role('option', name=name, exact=True)
+        if not opt.count():
+            raise ValueError(f'الخيار «{name}» غير موجود (المتاح: {" | ".join(self.fd(page, "options()") or [])})')
+        opt.first.click(timeout=8000)
+        self.wait(page, 1.5)
+
+    def fd_click(self, page, name, in_modal=False):
+        key = 'b' + str(int(time.time() * 1000))
+        if not self.fd(page, 'btn(a[0], a[1], a[2])', [name, in_modal, key]):
+            return False
+        page.locator(f'[data-afq="{key}"]').first.click(timeout=8000)
+        self.wait(page, 3)
+        return True
+
+    def fd_confirm(self, page):
+        for _ in range(3):
+            yes = page.get_by_role('button', name='نعم', exact=True)
+            if yes.count() and yes.first.is_visible():
+                yes.first.click(timeout=6000)
+                self.wait(page, 2)
+                return True
+            self.wait(page, 1)
+        return False
+
+    def fd_attach(self, page, att):
+        """One document into the open «الوثائق المرفقة» dialog: type, number, date, notes, file, «حفظ»."""
+        self.fd(page, 'byPh(a[0], true, a[1])', ['النوع', 'atype'])
+        self.fd_option(page, 'atype', att['type'])
+        if self.fd(page, 'byPh(a[0], true, a[1])', ['رقم الوثيقة', 'anum']) or self.fd(page, 'near(a[0], true, a[1])', ['رقم الوثيقة', 'anum']):
+            self.fd_type(page, 'anum', att['number'])
+        if self.fd(page, 'byPh(a[0], true, a[1])', ['تاريخ الوثيقة', 'adate']):
+            page.locator('[data-afq="adate"]').first.click(timeout=8000)
+            self.wait(page, 1.5)
+            self.fd(page, 'day(a)', int(time.strftime('%d')))
+            self.wait(page, 1)
+        if att.get('notes') and self.fd(page, 'byPh(a[0], true, a[1])', ['ملاحظات', 'anote']):
+            self.fd_type(page, 'anote', att['notes'])
+        path = self.dir / att['name']
+        path.write_bytes(base64.b64decode(att['b64']))
+        if not self.fd(page, 'fileInput(a)', 'afile'):
+            raise ValueError('ما لقيت خانة رفع الملف في نافذة المرفقات')
+        page.locator('[data-afq="afile"]').first.set_input_files(str(path))
+        self.wait(page, 4)
+        for _ in range(3):
+            self.fd_click(page, 'حفظ', True)
+            self.wait(page, 3)
+            if any(att['name'] in r for r in (self.fd(page, 'files()') or [])):
+                return True
+        raise ValueError(f'لم يُحفظ المرفق {att["name"]}')
+
+    def fd_close_modal(self, page):
+        if not self.fd_click(page, 'إغلاق', True):
+            page.keyboard.press('Escape')
+        self.wait(page, 2)
+
+    def do_fasah_declaration(self):
+        """Owner (16 Dec 2026): «برمج فيصل … مافي شي يرجع فيه لاحد». A NEW import declaration is created on the work
+        computer from Faisal's entry sheet: page 1 (customs, type, payment, importing country, the newest broker
+        authorization of the importer), the transport step left as is, the invoice (type, number, currency, total,
+        exporter), the items from the SABER certificate, and the documents archived where they belong (the invoice on
+        its invoice row, the bill of lading on page 1). Everything stays a DRAFT: «تقديم» is never clicked, nothing is
+        paid. The owner signs in himself."""
+        P = self.params
+        page = self.fasah_list('import')
+        self.keep.add(page)
+        out = {'draft': '', 'done': [], 'stopped': ''}
+        try:
+            if not self.click_text(page, ('إنشاء بيان جديد',)):
+                raise ValueError('ما لقيت زر «إنشاء بيان جديد»')
+            self.wait(page, 2)
+            # Two cards: «إنشاء بيان جديد» (regular) and «إنشاء بيان مناطق إيداع»: the regular card's arrow button.
+            page.evaluate("""() => { const c = [...document.querySelectorAll('main div')].filter(d => d.getClientRects().length
+                && d.innerText.trim().startsWith('إنشاء بيان جديد') && !d.innerText.includes('مناطق') && d.querySelector('button'));
+                const card = c[c.length - 1]; if (card) card.querySelector('button').click(); }""")
+            self.wait(page, 8)
+            # page 1
+            if not self.fd(page, 'byPh(a[0], false, a[1])', ['رمز الجمرك', 'customs']):
+                raise ValueError('ما فتحت شاشة البيان الجديد')
+            code = str(P['customs'])
+            self.fd_autocomplete(page, 'customs', code, lambda r: next((x for x in r if x.startswith(code + ' - ')), None))
+            self.fd(page, 'radio(a, false)', 'بيان إستيراد')
+            self.wait(page, 1)
+            self.fd(page, 'radio(a, false)', 'تحصيل بنكي')
+            self.wait(page, 1.5)
+            if self.fd(page, 'near(a[0], false, a[1])', ['الدولة المستوردة', 'country']):
+                self.fd_option(page, 'country', 'السعودية')
+            self.fd(page, 'near(a[0], false, a[1])', ['تفويض المخلص', 'auth'])
+            importer = P['importer']
+            def newest(rows):
+                own = [(int(m.group(1)), x) for x in rows for m in [re.match(r'^(\d+)\s*-\s*(.+)$', x)]
+                       if m and m.group(2).strip() == importer]
+                if P.get('auth'):
+                    own = [o for o in own if str(o[0]) == str(P['auth'])]
+                return max(own)[1] if own else None
+            chosen = self.fd_autocomplete(page, 'auth', importer, newest)
+            self.fd_confirm(page)
+            out['done'].append('الصفحة الأولى — ' + chosen)
+            self.fd_click(page, 'حفظ و استمرار')
+            self.wait(page, 4)
+            m = re.search(r'رقمك المرجعي هو:\s*(\d{10,})', self.fd(page, 'text()') or '')
+            out['draft'] = m.group(1) if m else ''
+            if not out['draft']:
+                raise ValueError('لم تُحفظ الصفحة الأولى (لا يوجد رقم مسودة): ' + (self.fd(page, 'text()') or '')[:300])
+            self.step(f'✅ الصفحة الأولى محفوظة — مسودة {out["draft"]}', page=page)
+            # transport step: saved as is (owner adds vehicle movement / manifest when it exists)
+            self.fd_click(page, 'حفظ و استمرار')
+            self.wait(page, 5)
+            # invoice
+            inv = P['invoice']
+            if not self.fd_click(page, 'إضافة فاتورة'):
+                raise ValueError('ما لقيت «إضافة فاتورة»')
+            self.wait(page, 2)
+            self.fd(page, 'radio(a, true)', inv['type'])
+            self.wait(page, 1)
+            self.fd(page, 'byPh(a[0], true, a[1])', ['رقم الفاتورة', 'inum'])
+            self.fd_type(page, 'inum', inv['number'])
+            self.fd(page, 'byPh(a[0], true, a[1])', ['التكلفة الإجمالية', 'itotal'])
+            self.fd_type(page, 'itotal', inv['total'])
+            self.fd(page, 'byPh(a[0], true, a[1])', ['العملة', 'icur'])
+            cur = inv['currency']
+            self.fd_autocomplete(page, 'icur', cur, lambda r: next((x for x in r if x.startswith(cur + ' ')), None))
+            self.fd(page, 'byPh(a[0], true, a[1])', ['الشركة المصدّرة', 'iexp'])
+            exp = inv['exporter']
+            def exporter(rows):
+                exact = [x for x in rows if x.strip() == exp.strip()]
+                return (exact or [x for x in rows if exp.strip() in x] or [None])[0]
+            ex_name = self.fd_autocomplete(page, 'iexp', exp, exporter)
+            self.fd_click(page, 'حفظ', True)
+            self.fd_confirm(page)  # «لم يتم إضافة تفاصيل الصفقة» → نعم
+            self.wait(page, 3)
+            if inv['number'] not in (self.fd(page, 'text()') or ''):
+                raise ValueError('لم تُحفظ الفاتورة')
+            out['done'].append(f'الفاتورة {inv["number"]} {inv["type"]} {inv["total"]} {cur} — {ex_name}')
+            self.step(f'✅ الفاتورة محفوظة ({ex_name})', page=page)
+            # items
+            items = P.get('items') or []
+            if items:
+                if not page.evaluate(self.FASAH_STEP3_JS):
+                    raise ValueError('شاشة الأصناف غير جاهزة')
+                cfg = {'saber': P.get('saber') or '', 'storage': P.get('storage') or '', 'desc': P.get('desc') or ''}
+                res = self.fasah_enter_items(page, items, cfg, 0)
+                out['done'].append(f'الأصناف {res["saved"]} من {res["total"]}')
+                if res['saved'] < len(items):
+                    raise ValueError('توقف إدخال الأصناف: ' + (res.get('stopped') or ''))
+            # attachments: invoice on its row, then the bill of lading on page 1
+            for att in [a for a in P.get('attachments') or [] if a['where'] == 'invoice']:
+                key = 'rowattach'
+                if not self.fd(page, 'rowBtn(a[0], a[1], a[2])', [inv['number'], 'إرفاق الملف', key]):
+                    raise ValueError('ما لقيت «إرفاق الملف» في سطر الفاتورة')
+                page.locator(f'[data-afq="{key}"]').first.click(timeout=8000)
+                self.wait(page, 3)
+                self.fd_attach(page, att)
+                self.fd_close_modal(page)
+                out['done'].append('مرفق الفاتورة ' + att['name'])
+            page1 = [a for a in P.get('attachments') or [] if a['where'] == 'page1']
+            if page1:
+                for _ in range(2):
+                    self.fd_click(page, 'السابق')
+                    self.wait(page, 3)
+                for att in page1:
+                    if not self.fd_click(page, 'إرفاق الملف'):
+                        raise ValueError('ما لقيت «إرفاق الملف» في الصفحة الأولى')
+                    self.fd_attach(page, att)
+                    self.fd_close_modal(page)
+                    out['done'].append('مرفق الصفحة الأولى ' + att['name'])
+            self.step('✅ البيان جاهز كمسودة ' + out['draft'] + ' — لم أضغط «تقديم»؛ التقديم قرار المالك.', page=page)
+        except Stop:
+            raise
+        except Exception as e:
+            out['stopped'] = str(e)[:500]
+            self.step('⏸ ' + out['stopped'], False, page=page)
+        path = self.dir / 'fasah_declaration.txt'
+        path.write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
+        self.upload(path)
+        return not out['stopped']
 
     def do_fasah_fill(self):
         """Type the prepared declaration values into the FASAH screen the manager ALREADY opened and signed into.

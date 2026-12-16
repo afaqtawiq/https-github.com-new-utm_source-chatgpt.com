@@ -180,6 +180,12 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'legal_name': {'type': 'string'}, 'short_name': {'type': 'string'}, 'email': {'type': 'string'},
         'phone': {'type': 'string'}, 'address': {'type': 'string'}, 'city': {'type': 'string'}, 'cr_number': {'type': 'string'},
         'vat_number': {'type': 'string'}, 'username': {'type': 'string'}}}},
+    {'name': 'fasah_declaration', 'description': 'Manager only. CREATE A WHOLE NEW FASAH IMPORT DECLARATION on the work computer as a DRAFT (never submitted, never paid) from your entry sheet: page 1 (customs code, import declaration, bank collection, Saudi Arabia, the importer\'s newest broker authorization found by the importer\'s ARABIC name), the invoice (type CIF unless told otherwise, number, currency code, total, exporter as registered in FASAH — often the Arabic name written on the export declaration), the items from the SABER shipment certificate sent in the last 3 days, and archiving: the commercial invoice on its invoice row and the bill of lading — or the export declaration of a land shipment — on page 1. The SABER certificate is not uploaded. Read the documents first (ask_document) and fill every field yourself; customs codes: البطحاء 31، ميناء الملك عبد الله 75، ميناء رابغ 96. bill_of_lading = the B/L number or, for land, the export declaration number (used to find that PDF). Use for «دخّل البيان في فسح» «اعمل البيان كامل».',
+     'input_schema': {'type': 'object', 'properties': {'customs': {'type': 'string'}, 'importer': {'type': 'string'}, 'authorization': {'type': 'string'},
+                      'invoice_type': {'type': 'string'}, 'invoice_number': {'type': 'string'}, 'invoice_total': {'type': 'string'}, 'currency': {'type': 'string'},
+                      'exporter': {'type': 'string'}, 'description': {'type': 'string'}, 'gross': {'type': 'string'}, 'packages': {'type': 'string'},
+                      'storage': {'type': 'string'}, 'saber_name': {'type': 'string'}, 'bill_of_lading': {'type': 'string'}},
+                      'required': ['customs', 'importer', 'invoice_number', 'invoice_total', 'currency', 'exporter', 'description']}},
     {'name': 'fasah_items', 'description': 'Manager only. ENTER THE ITEMS of the FASAH declaration draft the broker opened on the work computer («الفواتير و الأصناف», invoice already saved), one item per SABER product certificate («الأصناف حسب شهادات سابر»): reads the SABER shipment certificate PDF sent in the last 3 days (name = part of its file name, optional), takes HS, quantity, value and origin from it, spreads the total gross weight and packages over the items by value, then the work computer uploads 10 items at a time with FASAH multi-items Excel, links each to its SABER product, sets the storage location and the item attestations and SAVES each batch into the draft. Never submits («تقديم») and never pays. description = the goods description for every item (e.g. «ألعاب أطفال»); gross = total gross weight kg; packages = total cartons; storage = city (جدة default); start = item number to continue from after a FASAH session ended. Use for «دخّل الأصناف في فسح حسب سابر» «كمّل الأصناف من 51».',
      'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'description': {'type': 'string'}, 'gross': {'type': 'string'},
                                                        'packages': {'type': 'string'}, 'storage': {'type': 'string'}, 'start': {'type': 'string'}}}},
@@ -1585,6 +1591,13 @@ def tool_company_profile(c, a):
     if values and not _member().get('manager'):
         return 'تعديل بيانات المؤسسة للمدير فقط.'
     return tp.set_profile(values, _member().get('name') or '') if values else tp.profile_text()
+
+
+def tool_fasah_declaration(c, a):
+    if not _member().get('manager'):
+        return 'إنشاء البيان في فسح من جهاز العمل للمدير فقط.'
+    from app import fasah_declaration
+    return fasah_declaration.start(a, _member().get('name') or '')
 
 
 def tool_fasah_items(c, a):
