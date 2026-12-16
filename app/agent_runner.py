@@ -563,6 +563,12 @@ async def finish(tid: int, request: Request):
         import threading
         from app import shadrisi_exchange
         threading.Thread(target=shadrisi_exchange.after_read, args=(tid,), daemon=True).start()
+    if task['kind'] == 'wa_group_post' and json.loads(task['params_json'] or '{}').get('purpose') == 'mgmt_web_reply':
+        print('MGMT_GROUP_REPLY_RESULT', tid, status, flush=True)
+    if task['kind'] == 'wa_group_read' and any(
+            g in ('افاق طويق الادارة والمحاسبة', 'آفاق طويق الإدارة والمحاسبة')
+            for g in json.loads(task['params_json'] or '{}').get('groups') or []):
+        print('MGMT_GROUP_READ_FINISH', tid, status, flush=True)
     if task['kind'] == 'wa_group_post' and status != 'done':
         import threading
         p = json.loads(task['params_json'] or '{}')

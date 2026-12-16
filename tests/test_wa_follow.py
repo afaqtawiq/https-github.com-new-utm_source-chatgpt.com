@@ -12,3 +12,25 @@ def test_one_unread_read_at_a_time():
     with agent_runner.db() as c:
         row = c.execute('SELECT params_json FROM runner_tasks WHERE id=%s', (tid,)).fetchone()
     assert '"unread": true' in row['params_json']
+
+
+def test_management_reads_even_without_unread(monkeypatch):
+    from app import mgmt_group
+    monkeypatch.setattr(mgmt_group, 'runner_online', lambda: True)
+    with agent_runner.db() as c:
+        c.execute("DELETE FROM runner_tasks WHERE kind='wa_group_read'")
+    tid = wa_follow.management_tick()
+    assert tid
+    assert wa_follow.management_tick() is None
+    with agent_runner.db() as c:
+        row = c.execute('SELECT params_json FROM runner_tasks WHERE id=%s', (tid,)).fetchone()
+    import json
+    params = json.loads(row['params_json'])
+    assert mgmt_group.GROUP_TITLE in params['groups']
+    assert not params.get('unread')
+
+
+def test_noura_presence_reply_does_not_need_model():
+    from app import mgmt_group
+    assert 'معكم في القروب' in mgmt_group.web_answer('نورة هل انتي معنا')
+    assert 'نورة' in mgmt_group.web_answer('نورة، هل أنتِ معانا؟')

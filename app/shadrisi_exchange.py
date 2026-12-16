@@ -821,8 +821,8 @@ def request_read(force=False):
     from app import agent_runner
     from app.storage import db
     with db() as c:
-        busy = c.execute("""SELECT 1 FROM runner_tasks WHERE kind='wa_group_read' AND (status IN ('queued','running')
-            OR (%s = FALSE AND created_at > NOW() - %s)) LIMIT 1""", (force, READ_EVERY)).fetchone()
+        busy = c.execute("""SELECT 1 FROM runner_tasks WHERE kind='wa_group_read' AND params_json LIKE %s AND (status IN ('queued','running')
+            OR (%s = FALSE AND created_at > NOW() - %s)) LIMIT 1""", ('%حسابات الشدريسي%', force, READ_EVERY)).fetchone()
     if busy:
         return None
     from app.amjad_replies import REPLY_GROUPS
@@ -880,7 +880,7 @@ def read_picture(b64):
 
 def after_read(tid):
     """A finished WhatsApp Web read: store the messages as group messages (once each), then record the entries."""
-    from app import group_watch
+    from app import group_watch, mgmt_group
     from app.storage import db
     try:
         with db() as c:
@@ -892,11 +892,14 @@ def after_read(tid):
         every = bool(params.get('unread'))  # wa_follow: all groups with new messages go to the departments
         groups = json.loads(bytes(row['data']).decode('utf-8')) if row else []
         new = 0
+        mgmt_read = 0
         replies = []
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
             work = any(w in name for w in READ_GROUPS)
-            if not work and not every and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
+            management = mgmt_group.enabled() and mgmt_group.is_mgmt(name) and (every or any(
+                mgmt_group.is_mgmt(g) for g in params.get('groups') or []))
+            if not work and not every and not management and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
                 continue  # only the work groups asked for (14 Dec 2026: a chat preview matched)
             if work:
                 try:  # أمجد answers new messages of the transfers accounts group (owner, 15 Dec 2026)
@@ -922,11 +925,15 @@ def after_read(tid):
                         pic = read_picture(m['shot'])
                         if pic:
                             body = (body + '\n' if body else '') + '[صورة إشعار تحويل]\n' + pic
+                if management:
+                    mgmt_read += 1
                 mine = bool(m.get('mine')) or str(m.get('id')).startswith('true_')  # our own message is not a request
                 new += bool(group_watch.store('waweb', 'waweb:' + name, name, mid, 'outgoing' if mine else 'incoming', '',
                                               who, body, int(m.get('media') or 0), at))
         read, stored = sync()
         print('SHADRISI_READ', tid, new, read, stored, flush=True)
+        if mgmt_read or any(mgmt_group.is_mgmt(g) for g in params.get('groups') or []):
+            print('MGMT_GROUP_READ_RESULT', tid, mgmt_read, flush=True)
         for name, items in replies:  # after sync: the numbers أمجد quotes include what was just recorded
             from app import amjad_replies
             amjad_replies.handle(name, items)

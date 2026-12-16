@@ -98,6 +98,7 @@ def note(conversation_id, name, message_id, direction, sender, sender_name, text
                 init(c)
                 c.execute('''INSERT INTO mgmt_group_commands(message_id,sender,text,created_at) VALUES(%s,%s,%s,%s)
                     ON CONFLICT DO NOTHING''', (str(message_id), WEB_PREFIX + str(name), str(text)[:4000], utcnow()))
+            print('MGMT_GROUP_DIRECT_REQUEST', web_request(text)[0], flush=True)
             return True
         with db() as c:
             init(c)
@@ -148,6 +149,11 @@ def web_answer(text):
     writer, request = targeted
     if not request:
         return 'تفضل، كيف أقدر أساعدك؟'
+    # A simple presence check is answered directly, without a paid model or finance tools.
+    check = re.sub(r'[\u064b-\u065f\u0670؟?!،,.]', '', _norm(request)).strip()
+    if re.fullmatch(r'(?:هل\s+)?(?:انت|انتي|انتم)\s+(?:معنا|معانا|موجوده|موجود|هنا)', check):
+        return ('نعم، معكم في القروب. أنا نورة من المحاسبة، تفضلوا بطلباتكم.' if writer == 'finance'
+                else 'نعم، معكم في القروب. أنا مدير المكتب، تفضلوا بطلباتكم.')
     from app import command_agent
     from app.team import ROLE, CONTEXT
     scope = {
@@ -205,6 +211,7 @@ async def process(limit=3):
                 writer = web_request(row['text'])[0]
                 tid = await run_in_threadpool(post, f'{writer_name(writer)}:\n{answer}', 'reply', target, WEB_REPLY_PURPOSE)
                 await run_in_threadpool(mark, 'queued_in_group' if tid else 'group_post_unavailable', answer)
+                print('MGMT_GROUP_REPLY_QUEUED', writer, tid or 'unavailable', flush=True)
                 done += bool(tid)
             except Exception as exc:
                 print('MGMT_GROUP_WEB_REPLY', type(exc).__name__, flush=True)
