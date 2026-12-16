@@ -220,7 +220,7 @@ def web_answer(text):
         ROLE.reset(role)
 
 
-async def process(limit=3):
+async def process(limit=3, web_only=False):
     """Execute pending group commands; each answer goes privately to its sender. Never raises."""
     if not enabled():
         return 0
@@ -231,13 +231,20 @@ async def process(limit=3):
         with db() as c:
             init(c)
             return [dict(r) for r in c.execute('''SELECT * FROM mgmt_group_commands WHERE status='pending'
-                AND created_at > now() - interval '2 hours' ORDER BY created_at LIMIT %s''', (limit,)).fetchall()]
+                AND created_at > now() - interval '2 hours' AND (%s = FALSE OR sender LIKE 'waweb:%%')
+                ORDER BY created_at LIMIT %s''', (web_only, limit)).fetchall()]
     done = 0
     for row in await run_in_threadpool(pending):
         def mark(status, reply=''):
             with db() as c:
                 c.execute('UPDATE mgmt_group_commands SET status=%s, reply=%s WHERE message_id=%s',
                           (status, str(reply)[:4000], row['message_id']))
+        def claim():
+            # The direct-read worker and periodic worker may race; one atomic claimant only.
+            with db() as c:
+                return bool(c.execute("""UPDATE mgmt_group_commands SET status='running'
+                    WHERE message_id=%s AND status='pending' RETURNING message_id""",
+                    (row['message_id'],)).fetchone())
         if row['sender'].startswith(WEB_PREFIX):
             target = row['sender'][len(WEB_PREFIX):]
             if not is_mgmt(target) or not web_request(row['text']):
@@ -245,7 +252,8 @@ async def process(limit=3):
                 continue
             if not runner_online() or os.getenv('MGMT_GROUP_POST', '1') != '1':
                 continue
-            await run_in_threadpool(mark, 'running')
+            if not await run_in_threadpool(claim):
+                continue
             try:
                 answer = await run_in_threadpool(web_answer, row['text'])
                 writer = web_request(row['text'])[0]
@@ -257,7 +265,8 @@ async def process(limit=3):
                 print('MGMT_GROUP_WEB_REPLY', type(exc).__name__, flush=True)
                 await run_in_threadpool(mark, 'no_answer')
             continue
-        await run_in_threadpool(mark, 'running')
+        if not await run_in_threadpool(claim):
+            continue
         try:
             result = await run_in_threadpool(_run_command, row['sender'], row['text'])
             answer = str((result or {}).get('message') or '') if isinstance(result, dict) else ''

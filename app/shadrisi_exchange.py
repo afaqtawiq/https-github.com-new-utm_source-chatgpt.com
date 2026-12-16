@@ -980,6 +980,13 @@ def after_read(tid):
         print('SHADRISI_READ', tid, new, read, stored, flush=True)
         if mgmt_read or any(mgmt_group.is_mgmt(g) for g in params.get('groups') or []):
             print('MGMT_GROUP_READ_RESULT', tid, mgmt_read, flush=True)
+            # This is a background thread; send authorised, queued web replies immediately
+            # rather than waiting for the general worker startup delay. Atomic claim prevents duplicates.
+            if mgmt_read:
+                try:
+                    asyncio.run(mgmt_group.process(web_only=True))
+                except Exception as exc:
+                    print('MGMT_GROUP_DIRECT_PROCESS', type(exc).__name__, flush=True)
         for name, items in replies:  # after sync: the numbers أمجد quotes include what was just recorded
             from app import amjad_replies
             amjad_replies.handle(name, items)
