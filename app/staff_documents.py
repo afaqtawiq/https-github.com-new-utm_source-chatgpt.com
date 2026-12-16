@@ -152,6 +152,22 @@ def latest(sender, name=None):
     return rows[0] if rows else None
 
 
+def by_id(doc_id):
+    """One kept file by its number, whoever on the team sent it (manager use: Faisal reads the shipment documents
+    the owner or a colleague sent to the agent — owner, 16 Dec 2026)."""
+    init()
+    with db() as c:
+        return c.execute('SELECT * FROM staff_documents WHERE id=%s', (int(doc_id),)).fetchone()
+
+
+def recent_all(hours=72, limit=40):
+    """Every team member's files of the last `hours`, newest first."""
+    init()
+    with db() as c:
+        return c.execute('''SELECT * FROM staff_documents WHERE created_at > NOW() - INTERVAL '%s hours'
+            ORDER BY id DESC LIMIT %s''' % (int(hours), int(limit))).fetchall()
+
+
 _QUESTION = re.compile(r'[؟?]|(?:^|\s)(?:شوف|شف|كم|متى|متي|وين|فين|ايش|إيش|وش|ماهو|ما هو|ما هي|هل|استخرج|اقرا|اقرأ|لخص|لخّص|'
                        r'طلع|طلّع|اعطني|أعطني|عطني|ابغى|ابغي|أبغى|ابي|أبي|بكم|من هو|مين)(?:\s|$|لي)')
 
