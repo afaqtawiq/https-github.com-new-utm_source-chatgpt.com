@@ -221,6 +221,61 @@ class BrowserDOMTests(unittest.TestCase):
           '<div data-id="sent" class="message-out"><span class="selectable-text"><img alt="👍"></span><span>22:02</span></div>')""")
         self.assertTrue(Task.wa_posted(['👍'], {r['id'] for r in rows}, self.page.evaluate(Task.WA_ROWS_JS)))
 
+    def _attach_page(self, menu, sends=True):
+        """A chat whose attach menu and send button work like WhatsApp Web: a sent file shows as an outgoing row."""
+        self.page.set_content("""<main id="main"><div data-id="true_old" class="message-out">x</div>
+          <div data-id="false_in" class="message-in">مستند</div>
+          <footer><span data-icon="plus-rounded">+</span></footer></main><div id="menu" hidden></div>""")
+        self.page.evaluate("""([menu, sends]) => {
+          window.got = []; window.escapes = 0;
+          document.addEventListener('keydown', e => { if (e.key === 'Escape') window.escapes++; });
+          const m = document.querySelector('#menu'); m.innerHTML = menu;
+          const take = f => { window.got.push(f.name);
+            const b = document.createElement('span'); b.setAttribute('data-icon', 'wds-ic-send-filled'); b.textContent = '>';
+            b.onclick = () => { b.remove(); if (sends) document.querySelector('footer').insertAdjacentHTML('beforebegin',
+              '<div data-id="3EB0NEW"><div class="message-out">' + f.name + '</div></div>'); };
+            document.body.append(b); };
+          m.querySelectorAll('input').forEach(i => i.onchange = () => take(i.files[0]));
+          const d = m.querySelector('#doc');
+          if (d) d.onclick = () => { const i = document.createElement('input'); i.type = 'file';
+            i.onchange = () => take(i.files[0]); i.click(); };
+          document.querySelector('[data-icon="plus-rounded"]').onclick = () => { m.hidden = false; };
+        }""", [menu, sends])
+        import tempfile
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        task = Task.__new__(Task)
+        task.dir = pathlib.Path(folder.name)
+        task.wait = lambda page, seconds: page.wait_for_timeout(50)
+        return task
+
+    PDF = 'JVBERi0xLjQK'
+    PHOTOS = '<input type="file" accept="image/*,video/mp4">'
+
+    def test_pdf_goes_through_the_document_entry_file_chooser(self):
+        """16 Dec 2026: the statement failed — no document input in the page, only the menu entry."""
+        task = self._attach_page(self.PHOTOS + '<li><span>الصور والفيديوهات</span></li><li id="doc"><span>مستند</span></li>')
+        self.assertTrue(task.wa_send_file(self.page, self.PDF, 'كشف الشدريسي 2026-12.pdf'))
+        self.assertEqual(self.page.evaluate('window.got'), ['كشف الشدريسي 2026-12.pdf'])
+
+    def test_pdf_still_uses_a_document_input_when_present(self):
+        task = self._attach_page(self.PHOTOS + '<input type="file" accept="*">')
+        self.assertTrue(task.wa_send_file(self.page, self.PDF, 'a.pdf'))
+        self.assertEqual(self.page.evaluate('window.got'), ['a.pdf'])
+
+    def test_pdf_is_never_given_to_photos_and_the_menu_is_closed(self):
+        task = self._attach_page(self.PHOTOS)
+        self.page.locator('[data-id="false_in"]').evaluate("e => e.textContent = 'سلام'")
+        with self.assertRaisesRegex(ValueError, 'خانة إرفاق'):
+            task.wa_send_file(self.page, self.PDF, 'a.pdf')
+        self.assertEqual(self.page.evaluate('window.got'), [])
+        self.assertEqual(self.page.evaluate('window.escapes'), 2)
+
+    def test_pdf_not_shown_in_the_group_is_not_reported_as_sent(self):
+        task = self._attach_page('<li id="doc"><span>Document</span></li>', sends=False)
+        with self.assertRaisesRegex(ValueError, 'ما ظهر'):
+            task.wa_send_file(self.page, self.PDF, 'a.pdf')
+
     def test_real_dom_read_more_uses_full_body_and_never_expands_incoming(self):
         self.page.set_content("""
           <main id="main">

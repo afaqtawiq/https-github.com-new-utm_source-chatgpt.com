@@ -651,7 +651,7 @@ async def finish(tid: int, request: Request):
         p = json.loads(task['params_json'] or '{}')
         if p.get('purpose') in ('shadrisi_rate', 'amjad'):  # أمجد's rate question / group answer: nothing to fall back to
             pass
-        elif p.get('purpose') == 'shadrisi':  # أمجد's statement: the PDF goes to the owner instead
+        elif p.get('purpose') == 'shadrisi':  # أمجد's statement: a short alert to the owner, not the PDF
             from app import shadrisi_exchange
             threading.Thread(target=shadrisi_exchange.post_failed, daemon=True).start()
         else:
