@@ -229,6 +229,34 @@ def customer_statement_pdf(request: Request, owner_id: int, counterparty_id: int
         'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer'})
 
 
+@router.get('/finance/customer-statement/{owner_id}/{counterparty_id}/{currency}/{start}/{end}.pdf')
+def customer_statement_download(request: Request, owner_id: int, counterparty_id: int, currency: str, start: str, end: str):
+    return customer_statement_pdf(request,owner_id,counterparty_id,currency,start,end)
+
+
+@router.get('/finance/supplier-statement/{owner_id}/{counterparty_id}/{currency}/{start}/{end}.pdf')
+def supplier_statement_pdf(request: Request, owner_id: int, counterparty_id: int, currency: str, start: str, end: str):
+    auth(request)
+    from app import finance_supplier_statement as fss
+    report=invoke(fss.build,owner_id,counterparty_id,currency,start,end)
+    return Response(invoke(fss.pdf,report),media_type='application/pdf',headers={
+        'Content-Disposition':'attachment; filename="supplier-statement-'+str(report['end'])+'.pdf"',
+        'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'})
+
+
+@router.get('/finance/supplier-statement-by-name.pdf')
+def supplier_statement_by_name(request: Request, supplier: str, currency: str = None, owner: str = None):
+    auth(request)
+    from app import finance_supplier_statement as fss
+    found,msg=invoke(fss.find,supplier,currency,owner)
+    if not found:
+        raise HTTPException(400,msg)
+    report=invoke(fss.build,found['owner_id'],found['id'],found['currency'])
+    return Response(invoke(fss.pdf,report),media_type='application/pdf',headers={
+        'Content-Disposition':'attachment; filename="supplier-statement-'+str(report['end'])+'.pdf"',
+        'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'})
+
+
 @router.get('/finance/monthly-closing', response_class=HTMLResponse)
 def monthly_closing(request: Request, owner_id: int, month: str):
     session=auth(request)

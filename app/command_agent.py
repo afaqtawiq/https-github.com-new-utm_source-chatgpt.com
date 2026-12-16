@@ -251,6 +251,8 @@ TOOLS = [
                                                        'period': {'type': 'string', 'description': 'e.g. سلة الرحائب — نوفمبر 2026'}}}},
     {'name': 'enrich_prospects', 'description': 'Sales: find the PHONE, ADDRESS, website and map link of potential customers with no contact yet (the importers kept from FASAH delivery orders) on Google Maps; marks each company searched; nobody is contacted. count = how many to search now (default 30). release=true (manager only) = the owner allows the found companies into the daily approved outreach. Use for «طلّع أرقام وعناوين الشركات من قوقل ماب».',
      'input_schema': {'type': 'object', 'properties': {'count': {'type': 'integer'}, 'release': {'type': 'boolean'}}}},
+    {'name': 'supplier_statement', 'description': 'Create a downloadable Arabic PDF account statement for ANY recorded supplier, vendor, creditor, payable, expenses or outgoing payments (مورد، دائن، التزام، مصروف، سداد), including مكتب البطحاء and any party not in the three special contracts. Read-only; separate posted, later and unposted drafts; no posting, new entry or payment. If no period given use all recorded history through today; ISO dates optional. Resolve the same party from dialogue when the manager asks «ارسل لي الكشف طيب». Return the download path and only report WhatsApp delivery if confirmed by tool. If more than one account or currency, ask which. Do not use customer_statement for a vendor.',
+     'input_schema': {'type': 'object', 'properties': {'supplier': {'type':'string'}, 'start':{'type':'string'}, 'end':{'type':'string'}, 'currency':{'type':'string'}, 'owner':{'type':'string'}}, 'required':['supplier']}},
     {'name': 'customer_statement', 'description': 'Customer account statement for a period with payment allocation: closing balance at period end (posted), later movements after the period listed apart (they do not change the closing), remaining to collect today, unposted drafts apart (provisional), which invoice each payment settled (proven allocation only), and payments without a proven allocation listed alone. Sends the PDF to this chat. Read-only, no posting needed. Use for «كشف حساب العميل X لشهر أكتوبر» «كشف عميل مع تخصيص الدفعات». start/end = YYYY-MM-DD (default: last month); currency default SAR; owner = the company account if the customer has more than one.',
      'input_schema': {'type': 'object', 'properties': {'customer': {'type': 'string'}, 'start': {'type': 'string'}, 'end': {'type': 'string'}, 'currency': {'type': 'string'}, 'owner': {'type': 'string'}}, 'required': ['customer']}},
     {'name': 'saber_certificate', 'description': 'Read the SABER certificate (شهادة سابر / شهادة إرسالية SC) PDF this person sent (last 3 days) straight from its text: certificate number, issue/expiry and validity, conformity body, CR, and every product with HS code, model, trademark, product certificate (PC) number or «not subject to technical regulations», quantity, and the commercial invoice it covers. Use FIRST whenever a SABER certificate is attached or asked about («شهادة سابر» «شهادة الإرسالية» «سابر بروميت»), before any online check; then compare HS codes, quantities and the invoice number with the invoice / packing list / bill of lading.',
@@ -1119,17 +1121,45 @@ def tool_enrich_prospects(c, a):
         return 'تعذر البحث في خرائط Google: ' + str(exc)[:160]
 
 
+def tool_supplier_statement(c, a):
+    from app import finance_supplier_statement as fss, mgmt_group
+    if not _member().get('manager'):
+        return 'كشف المورد المفصل متاح للمدير الموثق من المالية فقط.'
+    name = _clean(a.get('supplier'), 200)
+    if not name:
+        return 'اذكر اسم المورد أو الجهة الدائنة.'
+    try:
+        chat = None if mgmt_group.IN_GROUP.get() else _pdf_chat()
+        return fss.run(name, a.get('start'), a.get('end'), (_clean(a.get('currency'),3) or None),
+                       _clean(a.get('owner'),200) or None, chat=chat)
+    except Exception as exc:
+        return 'تعذر إعداد كشف المورد: ' + str(getattr(exc,'detail',None) or exc)[:200]
+
+
 def tool_customer_statement(c, a):
     from app import finance_customer_statement as fcs
     name = _clean(a.get('customer'), 120)
     if not name:
         return 'اذكر اسم العميل.'
+    # If the exact named counterparty has only payable activity, do not give a fictitious zero receivable statement.
+    if _member().get('manager'):
+        try:
+            from app import finance_supplier_statement as fss
+            found, _ = fss.find(name, _clean(a.get('currency'),3) or None, _clean(a.get('owner'),80) or None)
+            if found and found['name'].strip().casefold() == name.casefold():
+                receivable = c.execute("""SELECT 1 FROM finance_documents WHERE counterparty_id=%s AND owner_id=%s AND currency=%s
+                    AND kind=ANY(%s) AND status<>'void' LIMIT 1""",
+                    (found['id'],found['owner_id'],found['currency'],list(fcs.DEBIT_KINDS+fcs.CREDIT_KINDS))).fetchone()
+                if not receivable:
+                    return tool_supplier_statement(c, dict(a, supplier=name))
+        except ValueError:
+            pass
     today = dt.datetime.now(fcs.RIYADH).date()
     first = today.replace(day=1)
     start = str(a.get('start') or (first - dt.timedelta(days=1)).replace(day=1))
     end = str(a.get('end') or (first - dt.timedelta(days=1)))
     try:
-        return fcs.run(name, start, end, (_clean(a.get('currency'), 3) or 'SAR').upper(), _clean(a.get('owner'), 80) or None, chat=CHAT.get())
+        return fcs.run(name, start, end, (_clean(a.get('currency'), 3) or 'SAR').upper(), _clean(a.get('owner'), 80) or None, chat=_pdf_chat())
     except Exception as exc:  # statement_data raises HTTPException on inconsistent claim details
         return 'تعذر إعداد الكشف: ' + str(getattr(exc, 'detail', None) or exc)[:200]
 
@@ -2011,6 +2041,11 @@ def confirm_codes(text, messages):
         return text
     tool_text = '\n'.join(str(r.get('content') or '') for m in messages if m.get('role') == 'user' and isinstance(m.get('content'), list)
                           for r in m['content'] if isinstance(r, dict) and r.get('type') == 'tool_result')
+    # Always preserve financial download links produced by actual tools, even if the prose omits them.
+    paths = list(dict.fromkeys(re.findall(r'/finance/(?:supplier|customer)-statement/\d+/\d+/[A-Z]{3}/\d{4}-\d{2}-\d{2}/\d{4}-\d{2}-\d{2}\.pdf', tool_text)))
+    for path in paths:
+        if path not in text:
+            text += '\nتحميل الكشف PDF: ' + path
     codes = list(dict.fromkeys(CODE_RE.findall(tool_text)))
     missing = [code for code in codes if code not in text]
     if missing:

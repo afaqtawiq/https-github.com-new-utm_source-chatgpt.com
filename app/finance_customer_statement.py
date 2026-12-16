@@ -232,10 +232,14 @@ def run(name, start, end, currency='SAR', owner=None, chat=None):
     except ValueError as exc:
         return str(exc)
     text = summary_text(s)
+    text += '\nتحميل الكشف PDF: /finance/customer-statement/{}/{}/{}/{}/{}.pdf'.format(found[0],found[1],s['currency'],s['start'],s['end'])
     if chat and chat[0] and chat[1] and chat[0] != 'office':
         from app.advance_reconcile import send_pdf
         from app.transport_desk import run_async
-        sent = run_async(lambda: send_pdf(chat, pdf(s), f'Afaq-Statement-{found[1]}-{s["official"]["end"]}.pdf',
-                                          f'كشف {found[2]} مع تخصيص الدفعات'), timeout=90)
-        text += '\n📎 أرسلت الكشف بندًا بندًا ملف PDF.' if sent else '\n⚠️ تعذر إرسال ملف PDF الآن.'
+        try:
+            sent = run_async(lambda: send_pdf(chat, pdf(s), f'Afaq-Statement-{found[1]}-{s["official"]["end"]}.pdf',
+                                              f'كشف {found[2]} مع تخصيص الدفعات'), timeout=90)
+            text += '\n📎 أرسلت الكشف بندًا بندًا ملف PDF.' if sent else '\n⚠️ تعذر إرسال ملف PDF الآن؛ استخدم رابط التنزيل.'
+        except Exception:
+            text += '\n⚠️ تعذر إرسال ملف PDF عبر واتساب؛ استخدم رابط التنزيل.'
     return text
