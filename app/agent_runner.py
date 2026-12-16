@@ -385,6 +385,9 @@ def claim(request: Request):
         # Owner (14 Dec 2026): after days offline the work computer ran a backlog of old FASAH detail tasks first, so it
         # never reached WhatsApp Web — the group read/post tasks (أمجد, mgmt group) now go before the queue.
         # A crashed run is never re-executed: it fails and needs a new task.
+        # Owner (16 Dec 2026): «فسح ما فتح في جهاز العمل» — the WhatsApp follow workers keep a read queued all the time,
+        # so a FASAH task the manager just asked for («افتح فسح») never got its turn. A fresh FASAH task (under 30
+        # minutes old) now runs right after pending WhatsApp posts and before the automatic WhatsApp reads.
         c.execute("""UPDATE runner_tasks SET status='failed',finished_at=%s,result_json='{"error":"انقطع التنفيذ"}'
             WHERE status IN ('running','stopping') AND started_at<NOW()-make_interval(mins => %s)""", (utcnow(), STALE_MINUTES))
         # Owner (14 Dec 2026): «الغ مهام فسح القديمة» — FASAH tasks queued over a day ago (the work computer was off)
@@ -394,7 +397,9 @@ def claim(request: Request):
             WHERE status='queued' AND kind LIKE 'fasah%%' AND created_at<NOW()-INTERVAL '1 day'""", (utcnow(),))
         task = c.execute("""UPDATE runner_tasks SET status='running',device_id=%s,started_at=%s WHERE id=(
             SELECT id FROM runner_tasks WHERE status='queued'
-            ORDER BY (kind IN ('wa_group_read','wa_group_post')) DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
+            ORDER BY (kind='wa_group_post') DESC,
+                     (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
+                     (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
                          (device['id'], utcnow())).fetchone()
     if not task:
         return {'task': None}

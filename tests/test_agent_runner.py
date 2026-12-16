@@ -60,7 +60,19 @@ def test_whatsapp_group_tasks_are_claimed_before_an_older_backlog():
     import inspect
     from app import agent_runner
     src = inspect.getsource(agent_runner.claim)
-    assert "ORDER BY (kind IN ('wa_group_read','wa_group_post')) DESC, id" in src
+    assert "ORDER BY (kind='wa_group_post') DESC" in src
+    assert "(kind='wa_group_read') DESC, id" in src
+
+
+def test_fresh_fasah_task_runs_before_automatic_whatsapp_reads():
+    # «افتح فسح» must not wait behind the WhatsApp follow reads that are always queued.
+    import inspect
+    from app import agent_runner
+    src = inspect.getsource(agent_runner.claim)
+    post = src.index("(kind='wa_group_post') DESC")
+    fasah = src.index("(kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC")
+    read = src.index("(kind='wa_group_read') DESC")
+    assert post < fasah < read
 
 
 def test_old_queued_fasah_tasks_are_stopped_not_run():
