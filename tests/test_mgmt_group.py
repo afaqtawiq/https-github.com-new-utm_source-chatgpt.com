@@ -68,3 +68,45 @@ def test_notice_goes_in_group_when_work_computer_is_on(monkeypatch):
     assert row['kind'] == 'wa_group_post' and 'تحديث الشحنات' in row['params_json']
     mg.fallback({'text': 'تحديث الشحنات'})
     assert sent == ['+966500004444']
+
+
+def test_named_group_web_scope():
+    import datetime as dt
+    now = dt.datetime.now(dt.timezone.utc)
+    assert mg.is_mgmt('آفاق طويق الإدارة والمحاسبة')
+    assert not mg.is_mgmt('شركة أخرى الإدارة والمحاسبة')
+    assert not mg.is_mgmt('آفاق طويق الإدارة والمحاسبة الخارجي')
+    assert mg.web_request('يا نورة: كم الرصيد؟') == ('finance', 'كم الرصيد؟')
+    assert mg.web_request('مدير المكتب ارسل التقرير') == ('manager', 'ارسل التقرير')
+    assert mg.web_request('صباح الخير يا شباب') is None
+    assert mg.web_request('خالد كم حمولة؟') is None
+    assert mg.wire_command('نوره جهزي التقرير') == 'نورة: جهزي التقرير'
+    assert not mg.is_recent(now - dt.timedelta(hours=1), now)
+    assert mg.is_recent(now - dt.timedelta(minutes=5), now)
+    assert not mg.is_recent(None, now)
+    assert not any('send' in x or 'post' in x or 'record' in x or 'invoice' in x for t in mg.WEB_READ_ONLY.values() for x in t)
+
+
+def test_web_note_does_not_grant_manager_rights():
+    from app.storage import db, utcnow
+    name = 'افاق طويق الادارة والمحاسبة'
+    assert mg.note('waweb:' + name, name, 'web1', 'incoming', '', 'عضو', 'نورة كم الذمم؟', utcnow())
+    assert not mg.note('waweb:' + name, name, 'web2', 'incoming', '', 'عضو', 'مرحبا', utcnow())
+    assert not mg.note('waweb:' + name, name, 'web3', 'outgoing', '', 'عضو', 'نورة كم الذمم؟', utcnow())
+    assert mg.members() == []
+    with db() as c:
+        rows = c.execute("SELECT sender, message_id FROM mgmt_group_commands").fetchall()
+    assert [(r['sender'], r['message_id']) for r in rows] == [('waweb:' + name, 'web1')]
+
+
+def test_web_reply_only_to_authorized_group(monkeypatch):
+    from app import agent_runner
+    calls = []
+    monkeypatch.setattr(mg, 'runner_online', lambda: True)
+    monkeypatch.setattr(agent_runner, 'create_task', lambda kind, params, author: (calls.append(params) or 123, None))
+    assert mg.post('نورة: الرد', 'reply', mg.GROUP_TITLE, mg.WEB_REPLY_PURPOSE) == 123
+    assert calls[0]['group'] == mg.GROUP_TITLE and calls[0]['purpose'] == mg.WEB_REPLY_PURPOSE
+    assert not mg.post('ممنوع', 'reply', 'حسابات شركة ثانية', mg.WEB_REPLY_PURPOSE)
+    assert len(calls) == 1
+    monkeypatch.setattr(mg, 'notify', lambda *a, **k: pytest.fail('private fallback forbidden'))
+    mg.fallback(calls[0])
