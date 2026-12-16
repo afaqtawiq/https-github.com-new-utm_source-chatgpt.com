@@ -16,9 +16,9 @@ RIYADH = dt.timezone(dt.timedelta(hours=3))
 MARKS = re.compile('[‎‏‪-‮⁦-⁩]')
 
 
-def pdf_pages(data, max_pages=60):
+def pdf_pages(data, max_pages=60, max_mb=15):
     """Text of each page via pdftotext (bounded: size, pages, time). [] if not a readable PDF."""
-    if not data or not data.startswith(b'%PDF') or len(data) > 15 * 1024 * 1024:
+    if not data or not data.startswith(b'%PDF') or len(data) > max_mb * 1024 * 1024:
         return []
     with tempfile.TemporaryDirectory(prefix='afaq-saber-') as tmp:
         path = os.path.join(tmp, 'c.pdf')
