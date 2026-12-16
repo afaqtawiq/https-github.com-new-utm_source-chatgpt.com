@@ -595,10 +595,12 @@ _LAST_FAILURE = {}
 
 
 def should_notify(kind, status, body):
-    """One message per distinct failure every 30 minutes; successes always."""
+    """Suppress routine successful group reads; report other results and deduplicate failures."""
     import time
     if status == 'done':
-        return True
+        # Owner: reading WhatsApp groups is background work, not a manager update.
+        # The saved result and after_read (including requested files) still run.
+        return kind != 'wa_group_read'
     res = (body or {}).get('result') or {}
     res = res if isinstance(res, dict) else {}
     err = str(res.get('error') or res.get('note') or status)[:80]

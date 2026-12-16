@@ -68,3 +68,54 @@ def test_old_queued_fasah_tasks_are_stopped_not_run():
     from app import agent_runner
     src = inspect.getsource(agent_runner.claim)
     assert "kind LIKE 'fasah%%' AND created_at<NOW()-INTERVAL '1 day'" in src and "status='stopped'" in src
+
+
+def test_successful_group_read_is_silent_but_other_results_still_notify():
+    # A read-only WhatsApp task should not put a success receipt in the owner's digest.
+    assert ar.should_notify('wa_group_read', 'done', {'result': {}}) is False
+    for kind in ar.KINDS:
+        if kind != 'wa_group_read':
+            assert ar.should_notify(kind, 'done', {'result': {}}) is True
+    # Failures and stops remain actionable; keep the existing failure deduplication.
+    with patch.object(ar, '_LAST_FAILURE', {}):
+        body = {'result': {'error': 'WhatsApp offline'}}
+        assert ar.should_notify('wa_group_read', 'failed', body) is True
+        assert ar.should_notify('wa_group_read', 'failed', body) is False
+        assert ar.should_notify('wa_group_read', 'stopped', {}) is True
+
+
+def test_finish_group_read_keeps_saved_result_and_processing_without_digest():
+    import asyncio
+    import json
+    import app
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    owner = types.ModuleType('app.owner_briefing')
+    owner.deliver = AsyncMock(side_effect=AssertionError('No notification or WhatsApp call'))
+    exchange = types.ModuleType('app.shadrisi_exchange')
+    exchange.after_read = Mock(side_effect=AssertionError('No live group processing'))
+    for params in ({'unread': True}, {'collect': True, 'groups': ['test group']}):
+        task = {'kind': 'wa_group_read', 'status': 'running', 'created_by': 'متابعة الواتساب',
+                'params_json': json.dumps(params)}
+        request = Mock()
+        request.json = AsyncMock(return_value={'status': 'done', 'result': {'file': 'wa_groups.txt'}})
+        db_conn = Mock()
+        db_conn.execute.return_value.fetchone.return_value = {'n': 1}
+        with patch.dict(sys.modules, {'app.owner_briefing': owner, 'app.shadrisi_exchange': exchange}), \
+             patch.object(app, 'shadrisi_exchange', exchange, create=True), \
+             patch.object(ar, 'db', return_value=nullcontext(db_conn)), \
+             patch.object(ar, 'device_for', return_value={'id': 1}), \
+             patch.object(ar, 'own_task', return_value=task), \
+             patch.object(ar, 'utcnow', return_value='fake timestamp'), \
+             patch.object(ar, 'task_text', side_effect=AssertionError('No digest text')) as summary, \
+             patch('threading.Thread') as worker:
+            assert asyncio.run(ar.finish(1212, request)) == {'status': 'done'}
+            db_conn.execute.assert_any_call(
+                'UPDATE runner_tasks SET status=%s,result_json=%s,finished_at=%s WHERE id=%s',
+                ('done', json.dumps({'file': 'wa_groups.txt'}, ensure_ascii=False), 'fake timestamp', 1212))
+            summary.assert_not_called()
+            owner.deliver.assert_not_called()
+            worker.assert_called_once_with(target=exchange.after_read, args=(1212,), daemon=True)
+            worker.return_value.start.assert_called_once_with()
+            exchange.after_read.assert_not_called()
