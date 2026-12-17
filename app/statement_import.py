@@ -45,7 +45,7 @@ def table_text(data, mime=''):
     return '\n'.join('\t'.join(r) for r in rows if any(c.strip() for c in r))
 
 
-async def extract(content):
+async def extract_result(content):
     key = os.getenv('ANTHROPIC_API_KEY', '')
     if not key:
         raise ValueError('قراءة الملفات غير مفعّلة على الخادم.')
@@ -55,12 +55,20 @@ async def extract(content):
         result = await client.post('https://api.anthropic.com/v1/messages', json=body,
                                    headers={'x-api-key': key, 'anthropic-version': '2023-06-01'})
         result.raise_for_status()
-    text = ''.join(p.get('text', '') for p in result.json().get('content', []) if p.get('type') == 'text')
+    response = result.json()
+    if response.get('stop_reason') == 'max_tokens':
+        raise ValueError('قراءة الكشف غير مكتملة؛ قسّمه إلى ملفات أصغر.')
+    text = ''.join(p.get('text', '') for p in response.get('content', []) if p.get('type') == 'text')
     match = re.search(r'\{.*\}', text, re.S)
     data = json.loads(match.group(0)) if match else {}
-    items = [i for i in (data.get('declarations') or []) if isinstance(i, dict) and re.sub(r'\D', '', str(i.get('number') or ''))]
-    LAST_TOTAL['value'] = data.get('statement_total')
-    return items
+    items = [i for i in (data.get('declarations') or []) if isinstance(i, dict)]
+    return items, data.get('statement_total')
+
+
+async def extract(content):
+    items, total = await extract_result(content)
+    LAST_TOTAL['value'] = total
+    return [i for i in items if re.sub(r'\D', '', str(i.get('number') or ''))]
 
 
 LAST_TOTAL = {'value': None}
@@ -187,7 +195,10 @@ async def extract_payments(content):
         result = await client.post('https://api.anthropic.com/v1/messages', json=body,
                                    headers={'x-api-key': key, 'anthropic-version': '2023-06-01'})
         result.raise_for_status()
-    text = ''.join(p.get('text', '') for p in result.json().get('content', []) if p.get('type') == 'text')
+    response = result.json()
+    if response.get('stop_reason') == 'max_tokens':
+        raise ValueError('قراءة السداد غير مكتملة؛ قسّم الكشف إلى ملفات أصغر.')
+    text = ''.join(p.get('text', '') for p in response.get('content', []) if p.get('type') == 'text')
     match = re.search(r'\{.*\}', text, re.S)
     items = (json.loads(match.group(0)) if match else {}).get('payments') or []
     return [i for i in items if isinstance(i, dict) and str(i.get('amount') or '').strip() not in ('', '0', 'None')]

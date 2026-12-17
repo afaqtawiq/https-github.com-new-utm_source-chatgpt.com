@@ -5,6 +5,7 @@ not authorize customer/driver contact; all image replies report this message's
 actual effects rather than assuming workflow state.
 """
 import asyncio
+import datetime as dt
 import base64
 import json
 import math
@@ -451,7 +452,8 @@ async def handle_pdf(c, payload, sender, index):
         print('WA_PDF_FETCH', '…' + str(sender)[-4:], bool(got), (len(got[0]) if got else 0), flush=True)
         if not got:
             raise ValueError('تعذر تنزيل الملف؛ أعد إرساله.')
-        from app import staff_documents
+        from app import staff_documents, noura_accounts as na
+        received_at = dt.datetime.now(na.RIYADH)
         try:  # kept 3 days so any later question about this file is answered from it
             doc_id = staff_documents.save(sender, staff_documents.filename_of(payload, index), got[1], got[0])
         except Exception as exc:
@@ -472,6 +474,10 @@ async def handle_pdf(c, payload, sender, index):
             return audit(c, payload, sender, reply, command + '\nكشف بنك: ' + str(len(lines)))
         if not got[0].startswith(b'%PDF'):
             # Excel / CSV statement (كشف) of several declarations.
+            if na.enabled():
+                reply = await na.ingest(got[0], got[1], staff_documents.filename_of(payload, index), caption,
+                                        received_at=received_at, source_ref=doc_id or '')
+                return audit(c, payload, sender, reply, command + '\nكشف نورة الجديد')
             from app.prospect_autopilot import system_user
             content = si.content_for(got[0], got[1])
             items = await si.extract(content)
@@ -507,6 +513,10 @@ async def handle_pdf(c, payload, sender, index):
         except Exception as exc:
             print('SHIPMENT_DOC_TICK', type(exc).__name__, str(exc)[:120], flush=True)
         if fields.get('document_kind') == 'statement':
+            if na.enabled():
+                reply = await na.ingest(got[0], got[1], staff_documents.filename_of(payload, index), caption,
+                                        received_at=received_at, source_ref=doc_id or '')
+                return audit(c, payload, sender, reply, command + '\nكشف نورة الجديد')
             from app.prospect_autopilot import system_user
             items = await si.extract(si.content_for(got[0], got[1]))
             reply = (si.record_all(items, system_user(), 'الياسمين' if 'ياسمين' in caption else '') if items
