@@ -107,7 +107,8 @@ PROMPT = """أنت أمجد، محاسب صرافة. تقرأ رسائل قرو�
   «[صورة إشعار تحويل]») = سداد من العميل لما حوّلناه له: {{"kind":"payment","party":اسم العميل الدافع (المحوِّل في الإيصال أو
   المذكور في الرسالة),"amount":المبلغ,"currency":"SAR"}}. إشعار بنكك/فوري بالجنيه في «تحاويل شدرة» يبقى تحويل لا سداد.
 أي رقم غير مكتوب في الرسالة اتركه null. الأرقام كما هي (1.250 بالآلاف = 1250 إذا السياق مبلغ). رسالة بلا قيد = [].
-أعد JSON فقط: {{"items":[{{"id":رقم الرسالة,"entries":[...]}}]}}"""
+أعد JSON فقط: {{"items":[{{"id":رقم الرسالة,"entries":[...]}}]}}. أعد كل رقم رسالة مرة واحدة فقط،
+حتى الرسائل بلا قيد (entries: []). ضع كل القيود المختلفة للرسالة داخل القائمة نفسها بلا تكرار."""
 
 
 def _model(group, messages):
@@ -124,35 +125,103 @@ def _model(group, messages):
         r = client.post('https://api.anthropic.com/v1/messages', json=body,
                         headers={'x-api-key': key, 'anthropic-version': '2023-06-01'})
         r.raise_for_status()
-    out = ''.join(p.get('text', '') for p in r.json().get('content', []) if p.get('type') == 'text')
+    answer = r.json()
+    if answer.get('stop_reason') not in (None, 'end_turn', 'stop_sequence'):
+        raise ValueError('model answer did not finish normally')
+    out = ''.join(p.get('text', '') for p in answer.get('content', []) if p.get('type') == 'text')
     return parse_entries(out, [m['id'] for m in messages])
 
 
-def parse_entries(out, ids):
-    """{message_id: entries} from the model's JSON. 17 Dec 2026: it sometimes answers one object per line, without the
-    «items» wrapper («Extra data»). Accepted only when every message is covered: a missing one would be stored as empty."""
-    m = re.search(r'\{.*\}', out, re.S)
-    if not m:
-        return {}
-    try:
-        items, whole = json.loads(m.group(0)), True
-        items = items.get('items') if 'items' in items else [items] if 'id' in items else []
-    except json.JSONDecodeError as exc:
-        if exc.msg != 'Extra data':
-            raise
-        items, whole, text, pos, decoder = [], False, m.group(0), 0, json.JSONDecoder()
-        while pos < len(text):
-            if text[pos] in ' \r\n\t,':
-                pos += 1
-                continue
-            part, pos = decoder.raw_decode(text, pos)
-            items += (part.get('items') or []) if 'items' in part else [part]
-    found = {}
-    for i in items or []:
-        if str(i.get('id', '')).isdigit():
-            found.setdefault(int(i['id']), []).extend(i.get('entries') or [])
-    if not whole and set(ids) - set(found):
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate key in model answer')
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value):
+    raise ValueError('non-JSON number in model answer')
+
+
+def _entry_key(entry):
+    """Compare the fields actually stored, not JSON key order or number formatting."""
+    numbers = tuple(num(entry.get(k)) for k in ('rate', 'sell_rate', 'buy_rate', 'amount', 'paid'))
+    if any(n is not None and not n.is_finite() for n in numbers):
+        raise ValueError('non-finite number in model entry')
+    names = tuple(str(entry.get(k) or '')[:120] for k in ('party', 'sender', 'recipient'))
+    return (entry['kind'], names, numbers, str(entry.get('currency') or '')[:8])
+
+
+def _validate_entries(found, ids):
+    """A complete batch has exactly one explicit entries list per requested message."""
+    if not isinstance(found, dict) or any(type(mid) is not int for mid in found):
+        raise ValueError('invalid message mapping in model answer')
+    expected = set(ids)
+    if expected - found.keys():
         raise ValueError('model answer does not cover every message')
+    if found.keys() - expected:
+        raise ValueError('unexpected message id in model answer')
+    for entries in found.values():
+        if not isinstance(entries, list):
+            raise ValueError('model entries must be an explicit list')
+        seen = set()
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get('kind') not in ('sale', 'payment', 'transfer'):
+                raise ValueError('invalid ledger entry in model answer')
+            key = _entry_key(entry)
+            if key in seen:
+                # Do not silently drop an operation: identical ledger rows may be ambiguous.
+                # Reject the batch so a fresh extraction can disambiguate them.
+                raise ValueError('duplicate ledger entry in model answer')
+            seen.add(key)
+
+
+def parse_entries(out, ids):
+    """Read wrapped, single-item, array or consecutive JSON objects; reject incomplete or ambiguous batches."""
+    if not isinstance(out, str) or not out.strip():
+        raise ValueError('empty model answer')
+    text = out.strip()
+    # Allow a complete Markdown JSON fence, but never discard trailing text or a truncated object.
+    fenced = re.fullmatch(r'```(?:json)?\s*([\s\S]*?)\s*```', text, re.I)
+    if fenced:
+        text = fenced.group(1).strip()
+    if not text:
+        raise ValueError('empty model answer')
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant)
+    expected = set(ids)
+    found = {}
+    while text:
+        part, pos = decoder.raw_decode(text)
+        if isinstance(part, dict) and 'items' in part and 'id' not in part:
+            items = part['items']
+        elif isinstance(part, dict):
+            items = [part]
+        else:
+            items = part
+        if not isinstance(items, list):
+            raise ValueError('model items must be a list')
+        if expected and not items:
+            raise ValueError('empty items in model answer')
+        for item in items:
+            if not isinstance(item, dict) or 'id' not in item or 'entries' not in item or 'items' in item:
+                raise ValueError('invalid message item in model answer')
+            mid = item['id']
+            if isinstance(mid, str) and mid.isdecimal():
+                mid = int(mid)
+            if type(mid) is not int:
+                raise ValueError('invalid message id in model answer')
+            if mid in found:
+                raise ValueError('duplicate message id in model answer')
+            found[mid] = item['entries']
+        text = text[pos:].lstrip()
+        # The line-by-line response may also use comma separators; a trailing comma is incomplete.
+        if text.startswith(','):
+            text = text[1:].lstrip()
+            if not text:
+                raise ValueError('incomplete model answer')
+    _validate_entries(found, expected)
     return found
 
 
@@ -199,11 +268,22 @@ def sync(limit=200, model=None):
             found = model('حسابات الشدريسي' if kind == 'sales' else 'تحاويل شدرة', part)
             if found is None:
                 return len(rows), stored
+            # Validate before opening the write transaction, including injected model implementations.
+            _validate_entries(found, [msg['id'] for msg in part])
             with db() as c:
                 for msg in part:
-                    entries = [e for e in found.get(msg['id'], []) if isinstance(e, dict)]
+                    # Concurrent reads can select the same message before either model returns.
+                    # Serialize only storage (no network call under the lock), then re-check the
+                    # ledger in a separate statement after acquiring the source row lock.
+                    if not c.execute('SELECT id FROM whatsapp_group_messages WHERE id=%s FOR UPDATE',
+                                     (msg['id'],)).fetchone():
+                        continue
+                    if c.execute('SELECT 1 FROM shadrisi_entries WHERE group_message_id=%s LIMIT 1',
+                                 (msg['id'],)).fetchone():
+                        continue
+                    entries = found[msg['id']]
                     _store(c, msg, entries)
-                    stored += sum(1 for e in entries if e.get('kind') in ('sale', 'payment', 'transfer'))
+                    stored += len(entries)
     return len(rows), stored
 
 
