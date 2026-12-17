@@ -22,13 +22,14 @@ WAIT_MINUTES = 3
 _LOCK = threading.Lock()
 ROUTES = [
     ('transport', re.compile(r'نقل|سطح|تريل|شاحن|دينا|لوري|سواق|سائق|توصيل|ترحيل|حمول|من الميناء الى|من الميناء إلى|truck|trailer|transport|delivery', re.I)),
-    ('clearance', re.compile(r'بيان|بند|تعرف|فسح|سابر|تخليص|جمرك|رسوم|hs ?code|customs|declaration|saber|sfda|غذاء|دواء', re.I)),
+    ('clearance', re.compile(r'بيان|بند|تعرف|فسح|تخليص|جمرك|رسوم|hs ?code|customs|declaration|sfda|غذاء|دواء', re.I)),
     ('containers', re.compile(r'حاوي|بوليص|ميرسك|مسك|وكيل|ملاح|اذن تسليم|إذن تسليم|ارضيات|أرضيات|container|b/?l|bill of lading|maersk|msc|cosco|d/?o', re.I)),
     ('finance', re.compile(r'فاتور|سداد|كشف|حساب|تحويل|مبلغ|invoice|payment|statement', re.I)),
 ]
 ASK = {
     'transport': ('اطلب أسعار نقل من السائقين المسجلين (أداة driver_price_request) لهذا الطلب، ثم أعطني أقل سعر وصل والسائق، '
                   'وإن لم تصل أسعار بعد فاذكر ما طلبته ومتى ترجع بالنتيجة. حدد نوع الشاحنة والمسار من المستندات.'),
+    'saber': 'راجعي مستندات سابر، وطابقي الفاتورة والبنود والكميات. حددي نوع الشهادة والنواقص؛ جهزي مسودة داخلية من مرجع حقيقي عند الحاجة وخطة الإصدار، دون تقديم أو سداد، ثم سلّمي فيصل نتيجة المطابقة.',
     'clearance': 'راجع البيان/البند/الاشتراطات المطلوبة وأعطني النتيجة والخطوة التالية.',
     'containers': 'تحقق من البوليصة/الحاويات/الوكيل الملاحي ووصول الشحنة وأعطني النتيجة والخطوة التالية.',
     'finance': 'راجع المطلوب ماليًا (فاتورة/سداد/كشف) وأعطني النتيجة.',
@@ -44,7 +45,8 @@ def init():
 
 
 CLASSES = {
-    'clearance': 'بيان جمركي، فسح، سابر، شهادة مطابقة، فاتورة تجارية/قائمة تعبئة/شهادة منشأ لشحنة نخلصها، بنود ورسوم جمركية',
+    'saber': 'شهادة سابر، شهادة إرسالية أو مطابقة منتج، طلب إصدارها أو مراجعتها، اشتراطات سابر للمنتجات (وليس أمر سداد أو إدخال بيان فسح)',
+    'clearance': 'بيان جمركي، فسح، فاتورة تجارية/قائمة تعبئة/شهادة منشأ لشحنة نخلصها، بنود ورسوم جمركية',
     'transport': 'طلب نقل أو تسعير شاحنة، بوليصة شحن بري، إذن نقل، بيانات سائق ومركبة',
     'containers': 'بوليصة شحن بحري، إذن تسليم D/O، فاتورة وكيل ملاحي، أرضيات، حاويات، مواني',
     'finance': 'فاتورة لنا أو علينا، إيصال سداد أو تحويل بنكي، كشف حساب، مطالبة',
@@ -53,14 +55,41 @@ CLASSES = {
 }
 
 
+SABER = re.compile(r'سابر|\bsaber\b|شهاد[ةه]\s+(?:[اإ]رسالي[ةه]|مطابق[ةه])|shipment conformity certificate|product conformity certificate', re.I)
+SABER_ADDRESS = re.compile(r'^\s*(?:يا\s+)?[س]ار[ةه](?:\s|[:：،]|$)', re.I)
+FINANCE_REQUEST = re.compile(r'سداد|كشف حساب|تحويل بنكي|مطالب[ةه] مالي[ةه]|مدير المالي[ةه]', re.I)
+OTHER_REQUEST = re.compile(r'سداد|كشف حساب|تحويل بنكي|مطالب[ةه] مالي[ةه]|مدير المالي[ةه]|إدخال البيان|ادخال البيان|فسح|تخليص|تسعير نقل|طلب نقل|إذن تسليم|اذن تسليم', re.I)
+
+
+def saber_evidence(text, docs):
+    return bool(SABER.search(str(text or '')) or any(
+        d.get('document_kind') == 'saber_certificate' or SABER.search(str(d.get('file', '')))
+        for d in (docs or [])))
+
+
+def primary_saber(text, docs):
+    text = str(text or '')
+    if SABER_ADDRESS.search(text):
+        return True
+    if OTHER_REQUEST.search(text):
+        return False
+    if SABER.search(text):
+        return True
+    return bool(docs and all(d.get('document_kind') == 'saber_certificate' for d in docs))
+
+
 def classify(text, docs, names=()):
     """Owner (16 Dec 2026): «أي مستند يجي على واتساب الوكيل يفحصوه — تابع لأي قسم — ويشتغلوا عليه، ولو ما يخص المكتب ما
     يعيروه اعتبار». Returns a department key, or 'none' for something that is not office work (personal, ads, greetings,
     unrelated files). Falls back to the keyword route when the model is unavailable."""
     blob = (str(text or '') + ' ' + ' '.join(names) + ' ' + json.dumps(docs or [], ensure_ascii=False))[:6000]
+    if not SABER_ADDRESS.search(str(text or '')) and FINANCE_REQUEST.search(str(text or '')) and saber_evidence(text, docs):
+        return 'finance'
+    if primary_saber(text, docs) or (not OTHER_REQUEST.search(str(text or '')) and primary_saber(' '.join(names), docs)):
+        return 'saber'
     key = os.getenv('ANTHROPIC_API_KEY', '')
     if not key:
-        return route(blob)
+        return route(text) if saber_evidence(text, docs) and OTHER_REQUEST.search(str(text or '')) else route(blob)
     prompt = ('أنت مدير مكتب آفاق طويق للتخليص الجمركي والنقل في السعودية. صنّف هذا الوارد على واتساب الشركة إلى قسم واحد. '
               'الأقسام:\n' + '\n'.join(f'- {k}: {v}' for k, v in CLASSES.items())
               + '\n- none: لا يخص عمل المكتب (شخصي، إعلان، تهنئة، صورة أو ملف لا علاقة له بشحنة أو عميل أو مالية الشركة)\n'
@@ -76,7 +105,7 @@ def classify(text, docs, names=()):
         return word if word in CLASSES or word == 'none' else route(blob)
     except Exception as exc:
         print('OFFICE_CLASSIFY', type(exc).__name__, str(exc)[:120], flush=True)
-        return route(blob)
+        return route(text) if saber_evidence(text, docs) and OTHER_REQUEST.search(str(text or '')) else route(blob)
 
 
 def _runner_file(ref):
@@ -102,6 +131,10 @@ def _staff_file(ref):
 
 
 def route(text):
+    if SABER.search(str(text or '')) and FINANCE_REQUEST.search(str(text or '')) and not SABER_ADDRESS.search(str(text or '')):
+        return 'finance'
+    if primary_saber(text, []):
+        return 'saber'
     for key, rx in ROUTES:
         if rx.search(text or ''):
             return key
@@ -134,7 +167,16 @@ def pending(now=None):
 
 def _read_pdfs(burst, limit=3):
     """Download the burst's attachments from the provider and read PDFs (same reader as the WhatsApp documents)."""
-    from app import load_vision
+    from app import load_vision, saber_certificate
+    def read(data):
+        try:
+            certificate = saber_certificate.read(data)
+        except Exception:
+            certificate = ''
+        if certificate:
+            return {'document_kind': 'saber_certificate', 'saber_summary': certificate[:12000]}
+        fields = asyncio.run(load_vision.extract_pdf(data))
+        return {k: v for k, v in (fields or {}).items() if v not in (None, '', [], {})}
     out = []
     for m in burst:  # files the work computer downloaded from WhatsApp Web groups, or a team member sent the agent
         for ref in [x for x in str(m.get('media_ids') or '').split(',') if x.startswith(('rf:', 'sd:'))]:
@@ -143,8 +185,7 @@ def _read_pdfs(burst, limit=3):
             data = _runner_file(ref) if ref.startswith('rf:') else _staff_file(ref)
             if data.startswith(b'%PDF'):
                 try:
-                    fields = asyncio.run(load_vision.extract_pdf(data))
-                    out.append({'file': ref.split(':', 2)[-1], **{k: v for k, v in (fields or {}).items() if v not in (None, '', [], {})}})
+                    out.append({'file': ref.split(':', 2)[-1], 'source_reference': ref, **read(data)})
                 except Exception as exc:
                     print('GROUP_DISPATCH_PDF', type(exc).__name__, str(exc)[:120], flush=True)
     key = os.getenv('ZERNIO_API_KEY', '')
@@ -176,8 +217,7 @@ def _read_pdfs(burst, limit=3):
                         data = client.get(url).content
                     if not data.startswith(b'%PDF'):
                         continue
-                    fields = asyncio.run(load_vision.extract_pdf(data))
-                    out.append({k: v for k, v in (fields or {}).items() if v not in (None, '', [], {})})
+                    out.append(read(data))
                 except Exception as exc:
                     print('GROUP_DISPATCH_PDF', type(exc).__name__, str(exc)[:120], flush=True)
     return out

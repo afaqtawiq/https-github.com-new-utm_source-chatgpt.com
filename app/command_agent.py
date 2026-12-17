@@ -269,6 +269,12 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'supplier': {'type':'string'}, 'start':{'type':'string'}, 'end':{'type':'string'}, 'currency':{'type':'string'}, 'owner':{'type':'string'}}, 'required':['supplier']}},
     {'name': 'customer_statement', 'description': 'Customer account statement for a period with payment allocation: closing balance at period end (posted), later movements after the period listed apart (they do not change the closing), remaining to collect today, unposted drafts apart (provisional), which invoice each payment settled (proven allocation only), and payments without a proven allocation listed alone. Sends the PDF to this chat. Read-only, no posting needed. Use for «كشف حساب العميل X لشهر أكتوبر» «كشف عميل مع تخصيص الدفعات». start/end = YYYY-MM-DD (default: last month); currency default SAR; owner = the company account if the customer has more than one.',
      'input_schema': {'type': 'object', 'properties': {'customer': {'type': 'string'}, 'start': {'type': 'string'}, 'end': {'type': 'string'}, 'currency': {'type': 'string'}, 'owner': {'type': 'string'}}, 'required': ['customer']}},
+    {'name': 'saber_workbench', 'description': 'Sara only: internal SABER case register. list = active requests and links; show = real case ID, documents and missing items; issue_plan = official manual issuance checklist and next action for an existing case; prepare = create an internal draft only from a verified source PDF reference (sd:<id> or rf:<task>:<filename>), invoice, importer and certificate type. No external submission, payment, approval or issuance. Never guess identifiers.',
+     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['list','show','issue_plan','prepare']},
+         'case_id': {'type': 'integer'}, 'case_reference': {'type': 'string'}, 'source_reference': {'type': 'string'},
+         'invoice_number': {'type': 'string'}, 'invoice_date': {'type': 'string'}, 'importer_name': {'type': 'string'},
+         'supplier_name': {'type': 'string'}, 'commercial_registration': {'type': 'string'}, 'country_of_origin': {'type': 'string'},
+         'submission_type': {'type': 'string', 'enum': ['shipment_certificate','product_certificate','both']}}, 'required': ['action']}},
     {'name': 'saber_certificate', 'description': 'Read the SABER certificate (شهادة سابر / شهادة إرسالية SC) PDF this person sent (last 3 days) straight from its text: certificate number, issue/expiry and validity, conformity body, CR, and every product with HS code, model, trademark, product certificate (PC) number or «not subject to technical regulations», quantity, and the commercial invoice it covers. Use FIRST whenever a SABER certificate is attached or asked about («شهادة سابر» «شهادة الإرسالية» «سابر بروميت»), before any online check; then compare HS codes, quantities and the invoice number with the invoice / packing list / bill of lading.',
      'input_schema': {'type': 'object', 'properties': {}}},
     {'name': 'office_scorecard', 'description': 'Performance of the virtual office departments over the last N days (default 7): requests per department, from WhatsApp customers/groups, finished alone, waiting for the owner\'s «نفذ», failed; backlog; missing data (unposted entries, files without phone / ETA / HS code). Use for «تقرير أداء الأقسام» «أداء المكتب الافتراضي» «كيف شغل الموظفين هالأسبوع».',
@@ -325,7 +331,7 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'id': {'type': 'integer'}, 'body': {'type': 'string'}}, 'required': ['id']}},
     {'name': 'mail_sent', 'description': 'OUTGOING mail of the official mailbox (every employee, not only you): who sent what to whom, and whether a reply arrived. days default 7.',
      'input_schema': {'type': 'object', 'properties': {'days': {'type': 'integer'}}}},
-    {'name': 'ask_colleague', 'description': 'Ask a COLLEAGUE in the virtual office to do or check something in THEIR department and get the answer back: فيصل (التخليص/التعرفة/سابر/فسح)، خالد (النقل والسائقين)، سلطان (الحاويات والوكلاء الملاحيين والتتبع)، نورة (المالية والكشوفات)، ريم (المبيعات)، لمى (خدمة العملاء)، دانة (البريد والمراسلات)، هند (الإدارة والموظفين). Use it instead of telling the owner to go to another department. Anything sent outside the company still needs the owner «نفذ CODE».',
+    {'name': 'ask_colleague', 'description': 'Ask a COLLEAGUE in the virtual office to do or check something in THEIR department and get the answer back: فيصل (التخليص/التعرفة/فسح)، سارة (سابر/المطابقة/الشهادات)، خالد (النقل والسائقين)، سلطان (الحاويات والوكلاء الملاحيين والتتبع)، نورة (المالية والكشوفات)، ريم (المبيعات)، لمى (خدمة العملاء)، دانة (البريد والمراسلات)، هند (الإدارة والموظفين). Use it instead of telling the owner to go to another department. Anything sent outside the company still needs the owner «نفذ CODE».',
      'input_schema': {'type': 'object', 'properties': {'colleague': {'type': 'string'}, 'request': {'type': 'string'}}, 'required': ['colleague', 'request']}},
     {'name': 'set_employee_title', 'description': 'Set the job title of a registered HUMAN team member (by name or phone), e.g. «المسمى لناصر: مخلص المنافذ البحرية والجوية». Manager only; internal record, no message is sent.',
      'input_schema': {'type': 'object', 'properties': {'who': {'type': 'string'}, 'title': {'type': 'string'}}, 'required': ['who', 'title']}},
@@ -1178,6 +1184,18 @@ def tool_customer_statement(c, a):
         return 'تعذر إعداد الكشف: ' + str(getattr(exc, 'detail', None) or exc)[:200]
 
 
+def tool_saber_workbench(c, a):
+    from app import saber_office
+    office = OFFICE.get()
+    if not office or office.get('key') != 'saber' or not _member().get('manager'):
+        return 'ملفات سابر الداخلية عند سارة؛ اكتب «سارة: طلبات سابر» من حساب المدير الموثق.'
+    actor = None
+    if a.get('action') == 'prepare':
+        from app.prospect_autopilot import system_user
+        actor = system_user()
+    return saber_office.workbench(c, a, manager=True, actor_id=actor)
+
+
 def tool_saber_certificate(c, a):
     from app import saber_certificate, staff_documents
     chat = CHAT.get()
@@ -1825,7 +1843,7 @@ def tool_ask_colleague(c, a):
     if re.match(r'\s*نفذ\b', request or ''):
         return 'رموز التأكيد يكتبها المالك بنفسه؛ لا تُحوَّل لزميل.'
     if not key or not request:
-        return 'اذكر اسم الزميل (فيصل، خالد، سلطان، نورة، ريم، لمى، دانة، هند، أمجد، سلمى) والطلب.'
+        return 'اذكر اسم الزميل (فيصل، سارة، خالد، سلطان، نورة، ريم، لمى، دانة، هند، أمجد، سلمى) والطلب.'
     me = OFFICE.get() or {}
     if me.get('key') == key:
         return 'هذا قسمك؛ نفّذ الطلب بأدواتك.'
@@ -2118,7 +2136,8 @@ def run_agent(c, raw):
     # question with no department, no office desk and no attached file.
     dept_prefixed = re.match(r'^\s*(?:يا\s+)?(?:(?:مدير|مديرة|قسم|إدارة|ادارة|اداره)\s|[^:：\n]{2,30}[:：])', str(raw or ''))
     attached = '[أرفق' in str(raw or '') or '[هذه شهادة سابر' in str(raw or '')
-    if not OFFICE.get() and not dept_prefixed and not attached and command_ai.is_saber_information_question(raw):
+    sara_prefixed = re.match(r'^\s*(?:يا\s+)?سار[ةه](?:\s|[:：،]|$)', str(raw or ''))
+    if not OFFICE.get() and not sara_prefixed and not dept_prefixed and not attached and command_ai.is_saber_information_question(raw):
         return command_ai.answer_saber_question(raw)
     if not OFFICE.get():
         # Virtual office: «مدير المالية: …» goes to that department manager (its tools, its role, its memory).

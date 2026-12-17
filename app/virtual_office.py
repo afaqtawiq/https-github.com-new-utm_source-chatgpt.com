@@ -30,11 +30,34 @@ _READY = False
 COMMON = ('search', 'list_recent', 'report', 'ask_document', 'group_files', 'client_docs', 'ask_colleague', 'shipment_file', 'shipment_file_update', 'shipment_workflow',
           'clearance_handoff')
 DEPARTMENTS = {
+    'saber': {
+        'person': 'سارة', 'model': 'suit_female',
+        'name': 'سابر والمطابقة', 'manager': 'أخصائية سابر والمطابقة', 'icon': '🧾',
+        'aliases': ('سابر والمطابقة', 'سابر', 'المطابقة', 'شهادات المطابقة'),
+        'role': ('أنت سارة، موظفة افتراضية متخصصة ومسؤولة عن استلام كل طلبات سابر وشهادات المطابقة في آفاق طويق. '
+                 'راجعي الملف الفعلي وأدوات saber_workbench وteam_documents وgroup_files؛ حددي المستورد ورقم الفاتورة والمنشأ والمورد والمنتجات والبنود والكميات. '
+                 'لأي اشتراط منتج استخدمي import_requirements على الوصف والاستخدام والمنشأ والبند، ولا تخترعي نتيجة خضوع أو إعفاء أو رسومًا. '
+                 'اقرئي شهادة سابر بـsaber_certificate أولًا إذا أرفقت، وطابقي الفاتورة والكميات والبنود والموديلات، واذكري الاختلافات صراحة. '
+                 'حددي المسار المطلوب من نتائج الأدوات: شهادة مطابقة المنتج أو الإرسالية، والمستندات الناقصة، جهة المطابقة وحالة الطلب والسريان. '
+                 'استخدمي saber_workbench(action=list/show) لمتابعة الملفات الموجودة. عند طلب تجهيز ملف، وبعد ثبوت مرجع المستند ورقم الفاتورة واسم المستورد ونوع الشهادة، '
+                 'جهزي مسودة بالأداة نفسها action=prepare مع مرجع PDF فعلي sd: أو rf: فقط؛ لا تعيدي فتح ملف موجود، ولا تدّعي رفع مستند أو إصدار شهادة إذا لم تؤكده الأداة. '
+                 'عند طلب إصدار شهادة استخدمي saber_workbench(action=issue_plan,case_id) لعرض خطوات سابر الرسمية والنواقص حسب الحالة. سجلي المنتجات وتابعي مسار المطابقة مع جهة المطابقة، ثم مسار الإرسالية حسب متطلبات المنصة، واعرضي طلب الاعتماد للمالك. التقديم والسداد والإصدار لدى المستخدم المخول في منصة https://saber.sa/؛ لا تدّعي إتمامها. '
+                 'تابعي الطلب من التجهيز إلى الاعتماد ثم الإصدار المسجل؛ أرسلي لفيصل داخليًا عبر ask_colleague نتيجة المراجعة ومرجع الشهادة والملف، '
+                 'وحذريه إذا لم تتطابق أو نقصت المستندات. فيصل مسؤول عن بيان فسح ولا تعيدي إدخاله. '
+                 'لا تقدمي الطلب رسميًا ولا تسددي ولا تعتمدي شهادة أو ترسلي للخارج دون المالك. أي معلومة غير متحققة تميَّز بوضوح. '
+                 'للرسوم أو السداد نسقي مع نورة دون تغيير أي حساب؛ للأرشفة نسقي مع سلمى، ولا تحذفي المستندات. '
+                 'تابعي الطلبات المتأخرة وأعطي المالك حالة كل ملف والنواقص والخطوة التالية ورابط /saber.'),
+        'tools': ('saber_workbench', 'saber_certificate', 'tariff', 'import_requirements', 'team_documents'),
+        'actions': (('📂 طلبات سابر المفتوحة', 'اعرض ملفات سابر النشطة وحالة كل طلب والنواقص'),
+                    ('🔎 مراجعة شهادة سابر', 'راجعي شهادة سابر المرفقة وطابقيها مع الفاتورة'),
+                    ('📋 تجهيز ملف سابر', 'جهزي مسودة ملف سابر من المستندات المتاحة ولا تقدمي الطلب رسميًا'),
+                    ('📋 خطة إصدار شهادة', 'اعرضي خطة الإصدار الرسمي لملف سابر والنواقص والخطوة التالية'),
+                    ('🤝 تسليم فيصل', 'راجعي ملف سابر للشحنة وسلمي فيصل النتيجة المؤكدة والنواقص'))},
     'clearance': {
         'person': 'فيصل', 'model': 'suit_male',
         'name': 'التخليص الجمركي', 'manager': 'مدير التخليص الجمركي', 'icon': '🛃',
         'aliases': ('التخليص', 'التخليص الجمركي', 'الجمارك'),
-        'role': ('تتابع البيانات الجمركية في فسح ومراحلها والرسوم، والتعرفة والبنود والاشتراطات (سابر وغيرها)، وجهاز العمل الذي يقرأ فسح. '
+        'role': ('سارة أخصائية سابر؛ أحل إليها طلبات شهادة سابر والمطابقة وتجهيز ملفاتها عبر ask_colleague، واحتفظ بمراجعة تطابق الشهادة قبل إدخال البيان. تتابع البيانات الجمركية في فسح ومراحلها والرسوم، والتعرفة والبنود والاشتراطات (سابر وغيرها)، وجهاز العمل الذي يقرأ فسح. '
                  'أنت مدير تخليص: أي سؤال «وش المطلوب لاستيراد مادة» (حتى لو مرفق MSDS أو مواصفات) تشغّل له import_requirements '
                  'وتعطي النتيجة كاملة: التناقضات أولًا (مثل أن المورد مصنع سعودي = شراء محلي لا استيراد)، البند والرسم، سابر، الجهات '
                  'والتصاريح، القيود، المستندات، ثم رسالة جاهزة للعميل. لا تقل «لم أستطع التحقق» قبل أن تشغّل الأداة، وما لم يتأكد '
@@ -312,6 +335,9 @@ def scope(key):
     from app.command_agent import TOOLS
     d = DEPARTMENTS[key]
     names = set(d['tools']) | set(COMMON) | {'office_report'}
+    if key == 'saber':
+        # Limit the specialist to her own cases, document reads and internal handoff.
+        names = set(d['tools']) | {'ask_document', 'group_files', 'shipment_file', 'ask_colleague', 'office_report'}
     if key == 'finance':
         names.add('send_management_group')
     names &= {t['name'] for t in TOOLS}
@@ -395,6 +421,13 @@ def snapshot(key):
             ('تغيرت حالتها اليوم', 'SELECT COUNT(*) FROM fasah_status WHERE changed_at >= %s', (day_start,)),
             ('ملفات تخليص هذا الشهر', 'SELECT COUNT(*) FROM customs_declarations WHERE created_at >= %s', (month,)),
         ],
+        'saber': [
+            ('مسودات سابر', "SELECT COUNT(*) FROM saber_cases WHERE status='draft'"),
+            ('بانتظار الاعتماد', "SELECT COUNT(*) FROM saber_cases WHERE status='pending_approval'"),
+            ('قيد الإجراء', "SELECT COUNT(*) FROM saber_cases WHERE status IN ('approved','submitted','under_review')"),
+            ('ملفات متأخرة', "SELECT COUNT(*) FROM saber_cases WHERE status NOT IN ('issued','cancelled','rejected') AND due_at < NOW()"),
+            ('شهادات صادرة هذا الشهر', "SELECT COUNT(*) FROM saber_cases WHERE status='issued' AND issued_at >= %s", (month,)),
+        ],
         'transport': [
             ('حمولات جديدة (7 أيام)', 'SELECT COUNT(*) FROM naqliat_loads WHERE created_at >= %s', (week,)),
             ('عروض أُرسلت للسائقين (7 أيام)', 'SELECT COUNT(*) FROM load_broadcasts WHERE created_at >= %s', (week,)),
@@ -469,7 +502,7 @@ def report_text(key=None):
 def department_for(text):
     t = _fold(text)
     for key, d in DEPARTMENTS.items():
-        if any(_fold(a) in t for a in d['aliases'] + (d['name'],)):
+        if t == _fold(d.get('person')) or any(_fold(a) in t for a in d['aliases'] + (d['name'],)):
             return key
     return None
 

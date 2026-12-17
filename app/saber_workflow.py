@@ -46,8 +46,13 @@ def page(title, body):
 def nav(): return "<div class=nav><a class=btn href=/dashboard>الرئيسية</a><a class=btn href=/saber>طلبات سابر</a><a class=btn href=/saber/new>طلب جديد</a><a class=btn href=/shipments>الشحنات</a><a class=btn href=/approvals>الموافقات</a><a class=btn href=https://saber.sa/ target=_blank>منصة سابر الرسمية</a></div>"
 
 
-def readiness(case_id):
-    case = one("SELECT * FROM saber_cases WHERE id=?", (case_id,)); products = rows("SELECT * FROM saber_products WHERE case_id=?", (case_id,)); docs = rows("SELECT document_type FROM saber_documents WHERE case_id=?", (case_id,))
+def readiness(case_id, *, connection=None):
+    if connection is not None:
+        case = connection.execute("SELECT * FROM saber_cases WHERE id=%s", (case_id,)).fetchone()
+        products = connection.execute("SELECT * FROM saber_products WHERE case_id=%s", (case_id,)).fetchall()
+        docs = connection.execute("SELECT document_type FROM saber_documents WHERE case_id=%s", (case_id,)).fetchall()
+    else:
+        case = one("SELECT * FROM saber_cases WHERE id=?", (case_id,)); products = rows("SELECT * FROM saber_products WHERE case_id=?", (case_id,)); docs = rows("SELECT document_type FROM saber_documents WHERE case_id=?", (case_id,))
     if not case: return None, [], ["الطلب غير موجود"]
     missing = []
     for key, label in (("importer_name", "اسم المستورد"), ("commercial_registration", "السجل التجاري"), ("invoice_number", "رقم الفاتورة"), ("invoice_date", "تاريخ الفاتورة"), ("country_of_origin", "بلد المنشأ"), ("supplier_name", "المورد")):

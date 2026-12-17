@@ -33,7 +33,7 @@ WEB_READ_ONLY = {
     'manager': {'office_report', 'office_scorecard', 'report', 'shipment_status'},
 }
 
-ADDRESSED = re.compile(r'^\s*(?:@|يا\s*)?(?:الوكيل|وكيل|المدير|المكتب|فيصل|سلطان|نورة|نوره|خالد|ريم|لمى|دانة|دانه|هند|نفذ)\b', re.I)
+ADDRESSED = re.compile(r'^\s*(?:@|يا\s*)?(?:الوكيل|وكيل|المدير|المكتب|فيصل|سارة|سلطان|نورة|نوره|خالد|ريم|لمى|دانة|دانه|هند|نفذ)\b', re.I)
 
 
 def enabled():
