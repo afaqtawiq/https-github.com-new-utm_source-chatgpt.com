@@ -269,6 +269,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'supplier': {'type':'string'}, 'start':{'type':'string'}, 'end':{'type':'string'}, 'currency':{'type':'string'}, 'owner':{'type':'string'}}, 'required':['supplier']}},
     {'name': 'customer_statement', 'description': 'Customer account statement for a period with payment allocation: closing balance at period end (posted), later movements after the period listed apart (they do not change the closing), remaining to collect today, unposted drafts apart (provisional), which invoice each payment settled (proven allocation only), and payments without a proven allocation listed alone. Sends the PDF to this chat. Read-only, no posting needed. Use for «كشف حساب العميل X لشهر أكتوبر» «كشف عميل مع تخصيص الدفعات». start/end = YYYY-MM-DD (default: last month); currency default SAR; owner = the company account if the customer has more than one.',
      'input_schema': {'type': 'object', 'properties': {'customer': {'type': 'string'}, 'start': {'type': 'string'}, 'end': {'type': 'string'}, 'currency': {'type': 'string'}, 'owner': {'type': 'string'}}, 'required': ['customer']}},
+    {'name': 'saber_device', 'description': 'Sara only, direct verified manager request. Connect: opens official SABER on the work computer for manual login. Inspect: checks authenticated session and known screen, read-only. Prepare: fill known invoice fields from an approved internal shipment certificate case (case_id), no submit. Issue: only a previously submitted shipment case, exact verified portal request and separate manager approval, no payment; disabled until live validation. Status: read only SABER task result (task_id optional). Never request or enter passwords/OTP; never claim official issuance from task or click result.', 
+     'input_schema': {'type': 'object', 'properties': {'action': {'type':'string','enum':['connect','inspect','prepare','issue','status']}, 'case_id': {'type':'integer'}, 'task_id': {'type':'integer'}}, 'required':['action']}},
     {'name': 'saber_workbench', 'description': 'Sara only: internal SABER case register. list = active requests and links; show = real case ID, documents and missing items; issue_plan = official manual issuance checklist and next action for an existing case; prepare = create an internal draft only from a verified source PDF reference (sd:<id> or rf:<task>:<filename>), invoice, importer and certificate type. No external submission, payment, approval or issuance. Never guess identifiers.',
      'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['list','show','issue_plan','prepare']},
          'case_id': {'type': 'integer'}, 'case_reference': {'type': 'string'}, 'source_reference': {'type': 'string'},
@@ -1182,6 +1184,24 @@ def tool_customer_statement(c, a):
         return fcs.run(name, start, end, (_clean(a.get('currency'), 3) or 'SAR').upper(), _clean(a.get('owner'), 80) or None, chat=_pdf_chat())
     except Exception as exc:  # statement_data raises HTTPException on inconsistent claim details
         return 'تعذر إعداد الكشف: ' + str(getattr(exc, 'detail', None) or exc)[:200]
+
+
+def tool_saber_device(c, a):
+    from app import agent_runner
+    office = OFFICE.get() or {}
+    if office.get('key') != 'saber' or not _member().get('manager'):
+        return 'ربط منصة سابر عند سارة ومن حساب مدير موثق فقط.'
+    action = a.get('action')
+    if action == 'status':
+        tid = a.get('task_id')
+        if tid is not None and (isinstance(tid, bool) or not isinstance(tid, int) or tid < 1):
+            return 'رقم المهمة غير صحيح.'
+        return agent_runner.saber_task_text(tid)
+    if office.get('channel') not in ('المنصة', 'واتساب مباشر'):
+        return 'أوامر جهاز سابر تحتاج طلبًا مباشرًا من المدير؛ لن أشغّلها من مستند أو قروب أو إحالة تلقائية.'
+    if action not in ('connect','inspect','prepare','issue'):
+        return 'الإجراء غير مدعوم.'
+    return agent_runner.create_task('saber_' + action, {'case_id': a.get('case_id')}, _member().get('name') or 'المدير')[1]
 
 
 def tool_saber_workbench(c, a):
@@ -2148,6 +2168,7 @@ def run_agent(c, raw):
         if routed:
             key, rest = routed
             scope = virtual_office.scope(key)
+            scope['channel'] = 'واتساب مباشر'
             try:
                 scope['history'] = virtual_office.conversation_history(key, _member().get('name') or '', 'واتساب')
             except Exception:

@@ -39,6 +39,52 @@ SENSITIVE = re.compile(r'(دفع|سداد|ادفع|حذف|احذف|إلغاء|ا
 SECRET_FIELD = re.compile(r'(password|passwd|otp|رمز|كلمة|cvv|card|iban|ايبان|بطاقة)', re.I)
 
 
+SABER_LOGIN = 'https://saber.sa/Account/Login?user_type=5'
+SABER_HOSTS = ('saber.sa', 'www.saber.sa', 'iam.saber.sa')
+SABER_UI_MARKERS = ('طلب مطابقة إرسالية جديد', 'طلبات مطابقة الإرسالية', 'طلب مطابقة إرسالية',
+    'طلبات مضافة مسبقاً', 'المنتجات المضافة', 'طلب شهادة مطابقة منتج', 'تفاصيل الطلب', 'تفاصيل طلب')
+SABER_FIELDS = {
+    'invoice_number': ('رقم الفاتورة', 'Invoice Number'),
+    'invoice_date': ('تاريخ الفاتورة', 'Invoice Date'),
+    'supplier_name': ('اسم المورد', 'Supplier Name'),
+    'country_of_origin': ('بلد المنشأ', 'Country of Origin'),
+}
+SABER_ISSUE_LABELS = ('إصدار الشهادة', 'إصدار شهادة الإرسالية')
+
+
+def saber_url(url, authenticated=False, blank=False):
+    if blank and url == 'about:blank':
+        return True
+    try:
+        p = urlparse(str(url or ''))
+        hosts = SABER_HOSTS[:2] if authenticated else SABER_HOSTS
+        return p.scheme == 'https' and p.hostname in hosts and not p.username and not p.password and p.port in (None,443) and (
+            not authenticated or not re.search(r'(login|signin|auth|otp|register)', p.path, re.I))
+    except ValueError:
+        return False
+
+
+def saber_normalize(text):
+    t = unicodedata.normalize('NFKC', str(text or ''))
+    t = re.sub(r'[\u064b-\u065f\u0670\u0640]', '', t)
+    t = t.translate(str.maketrans('أإآى', 'اااي'))
+    return re.sub(r'\s+', ' ', t).strip().lower()
+
+
+def saber_has_anchor(text, labels, expected):
+    """An exact, unique labeled identity, not a number merely somewhere in a request list."""
+    expected = saber_normalize(expected)
+    if not expected:
+        return False
+    norm = saber_normalize(text)
+    opts = '|'.join(re.escape(saber_normalize(x)) for x in sorted(labels, key=len, reverse=True))
+    matches = list(re.finditer(r'(?<![\w])(?:'+opts+r')\s*[:：]?\s*', norm))
+    if len(matches) != 1:
+        return False
+    rest = norm[matches[0].end():]
+    return bool(re.match(re.escape(expected)+r'(?![\w/-])', rest))
+
+
 class Stop(Exception):
     pass
 
@@ -159,6 +205,8 @@ class Task:
         self.keep = set()
         self.blocked = []
         self.last_poll = 0
+        self.active = False
+        self.saber_targets, self.saber_guards, self.preserved_saber = set(), [], set()
 
     # control
     def poll(self, force=False):
@@ -181,6 +229,11 @@ class Task:
     # guards (installed on the browser context)
     def on_route(self, route):
         req = route.request
+        try:
+            if req.frame.page in self.preserved_saber:
+                return route.continue_()  # user-owned SABER tab during unrelated work
+        except Exception:
+            pass
         if self.stopped.is_set():
             return route.abort()
         # Only top-level page navigations are restricted; embedded frames of an allowed site (sign-in widgets,
@@ -197,6 +250,8 @@ class Task:
 
     def on_page(self, page):
         def check(*_):
+            if not self.active:
+                return
             if not allowed(page.url, self.domains, self.loopback):
                 self.blocked.append(page.url)
                 try:
@@ -207,6 +262,8 @@ class Task:
         page.on('download', self.on_download)
 
     def on_download(self, download):
+        if not self.active:
+            return
         if not allowed(download.url, self.domains, self.loopback):
             self.blocked.append(download.url)
             download.cancel()
@@ -270,22 +327,240 @@ class Task:
         return page
 
     def run(self):
+        if self.kind.startswith('saber_'):
+            # No global task routing; the SABER tab is independently guarded and kept open for manual login.
+            self.active = True
+            try:
+                return getattr(self, 'do_' + self.kind)()
+            finally:
+                self.active = False
+                for page, guard, popup in self.saber_guards:
+                    try:
+                        page.remove_listener('popup', popup)
+                        page.unroute('**/*', guard)
+                    except Exception:
+                        pass
+        self.active = True
+        self.preserved_saber = {p for p in self.context.pages if saber_url(p.url)}
         self.context.route('**/*', self.on_route)
         self.context.on('page', self.on_page)
         try:
             return getattr(self, 'do_' + self.kind)()
         finally:
+            self.active = False
             for p in list(self.context.pages)[1:]:
-                if p in self.keep or 'web.whatsapp.com' in (p.url or ''):  # WhatsApp Web stays open for the next post
+                if p in self.keep or p in self.preserved_saber or 'web.whatsapp.com' in (p.url or ''):
                     continue
                 try:
                     p.close()
                 except Exception:
                     pass
             try:
+                self.context.remove_listener('page', self.on_page)
                 self.context.unroute('**/*')
-            except Exception:  # browser already closed: keep the task's own error, not this one
+            except Exception:
                 pass
+
+    # ---------- SABER: fixed official host, manual sign-in, case-bound actions ----------
+    def saber_report(self, lines, ok=True):
+        path = self.dir / 'saber-result.txt'
+        path.write_text('\n'.join(lines), encoding='utf-8')
+        saved = self.upload(path)  # Never transmit an authentication URL, screenshot, cookie, raw DOM or credentials.
+        return bool(ok and saved)
+
+    def saber_attach(self, page):
+        # Route only the selected SABER tab. Other tabs (Fasah/WA) continue unchanged.
+        if page in self.saber_targets:
+            return
+        self.keep.add(page)
+        self.saber_targets.add(page)
+        def guard(route):
+            req = route.request
+            if self.stopped.is_set():
+                return route.abort()
+            if req.is_navigation_request() and not saber_url(req.url, blank=True):
+                self.blocked.append('SABER navigation refused')
+                return route.abort('blockedbyclient')
+            return route.continue_()
+        def popup(opened):
+            self.blocked.append('SABER popup requires manual review')
+            try:
+                opened.close()
+            except Exception:
+                pass
+        page.route('**/*', guard)
+        page.on('popup', popup)
+        self.saber_guards.append((page, guard, popup))
+
+    def saber_tab(self, connect=False):
+        pages = [p for p in self.context.pages if not p.is_closed() and saber_url(p.url)]
+        if len(pages) > 1:
+            raise ValueError('أغلق تبويبات سابر الإضافية واترك تبويب الطلب المقصود فقط.')
+        if pages:
+            page = pages[0]
+            self.saber_attach(page)
+        elif connect:
+            page = self.context.new_page()
+            self.saber_attach(page)
+            page.goto(SABER_LOGIN, wait_until='domcontentloaded', timeout=60000)
+            if not saber_url(page.url) or self.blocked:
+                raise ValueError('لم يكتمل فتح عنوان سابر الرسمي.')
+        else:
+            return None
+        page.bring_to_front()
+        return page
+
+    @staticmethod
+    def saber_text(page):
+        # The DOM is read locally for identity checks, never returned or uploaded wholesale.
+        if not saber_url(page.url, authenticated=True):
+            return ''
+        try:
+            if page.locator('input[type=password]:visible, input[autocomplete="one-time-code"]:visible').count():
+                return ''
+            text = page.locator('body').inner_text(timeout=5000)
+        except Exception:
+            return ''
+        norm = saber_normalize(text)
+        # Positive evidence from the official account dashboard, not simply absence of password boxes.
+        if not re.search(r'تسجيل الخروج|تسجيل خروج|log\s*out|sign\s*out', norm, re.I):
+            return ''
+        if not any(saber_normalize(x) in norm for x in SABER_UI_MARKERS):
+            return ''
+        return text
+
+    def do_saber_connect(self):
+        page = self.saber_tab(connect=True)
+        self.poll(force=True)
+        if self.saber_text(page):
+            self.step('ظهر حساب سابر المفتوح على الجهاز؛ لم أكتب أي بيانات.')
+            return self.saber_report(['session=authenticated_screen_detected', 'فتح حساب سابر — لم يقدم أي طلب.'])
+        self.step('فُتح عنوان سابر. سجّل الدخول بنفسك على الكمبيوتر ثم اطلب فحص الاتصال؛ لم يتم تسجيل الدخول آليًا.')
+        return self.saber_report(['session=manual_login_required', 'أدخل بيانات الدخول مباشرة في متصفح جهاز العمل.'])
+
+    def do_saber_inspect(self):
+        page = self.saber_tab()
+        text = self.saber_text(page) if page else ''
+        if not text:
+            self.step('لم تثبت جلسة سابر المصادق عليها؛ افتح حساب المنشأة واترك تبويبه مفتوحًا.', False)
+            return self.saber_report(['session=not_verified'], False)
+        markers = [x for x in SABER_UI_MARKERS if saber_normalize(x) in saber_normalize(text)]
+        lines = ['session=authenticated_screen_detected', 'الأقسام المعروفة الظاهرة: ' + ' | '.join(markers)]
+        for key, labels in SABER_FIELDS.items():
+            if any(page.get_by_label(label, exact=True).count() == 1 for label in labels):
+                lines.append('خانة معروفة: ' + key)
+        for label in SABER_ISSUE_LABELS:
+            if page.get_by_role('button', name=label, exact=True).count() == 1:
+                lines.append('زر معروف: ' + label)
+        self.step('تم فحص الشاشة الموثقة لسابر — قراءة فقط؛ لم أقرأ قيم الخانات أو أرسل طلبًا.')
+        return self.saber_report(lines)
+
+    def do_saber_prepare(self):
+        page = self.saber_tab()
+        text = self.saber_text(page) if page else ''
+        norm = saber_normalize(text)
+        if not text or not saber_has_anchor(text, ('رقم السجل التجاري', 'السجل التجاري', 'Commercial Registration No'), self.params.get('commercial_registration')):
+            self.step('لم أتحقق من سجل المستورد في الشاشة المفتوحة؛ لا تعبئة.', False)
+            return self.saber_report(['prepare=blocked_importer'], False)
+        if not (re.search(r'مطابقة (?:ال)?ارسالية', norm) and ('بيانات الفاتورة' in norm or 'اضافة فاتورة' in norm)):
+            self.step('افتح شاشة فاتورة طلب مطابقة إرسالية للمستورد الصحيح؛ لم أعبئ أي شيء.', False)
+            return self.saber_report(['prepare=wrong_screen'], False)
+        fields = self.params.get('fields') or {}
+        found = []
+        for key, labels in SABER_FIELDS.items():
+            value = str(fields.get(key) or '')
+            if not value:
+                continue
+            # Different translated aliases may resolve to the same node; use the first exact unique label.
+            loc = None
+            for label in labels:
+                candidate = page.get_by_label(label, exact=True)
+                if candidate.count() > 1:
+                    self.step('خانة غير فريدة في سابر؛ لم أغيّر أي قيمة.', False)
+                    return self.saber_report(['prepare=ambiguous_label'], False)
+                if candidate.count() == 1:
+                    loc = candidate
+                    break
+            if loc is None or not loc.is_visible():
+                continue
+            typ = (loc.get_attribute('type') or 'text').lower()
+            if loc.evaluate('(e) => e.tagName') != 'INPUT' or typ not in ('text', 'number', 'date') or not loc.is_editable():
+                continue
+            old = loc.input_value()
+            if old and old != value:
+                self.step('هناك قيمة مختلفة في خانة موجودة؛ لم أغيّر بياناتها أو أقدم الطلب.', False)
+                return self.saber_report(['prepare=existing_value_conflict'], False)
+            found.append((key, loc, value, old))
+        if not any(key == 'invoice_number' for key, *_ in found):
+            self.step('لم أجد خانة رقم الفاتورة الفريدة؛ توقفت قبل التعبئة.', False)
+            return self.saber_report(['prepare=missing_invoice_field'], False)
+        start = page.url
+        lines = ['prepare=filled_fields_only', 'case=' + str(self.params['case_id'])]
+        for key, loc, value, old in found:
+            self.poll(force=True)
+            if page.url != start or self.blocked or loc.input_value() not in ('', value):
+                return self.saber_report(['prepare=screen_changed; review any fields already filled'], False)
+            if not old: loc.fill(value)
+            if loc.input_value() != value:
+                return self.saber_report(['prepare=field_readback_mismatch; manual review required'], False)
+            lines.append('تم التحقق من الخانة: ' + key)
+        self.step('تمت تعبئة الحقول المعروفة وقراءتها ثانيةً. لم أرفع مستندًا أو أضغط حفظًا أو إرسالًا.')
+        return self.saber_report(lines)
+
+    def saber_issue_target(self, page):
+        text = self.saber_text(page)
+        norm = saber_normalize(text)
+        # A list of several requests is never an acceptable action surface.
+        if not text or not ('تفاصيل الطلب' in norm or 'تفاصيل طلب' in norm) or not re.search(r'مطابقة (?:ال)?ارسالية', norm):
+            return None
+        if not saber_has_anchor(text, ('حالة الطلب', 'Status'), 'بانتظار إصدار الشهادة'):
+            return None
+        for key, labels in (
+            ('request_number', ('رقم الطلب', 'Request Number')),
+            ('invoice_number', ('رقم الفاتورة', 'Invoice Number')),
+            ('commercial_registration', ('رقم السجل التجاري', 'السجل التجاري', 'Commercial Registration No'))):
+            if not saber_has_anchor(text, labels, self.params.get(key)):
+                return None
+        matches = []
+        for label in SABER_ISSUE_LABELS:
+            loc = page.get_by_role('button', name=label, exact=True)
+            if loc.count() == 1 and loc.is_visible() and loc.is_enabled():
+                info = loc.evaluate('(e) => ({tag:e.tagName,action:e.form?.action || e.getAttribute("formaction") || "",target:e.formTarget || e.form?.target || ""})')
+                if info.get('tag') not in ('BUTTON','INPUT') or (info.get('action') and not saber_url(info['action'], authenticated=True)) or info.get('target') not in ('', '_self'):
+                    return None
+                matches.append(loc)
+            elif loc.count() > 1:
+                return None
+        return matches[0] if len(matches) == 1 else None
+
+    def do_saber_issue(self):
+        page = self.saber_tab()
+        target = self.saber_issue_target(page) if page else None
+        if target is None:
+            self.step('تعذر تثبيت شاشة إصدار طلب الإرسالية أو رقمه/الفاتورة/السجل/حالته؛ لم أضغط أي زر.', False)
+            return self.saber_report(['issue=blocked_unverified_screen'], False)
+        start = page.url
+        detail = ('ملف سابر #' + str(self.params['case_id']) + '، الطلب ' + self.params['request_number']
+                  + ' — إصدار واحد دون سداد.')
+        if not self.approval('إصدار شهادة إرسالية سابر', detail):
+            return self.saber_report(['issue=approval_denied'], False)
+        self.poll(force=True)
+        target = self.saber_issue_target(page) if page.url == start and not self.blocked else None
+        if target is None:
+            self.step('تغيرت الشاشة أثناء الموافقة؛ لم أضغط إصدارًا.', False)
+            return self.saber_report(['issue=screen_changed'], False)
+        # The documented issuance button is the only permitted click; no save/send/pay,
+        # no repeat and no assertion of issuance based on a click.
+        try:
+            target.click(timeout=10000)
+        except Exception:
+            self.step('نتيجة الضغط غير مؤكدة؛ راجع الطلب في سابر. لن أكرر المحاولة.', False)
+            return self.saber_report(['issue=outcome_unknown; reconcile before any retry'], False)
+        if self.blocked:
+            self.step('فتح الإصدار مسارًا يحتاج مراجعة يدوية؛ لم أكرر الضغط أو أسدد.', False)
+            return self.saber_report(['issue=outcome_unknown; blocked navigation; reconcile'], False)
+        self.step('ضغطت زر إصدار الشهادة مرة واحدة بعد الموافقة. تحقق من نتيجة المنصة أو فاتورة السداد؛ لم أسجل شهادة صادرة.')
+        return self.saber_report(['issue=single_approved_click', 'official_certificate_not_verified', 'no_payment_or_repeat'])
 
     # kinds
     def do_download_test(self):
@@ -2740,9 +3015,10 @@ def run_one(api, got, context):
     except Stop:
         status, result = 'stopped', {'note': 'أوقفت'}
     except Exception as exc:
-        result = {'error': str(exc)[:300]}
+        msg = 'تعذر إكمال مهمة سابر؛ راجع الشاشة على الجهاز دون إعادة تلقائية.' if task.kind.startswith('saber_') else str(exc)[:300]
+        result = {'error': msg}
         try:
-            task.step('توقفت المهمة: ' + str(exc)[:200], False)
+            task.step('توقفت المهمة: ' + msg[:200], False)
         except Exception:
             pass
     try:
