@@ -16,10 +16,10 @@ try {
   const THREE=await import(pathToFileURL(three).href);
   const mod=await import(pathToFileURL(decorPath).href);
   const {officeLayout,officeContains,localWalk,conferenceSeats,createOfficeDecor,OFFICE_W,WALL_Z,SIDE_WALK,MEETING_ENTRY_X,MEETING_Z,WING_LEFT,WING_RIGHT,FAR_Z}=mod;
-  const keys=['clearance','transport','containers','finance','sales','service','email','exchange','archive','admin'];
+  const keys=['saber','clearance','transport','containers','finance','sales','service','email','exchange','archive','admin'];
   const layout=officeLayout(keys);
-  assert.equal(Object.keys(layout.desks).length,10);
-  assert.equal(new Set(Object.values(layout.desks).map(d=>d.join(','))).size,10);
+  assert.equal(Object.keys(layout.desks).length,keys.length);
+  assert.equal(new Set(Object.values(layout.desks).map(d=>d.join(','))).size,keys.length);
   for (const key of keys) {
     const home=layout.desks[key];
     assert(officeContains(home,...home));
@@ -44,16 +44,16 @@ try {
     }
   }
   const expanded=officeLayout([...keys,'future1','future2','future3']);
-  assert.equal(new Set(Object.values(expanded.desks).map(d=>d.join(','))).size,13);
+  assert.equal(new Set(Object.values(expanded.desks).map(d=>d.join(','))).size,keys.length+3);
   assert(expanded.left<layout.left);
   const seats=conferenceSeats();
-  assert.equal(new Set(seats.map(s=>s.join(','))).size,10);
+  assert.equal(new Set(seats.map(s=>s.join(','))).size,12);
   assert(seats.every(s=>keys.every(k=>!officeContains(layout.desks[k],...s))));
   const scene=new THREE.Scene();
   const decor=createOfficeDecor(scene,layout,{loadTextures:false});
   for(const p of Object.values(layout.desks))decor.privateOffice(...p);
   decor.finish();
-  assert.equal(decor.decorative.userData.privateOfficeCount,10);
+  assert.equal(decor.decorative.userData.privateOfficeCount,keys.length);
   assert(decor.decorative.userData.objectCount>900);
   assert(decor.decorative.children.length<decor.decorative.userData.objectCount/3);
   const matrix=new THREE.Matrix4();
@@ -92,7 +92,7 @@ try {
       }
     }
   }
-  // The zoomed meeting view must include all ten chairs on narrow phones as well.
+  // The zoomed meeting view must include all twelve chairs on narrow phones as well.
   for(const [width,height] of [[320,380],[390,550],[1280,680]]) {
     const portrait=width<height, camera=new THREE.PerspectiveCamera(portrait?50:45,width/height,.1,200);
     const ctx=vm.createContext({THREE,camera,layout});vm.runInContext(fit+place,ctx);
@@ -127,7 +127,7 @@ try {
   function complete(p) {for(let i=0;p.path.length&&i<2000;i++)ctx.step(p,.05);assert.equal(p.path.length,0);}
   const employees=keys.map(make);
   for(const p of employees) {ctx.wander(p,1);assert(p.away); assert(p.path.length>0); complete(p);assert(officeContains(p.home,p.root.position.x,p.root.position.z));}
-  assert.equal(timers.size,10,'all employees can move concurrently');
+  assert.equal(timers.size,keys.length,'all employees can move concurrently');
   for(const [id,fn] of [...timers]) {timers.delete(id);fn();}
   for(const p of employees) {complete(p);assert(!p.away);assert(p.seated);assert(p.root.position.equals(p.home));}
   const p=employees[0];p.next=0;ctx.wander(p,1);complete(p);
@@ -154,13 +154,13 @@ try {
   els.meeting.onclick();
   assert(!panelOpen&&opened===0,'meeting starts without covering the 3D view');
   assert(!els['meeting-tools'].hidden);
-  assert(els['meeting-status'].textContent.includes('0/10'));
+  assert(els['meeting-status'].textContent.includes('0/11'));
   for(const w of Object.values(workers))assert(w.path.length&&w.travelSpeed===6);
   function moveTeam(seconds){for(let i=0;i<seconds*20;i++)for(const w of Object.values(workers))meetingCtx.step(w,.05);}
   moveTeam(15);
   assert(Object.values(workers).every(w=>w.atMeeting&&w.seated&&w.root.position.equals(w.seat)));
-  assert.equal(new Set(Object.values(workers).map(w=>w.root.position.toArray().join(','))).size,10);
-  assert(els['meeting-status'].textContent.includes('10/10'));
+  assert.equal(new Set(Object.values(workers).map(w=>w.root.position.toArray().join(','))).size,keys.length);
+  assert(els['meeting-status'].textContent.includes('11/11'));
   assert(meetingCtx.meetingFocus&&focusCalls>=2,'camera focuses after last attendee arrives');
   await els['meeting-chat'].onclick();assert(panelOpen&&opened===1);
   els.meeting.onclick();assert(els['meeting-tools'].hidden&&!panelOpen&&!meetingCtx.meetingFocus);
@@ -170,5 +170,5 @@ try {
   assert(Object.values(workers).every(w=>w.root.position.equals(w.home)&&!w.atMeeting));
   els.meeting.onclick();moveTeam(1);els.meeting.onclick();moveTeam(1);els.meeting.onclick();moveTeam(15);
   assert(Object.values(workers).every(w=>w.atMeeting&&w.root.position.equals(w.seat)));
-  console.log('10 private rooms; 10 meeting seats; actual meeting button, visible arrivals, camera focus, chat, return and interruption OK');
+  console.log('11 private rooms; 12 meeting seats; actual meeting button, visible arrivals, camera focus, chat, return and interruption OK');
 } finally {await rm(temp,{recursive:true,force:true});}

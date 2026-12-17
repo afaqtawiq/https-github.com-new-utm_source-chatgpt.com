@@ -296,3 +296,99 @@ async def closing_review(owner_id: int, month: str, request: Request):
     from app import finance_closing_service
     invoke(finance_closing_service.save_review,owner_id,month,session['user_id'],form)
     return RedirectResponse('/finance/monthly-closing?owner_id='+str(owner_id)+'&month='+month,303)
+
+
+@router.get('/finance/noura/daily-profit', response_class=HTMLResponse)
+def noura_daily_profit(request: Request, day: str = ''):
+    import html
+    from app import noura_accounts as na
+    session = auth(request, permission='view_profit')
+    if not na.enabled():
+        raise HTTPException(404, 'كشف نورة الجديد غير مفعّل')
+    start, _ = invoke(na.period, day or None)
+    body = invoke(na.report, start.isoformat())
+    batches = na.archive_counts()
+    archive = '، '.join(f'{html.escape(r["source_table"])}: {r["n"]}' for r in batches) or 'لا توجد سجلات سابقة'
+    with na.db() as c:
+        sources = c.execute('''SELECT b.id,b.filename,b.received_at,b.problem,b.rows_json,
+            COALESCE((SELECT decision FROM noura_batch_reviews WHERE batch_id=b.id ORDER BY id DESC LIMIT 1),'restore') decision
+            FROM noura_statement_batches b ORDER BY b.id DESC LIMIT 100''').fetchall()
+    links = ''
+    for r in sources:
+        title = f'#{r["id"]} {html.escape(r["filename"])}'
+        issues = ''.join(f'<li>{html.escape(str(x.get("number") or "غير محدد"))} — {html.escape(str(x.get("problem") or ""))}</li>'
+                         for x in r['rows_json'] if x.get('problem') and x['problem'] != 'historical')
+        status = 'مستبعد بقرار مراجعة' if r['decision'] == 'exclude' else 'نشط (مع تطبيق فحوص التقرير)'
+        links += f'<li><b>{title}</b> — {html.escape(r["received_at"].astimezone(na.RIYADH).isoformat())} — {status} {html.escape(r["problem"])}<ul>{issues}</ul>'
+        if session['can_approve_finance']:
+            decision = 'restore' if r['decision'] == 'exclude' else 'exclude'
+            label = 'إعادة الكشف للمراجعة والحساب' if decision == 'restore' else 'استبعاد الكشف مع حفظ الأصل'
+            links += (f'<a href="/finance/noura/source/{r["id"]}">الأصل</a> · '
+                      f'<form method="post" action="/finance/noura/review/{r["id"]}">'
+                      f'<input type="hidden" name="csrf" value="{html.escape(str(session["csrf"]),quote=True)}">'
+                      f'<input type="hidden" name="decision" value="{decision}">'
+                      '<label>سبب القرار <input name="reason" required minlength="5" maxlength="1000"></label> '
+                      f'<button>{label}</button></form>')
+        links += '</li>'
+    return HTMLResponse(f'''<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+        <title>نورة — كشف الأرباح اليومي</title><body style="font:17px system-ui;max-width:900px;margin:40px auto;padding:20px">
+        <h1>كشف الأرباح اليومي — نورة</h1><form><label>التاريخ <input name="day" type="date" value="{start}"></label>
+        <button>عرض</button></form><p><a href="/finance/noura/daily-profit.pdf?day={start}">تنزيل PDF</a></p>
+        <pre style="white-space:pre-wrap;font:inherit;line-height:2">{html.escape(body)}</pre>
+        <h2>الأرشيف (نسخة من السجل السابق، للقراءة فقط)</h2><p>{archive}</p>
+        <p>{'<a href="/finance/noura/archive.json">تنزيل الأرشيف</a> · ' if session['can_approve_finance'] else ''}<a href="/finance">السجل الرسمي</a></p>
+        <h2>آخر الكشوف المرفوعة</h2><ul>{links}</ul></body></html>''', headers={'Cache-Control':'no-store'})
+
+
+@router.get('/finance/noura/daily-profit.pdf')
+def noura_profit_pdf(request: Request, day: str = ''):
+    from app import noura_accounts as na, finance_monthly_pdf
+    auth(request, permission='view_profit')
+    if not na.enabled():
+        raise HTTPException(404)
+    start, _ = invoke(na.period, day or None)
+    body = invoke(na.report, start.isoformat())
+    report = finance_monthly_pdf.Report('كشف الأرباح اليومي — نورة', str(start))
+    for line in body.splitlines():
+        report.line(line, bold=line.startswith('الربح'))
+    return Response(report.finish(), media_type='application/pdf', headers={'Cache-Control':'no-store',
+        'Content-Disposition': f'attachment; filename="noura-profit-{start}.pdf"'})
+
+
+@router.get('/finance/noura/archive.json')
+def noura_archive(request: Request):
+    import json
+    from app import noura_accounts as na
+    auth(request, permission='approve_finance')
+    if not na.enabled():
+        raise HTTPException(404)
+    na.init()
+    with na.db() as c:
+        rows = c.execute('SELECT source_table,row_data FROM noura_archive WHERE cutoff=%s', (na.START,)).fetchall()
+    return Response(json.dumps(rows, ensure_ascii=False, default=str), media_type='application/json',
+                    headers={'Cache-Control':'no-store','Content-Disposition':'attachment; filename="noura-archive.json"'})
+
+
+@router.get('/finance/noura/source/{batch_id}')
+def noura_source(request: Request, batch_id: int):
+    from app import noura_accounts as na
+    auth(request, permission='approve_finance')
+    if not na.enabled():
+        raise HTTPException(404)
+    na.init()
+    with na.db() as c:
+        row = c.execute('SELECT original FROM noura_statement_batches WHERE id=%s', (batch_id,)).fetchone()
+    if not row:
+        raise HTTPException(404)
+    return Response(bytes(row['original']), media_type='application/octet-stream',
+                    headers={'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff',
+                             'Content-Disposition':f'attachment; filename="noura-source-{batch_id}"'})
+
+
+@router.post('/finance/noura/review/{batch_id}')
+async def noura_review(request: Request, batch_id: int):
+    from starlette.concurrency import run_in_threadpool
+    from app import noura_accounts as na
+    session, form = await mutation(request, permission='approve_finance')
+    await run_in_threadpool(invoke, na.review_batch, batch_id, form.get('decision'), session['user_id'], form.get('reason'))
+    return RedirectResponse('/finance/noura/daily-profit', status_code=303)

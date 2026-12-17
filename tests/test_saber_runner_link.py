@@ -168,7 +168,7 @@ def test_saber_prepare_and_issue_in_browser(tmp_path, monkeypatch):
         assert not t.run()
         assert page.locator('#inv').input_value()=='WRONG'
         # Issue is verified with mock request, not live action. No real network.
-        page.set_content('<body>'+TEXT.replace('\n','<div></div>')+'<button onclick="window.issued=(window.issued||0)+1">إصدار الشهادة</button></body>')
+        page.set_content('<body>'+''.join('<div>'+line+'</div>' for line in TEXT.splitlines())+'<div><button type="button" onclick="window.issued=(window.issued||0)+1">إصدار الشهادة</button></div></body>')
         issue=runner.Task(api,{'id':2,'kind':'saber_issue','params':dict(PARAMS)},list(runner.SABER_HOSTS),ctx)
         assert issue.run()
         assert page.evaluate('window.issued')==1

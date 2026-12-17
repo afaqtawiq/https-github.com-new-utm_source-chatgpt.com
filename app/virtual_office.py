@@ -343,6 +343,9 @@ def scope(key):
         names = set(d['tools']) | {'ask_document', 'group_files', 'shipment_file', 'ask_colleague', 'office_report'}
     if key == 'finance':
         names.add('send_management_group')
+        from app import noura_accounts as na
+        if na.enabled():
+            names.update({'daily_profit', 'noura_import_statement'})
     names &= {t['name'] for t in TOOLS}
     others = '، '.join(f"{x['name']} ({x.get('person', '')})" for k, x in DEPARTMENTS.items() if k != key)
     system = (f"\n\nأنت الآن {d.get('person', '')}، «{d['manager']}» في المكتب الافتراضي لآفاق طويق — قسم {d['name']}. مهمتك: {d['role']} "
@@ -363,6 +366,13 @@ def scope(key):
                  'ولأرضيات الميناء port_storage، وللتفاويض fasah_authorizations — وأجب منها لا من الذاكرة.' if key == 'clearance' else '')
               + ('\nلديك صلاحية إرسال رسالة نصية عادية إلى قروب آفاق طويق الإدارة والمحاسبة، من المكتب أو المحادثة الموثقة استخدمي send_management_group مع اسم القروب الصريح والنص، ثم رمز الاعتماد. لا تقولي إنك لا تملكين أداة عند طلب هذا القروب. إذا كنت تردين داخل القروب نفسه فالرد المباشر يكفي، ولا تنشئي مهمة ثانية. لا يشمل الإذن قروبات أخرى أو تثبيت رسالة في واتساب.' if key == 'finance' else '')
               + office_conversation.GUIDANCE + '\nأرقام القسم الآن:\n' + snapshot_text(key))
+    if key == 'finance' and na.enabled():
+        system += ('\nتعليمات المالك الأحدث (17 ديسمبر 2026): الحسابات القديمة مؤرشفة وغير نشطة. '
+                   'اعتمدي الكشوف الجديدة فقط بأداة noura_import_statement عند طلب اعتماد ملف سابق من اليوم أو بعده. '
+                   'استخدمي daily_profit للربح اليومي وmonthly_profit للشهري وparty_statement للمطالبات الجديدة. '
+                   'لا تعتمدي أرقام المحادثات السابقة أو أرصدة أو تقارير السجل الرسمي القديم في الحسابات الجديدة. '
+                   'لا تحذفي، لا ترحلي، ولا تعتبري السداد إيراداً. أظهري نقص البيانات والمراجعة. '
+                   'السجل الرسمي مستقل ولا يتغير برفع كشف جديد. التقرير والتفصيل المالي للمدير الموثق فقط.')
     return {'key': key, 'tools': names, 'system': system}
 
 
@@ -393,10 +403,13 @@ def conversation_history(key, author, channel, limit=8):
         return []
     channels = sorted(office_conversation.DIRECT_CHANNELS if channel in office_conversation.DIRECT_CHANNELS else {channel})
     init()
+    from app import noura_accounts as na
+    cutoff = na.CUTOFF if key == 'finance' and na.enabled() else None
     with db() as c:
         rows = c.execute('''SELECT author, channel, command, reply FROM office_messages
             WHERE department=%s AND lower(btrim(author))=lower(btrim(%s)) AND channel=ANY(%s)
-            ORDER BY id DESC LIMIT %s''', (key, str(author), channels, limit)).fetchall()
+            AND (%s::timestamptz IS NULL OR created_at >= %s::timestamptz)
+            ORDER BY id DESC LIMIT %s''', (key, str(author), channels, cutoff, cutoff, limit)).fetchall()
     return office_conversation.matching_history(reversed(rows), author, channel, limit)
 
 
@@ -413,6 +426,11 @@ def _n(sql, params=()):
 
 
 def snapshot(key):
+    from app import noura_accounts as na
+    if key == 'finance' and na.enabled():
+        d = na.compute(na.START, na.today() + dt.timedelta(days=1))
+        return [('الكشوف الجديدة', d['sources']), ('البيانات المحتسبة', d['included']),
+                ('معلقة للمراجعة', d['review'])]
     today = dt.datetime.now(RIYADH).date()
     month = today.replace(day=1)
     day_start = dt.datetime.combine(today, dt.time(0), RIYADH)
@@ -872,8 +890,24 @@ async def office_upload(key: str, request: Request):
     if not kind:
         raise HTTPException(415, mime)
     owner = office_owner(session)
+    from app import noura_accounts as na
+    received_at = dt.datetime.now(na.RIYADH)
     doc_id = await run_in_threadpool(staff_documents.save, owner, name, mime, data)
     text = str(form.get('text') or '').strip()[:2000]
+    async def accept_statement():
+        try:
+            reply = await na.ingest(data, mime, name, text, received_at=received_at, source_ref=doc_id)
+        except Exception:
+            reply = f'تعذر اعتماد الكشف الآن؛ لم يثبت اعتماده. أعد رفعه أو اطلب اعتماده برقم المستند {doc_id}.'
+        await run_in_threadpool(log, key, 'المنصة', session.get('name') or session.get('email') or 'المدير',
+                                'كشف: ' + name, reply)
+        return {'reply': reply, 'file': name, 'kind': KIND_AR.get(kind, kind)}
+    if key == 'finance' and na.enabled() and kind in ('excel', 'csv'):
+        return await accept_statement()
+    if key == 'finance' and na.enabled() and kind == 'pdf' and 'كشف' in (name + text):
+        from app import bank_reconcile
+        if not bank_reconcile.is_bank(name + ' ' + text):
+            return await accept_statement()
     if data[:4] == b'%PDF':
         # A SABER certificate is read from its own text layer and handed to the manager as facts (owner, 25 Nov 2026:
         # Faisal answered «لم أتمكن من التحقق» to an attached Promate SABER certificate).
@@ -890,6 +924,8 @@ async def office_upload(key: str, request: Request):
             from app import load_vision, shipping_docs
             fields = await load_vision.extract_pdf(data)
             await run_in_threadpool(staff_documents.set_fields, doc_id, fields)
+            if key == 'finance' and na.enabled() and fields.get('document_kind') == 'statement':
+                return await accept_statement()
             from app import shipment_files, shipment_workflow
             await run_in_threadpool(shipment_workflow.note_document, fields)
             kept = await run_in_threadpool(shipment_files.keep_document, fields, name, data, mime)
@@ -930,13 +966,18 @@ def department_page(key: str, request: Request):
         raise HTTPException(404, 'قسم غير موجود')
     e = html.escape
     d = DEPARTMENTS[key]
+    from app import noura_accounts as na
+    active = key == 'finance' and na.enabled()
     msgs = ''
     for m in history(key):
+        if active and m['created_at'] < na.CUTOFF:
+            continue
         msgs += (f'<div class="msg me"><span class="muted">{e(m["author"])} · {e(m["channel"])} · '
                  f'{e(m["created_at"].astimezone(RIYADH).strftime("%d/%m %H:%M"))}</span>\n{e(m["command"])}</div>'
                  f'<div class="msg him">{e(m["reply"])}</div>')
     kpis = ''.join(f'<div class="kpi"><span>{e(label)}</span><b>{"—" if v is None else e(str(v))}</b></div>' for label, v in snapshot(key))
-    body = (f'<p><a href="/office">← المكتب الافتراضي</a></p><div class="staff-heading">{portrait_markup(key)}'
+    active_links = ('<p><a href="/finance/noura/daily-profit">كشف الأرباح اليومي والأرشيف</a></p>' if active else '')
+    body = (f'<p><a href="/office">← المكتب الافتراضي</a></p>{active_links}<div class="staff-heading">{portrait_markup(key)}'
             f'<div><h1>{d["icon"]} {e(d["manager"])}</h1><div class="staff-name">{e(d.get("person", ""))}</div></div></div>'
             f'<p class="muted">{e(d["role"])}</p><div class="grid"><div class="card"><h2>أرقام القسم الآن</h2>{kpis}</div>'
             f'<div class="card"><h2>اكتب لمدير القسم</h2><form method="post" action="/office/{key}">'
