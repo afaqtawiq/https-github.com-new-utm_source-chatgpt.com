@@ -131,8 +131,8 @@ def test_no_reply_loop_or_duplicate_read(monkeypatch):
     assert mg.note_web_observation(name, 'msg-a', body, at, True)
     assert not mg.note_web_observation(name, 'msg-a', body, at, False)
     assert not mg.note_web_observation(name, 'msg-b', body, at, False)
-    assert not mg.note_web_observation(name, 'reply-a', 'نورة — المحاسبة:\\nفهمت المطلوب', at, False)
-    assert not mg.note_web_observation(name, 'reply-b', 'مدير المكتب:\\nراجعنا الطلب', at, False)
+    assert not mg.note_web_observation(name, 'reply-a', 'نورة — المحاسبة:\nفهمت المطلوب', at, False)
+    assert not mg.note_web_observation(name, 'reply-b', 'مدير المكتب:\nراجعنا الطلب', at, False)
     assert mg.note_web_observation(name, 'msg-c', 'نورة كملي الخطة', at, True)
     with db() as c:
         rows = c.execute('SELECT message_id FROM mgmt_group_commands ORDER BY message_id').fetchall()

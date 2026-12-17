@@ -98,7 +98,9 @@ def test_office_policy_adds_understanding_without_changing_department_tools(monk
     available = {t['name'] for t in ca.TOOLS}
     for key, dept in vo.DEPARTMENTS.items():
         scope = vo.scope(key)
-        assert scope['tools'] == (set(dept['tools']) | set(vo.COMMON) | {'office_report'}) & available
+        # only Noura (finance) may also prepare a message for the management group (16 Dec 2026)
+        extra = {'send_management_group'} if key == 'finance' else set()
+        assert scope['tools'] == (set(dept['tools']) | set(vo.COMMON) | {'office_report'} | extra) & available
         assert dept['role'] in scope['system']
         assert 'اللهجات' in scope['system'] and 'لا تخترع رمزًا' in scope['system']
         assert 'أمجد' in scope['system'] and 'سلمى' in scope['system']
