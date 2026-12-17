@@ -95,15 +95,30 @@ def test_office_preserves_codes_and_constraints_when_text_is_long():
 def test_office_policy_adds_understanding_without_changing_department_tools(monkeypatch):
     from app import virtual_office as vo
     monkeypatch.setattr(vo, 'snapshot_text', lambda key: 'أرقام اختبار')
+    monkeypatch.setenv('NOURA_ACCOUNTS_ENABLED', '0')
     available = {t['name'] for t in ca.TOOLS}
     for key, dept in vo.DEPARTMENTS.items():
         scope = vo.scope(key)
         # only Noura (finance) may also prepare a message for the management group (16 Dec 2026)
         extra = {'send_management_group'} if key == 'finance' else set()
-        assert scope['tools'] == (set(dept['tools']) | set(vo.COMMON) | {'office_report'} | extra) & available
+        if key == 'saber':
+            # Sara must not inherit generic write/search tools or finance privileges.
+            expected = {'saber_device', 'saber_workbench', 'saber_certificate', 'tariff',
+                        'import_requirements', 'team_documents', 'ask_document', 'group_files',
+                        'shipment_file', 'ask_colleague', 'office_report'}
+            assert expected <= available
+            assert scope['tools'] == expected
+        else:
+            assert scope['tools'] == (set(dept['tools']) | set(vo.COMMON) | {'office_report'} | extra) & available
         assert dept['role'] in scope['system']
         assert 'اللهجات' in scope['system'] and 'لا تخترع رمزًا' in scope['system']
         assert 'أمجد' in scope['system'] and 'سلمى' in scope['system']
+    # The production Noura cutover keeps the management tool and both new account tools.
+    monkeypatch.setenv('NOURA_ACCOUNTS_ENABLED', '1')
+    finance = vo.scope('finance')
+    assert {'daily_profit', 'noura_import_statement', 'send_management_group'} <= finance['tools']
+    assert {'saber_device', 'saber_workbench'}.isdisjoint(finance['tools'])
+    assert {'daily_profit', 'noura_import_statement'}.isdisjoint(vo.scope('saber')['tools'])
 
 
 def test_office_agent_reads_selected_dialogue_preserves_codes_and_blocks_other_tools(monkeypatch):
