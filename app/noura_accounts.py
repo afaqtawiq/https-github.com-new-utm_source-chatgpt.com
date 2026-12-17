@@ -56,10 +56,14 @@ def init():
                      (START,)).fetchone():
             # Snapshot the legacy working accounts including any already-imported December
             # statements; official historical records and all original ledger data stay intact.
-            for table in ARCHIVE_TABLES:
-                if c.execute('SELECT to_regclass(%s) t', (table,)).fetchone()['t']:
-                    c.execute(f'INSERT INTO noura_archive(cutoff,source_table,row_data) SELECT %s,%s,to_jsonb(t) FROM {table} t',
-                              (START, table))
+            tables = [table for table in ARCHIVE_TABLES
+                      if c.execute('SELECT to_regclass(%s) t', (table,)).fetchone()['t']]
+            if tables:
+                # One SELECT snapshot across all tables, rather than one snapshot
+                # per table; references between historical rows remain consistent.
+                queries = [f'SELECT %s::date,%s::text,to_jsonb(t) FROM {table} t' for table in tables]
+                values = tuple(v for table in tables for v in (START, table))
+                c.execute('INSERT INTO noura_archive(cutoff,source_table,row_data) ' + ' UNION ALL '.join(queries), values)
 
 
 def decimal(value):

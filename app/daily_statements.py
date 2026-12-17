@@ -71,4 +71,12 @@ def register_worker(app):
 
     @app.on_event('startup')
     async def start():
+        from starlette.concurrency import run_in_threadpool
+        from app import noura_accounts as na
+        if na.enabled():
+            # Fail closed if the initial archival transaction fails: never start the
+            # new daily worker before the preserved legacy-account snapshot exists.
+            counts = await run_in_threadpool(na.archive_counts)
+            print('NOURA_ACCOUNTS_READY', na.START.isoformat(), 'archived_tables=' + str(len(counts)),
+                  'archived_rows=' + str(sum(r['n'] for r in counts)), flush=True)
         app.state.daily_statements_worker = asyncio.create_task(loop())

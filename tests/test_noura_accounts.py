@@ -144,11 +144,11 @@ class NouraTests(unittest.TestCase):
                                        content_for=lambda *args: [], table_text=lambda *args: 'test',
                                        party_from=lambda name: br.YASMEN)
             def outbox(c):
-                c.execute('CREATE TABLE IF NOT EXISTS owner_outbox(body TEXT)')
+                c.execute('''CREATE TABLE IF NOT EXISTS owner_outbox(id BIGSERIAL PRIMARY KEY, body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), sent_at TIMESTAMPTZ)''')
             owner = types.SimpleNamespace(_outbox=outbox)
             with patch.object(na, 'db', database), patch.object(br, 'db', database), patch.object(br, 'init', lambda: None), \
                 patch.object(app, 'billing_rules', br, create=True), patch.object(app, 'statement_import', si, create=True), \
-                patch.object(app, 'owner_briefing', owner, create=True), patch.dict(sys.modules, {'app.monthly_profit': mp}), \
+                patch.object(app, 'owner_briefing', owner, create=True), patch.dict(sys.modules, {'app.monthly_profit': mp, 'app.owner_briefing': owner}), \
                 patch.dict(os.environ, {'NOURA_ACCOUNTS_ENABLED':'1'}):
                 na.init()
                 with database() as c:
