@@ -52,7 +52,12 @@ def register_worker(app):
         while True:
             try:
                 now = dt.datetime.now(RIYADH)
-                if now.hour == HOUR and done != now.date():
+                from app import noura_accounts as na
+                if na.enabled():
+                    if now.hour >= HOUR and done != now.date():
+                        await run_in_threadpool(na.queue_daily, now.date())
+                        done = now.date()
+                elif now.hour == HOUR and done != now.date():
                     done = now.date()
                     text = await run_in_threadpool(run)
                     if text:

@@ -239,6 +239,10 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {}}},
     {'name': 'documents_total', 'description': 'Total the payment receipts and invoices (photos or PDFs) THIS person sent on WhatsApp and, when an amount received is given, subtract it and give the remainder — one statement with every file, its reference and amount, the total, the amount received and what is left; unreadable amounts, other currencies, supplier goods invoices and duplicate files are listed apart and not counted. Read-only (nothing recorded in finance). Use only for a plain total: «اجمع الإيصالات والفواتير» «ارسل لي كشف المصاريف من الإيصالات». Any request to deduct from / settle an amount received («اخصمها من 41 ألف» «كم الباقي من 41 ألف» «تسوية الـ41») goes to advance_settlement. received = the amount received in SAR (e.g. 41000 for «41 ألف»); hours = only files of the last N hours; count = only the last N files. Default: today\'s files. For a settlement that matches invoices to receipts (paid / remaining cash / unpaid invoices) use advance_settlement instead.',
      'input_schema': {'type': 'object', 'properties': {'received': {'type': 'string'}, 'hours': {'type': 'number'}, 'count': {'type': 'integer'}}}},
+    {'name': 'daily_profit', 'description': 'Noura daily estimated profit from new statements starting 2026-12-17. day = YYYY-MM-DD (default today). Manager only. Use for «كشف الأرباح اليومي» «ربح اليوم».',
+     'input_schema': {'type': 'object', 'properties': {'day': {'type': 'string'}}}},
+    {'name': 'noura_import_statement', 'description': 'Manager only: adopt a specific retained statement uploaded on or after 2026-12-17 into Noura new working accounts. doc_id is the exact uploaded document ID; never guess it. No posting.',
+     'input_schema': {'type': 'object', 'properties': {'doc_id': {'type': 'integer'}, 'party': {'type': 'string'}}, 'required': ['doc_id']}},
     {'name': 'monthly_profit', 'description': 'ESTIMATED monthly profit (الأرباح الشهرية) from recorded declarations: income beyond customs fees (registry, clearance, Saber, VAT 15%, zakat, flat rates) minus the shares payable to سلة الرحائب minus recorded expenses; customs fees are pass-through. month = YYYY-MM (default this month). Use for «كم الربح هذا الشهر» «أرباح نوفمبر». Always say it is an estimate.',
      'input_schema': {'type': 'object', 'properties': {'month': {'type': 'string'}}}},
     {'name': 'shipment_invoice', 'description': 'Open running invoice for ONE shipment (owner: «افتحي فاتورة للعميل وسجلي فيها أي مبلغ إلى أن تخلص الشحنة، ثم نقفلها بمطالبة واحدة ونرسلها للعميل»). action: open (customer + ref e.g. BL/declaration), add (items: label, amount, kind = disbursement for anything paid on the customer behalf — customs duties, delivery order, port/terminal, shipping line, storage, SABER, demurrage — or service for Afaq own fees — clearance, transport, registry; ref optional), show, remove (item_no), issue or close (EXPLICIT «اصدري الفاتورة/طلعي المطالبة/اقفلي الفاتورة»: one finance claim draft + direct internal PDF link; VAT 15% on services only; returns a «نفذ» code to send the PDF to the customer WhatsApp group; repeats retrieve the existing claim rather than making another), cancel (drop an open invoice that was opened by mistake). NEVER for contract customers (Abid Fast Cargo, الياسمين, عمران, سلة الرحائب, flat-rate parties): they are billed per declaration by their contract (billing_contract / record_declaration_billing) — a shipment invoice for them bills the customs fees twice. job = invoice number, customer or ref; empty = the only open one. Use for «افتحي فاتورة لشحنة مواقيد» «سجلي على فاتورة مواقيد رسوم 169.83» «سجلي المدفوعات» «اقفلي الفاتورة». Never ask the manager what he means when he says open an invoice for a shipment: open it.',
@@ -662,6 +666,8 @@ def tool_record_declaration_billing(c, a):
 
 
 def tool_customer_balance(c, a):
+    if _noura_active():
+        return _noura_statement(a.get('name'))
     from app import collections_desk as collections
     return collections.customer_balance_text(a.get('name'))
 
@@ -680,6 +686,8 @@ def tool_record_expense(c, a):
 
 
 def tool_expenses_list(c, a):
+    if _noura_active():
+        return 'مصروفات العمل الجديدة تظهر في كشف الربح اليومي أو الشهري؛ السجل الرسمي /finance. ' + tool_daily_profit(c, {})
     from app import expenses_desk
     try:
         days = max(1, min(int(a.get('days') or 30), 365))
@@ -1004,7 +1012,66 @@ def tool_documents_total(c, a):
     return document_totals.run(owner, received, hours, count)
 
 
+def _noura_active():
+    from app import noura_accounts
+    scope = OFFICE.get()
+    return noura_accounts.enabled() and (not scope or scope.get('key') == 'finance')
+
+
+def _noura_private():
+    from app import mgmt_group
+    return _member().get('manager') and not mgmt_group.IN_GROUP.get()
+
+
+def tool_daily_profit(c, a):
+    from app import noura_accounts as na
+    if not _noura_private():
+        return 'كشف الربح للمدير الموثق في المحادثة الخاصة أو منصة المالية فقط.'
+    if not na.enabled():
+        return 'كشف نورة الجديد غير مفعّل.'
+    try:
+        start, _ = na.period(day=a.get('day'))
+        return na.report(day=start.isoformat()) + '\nPDF: ' + na.LINK + '.pdf?day=' + start.isoformat()
+    except ValueError as exc:
+        return 'تعذر إعداد الكشف: ' + str(exc)
+
+
+def tool_noura_import_statement(c, a):
+    import asyncio
+    from app import noura_accounts as na, staff_documents
+    if not _noura_private() or not na.enabled():
+        return 'اعتماد الكشف الجديد متاح للمدير الموثق فقط بعد التفعيل.'
+    row = staff_documents.by_id(int(a['doc_id']))
+    if not row:
+        return 'المستند غير موجود؛ أعد رفعه.'
+    if row['created_at'] < na.CUTOFF:
+        return 'المستند أقدم من بداية الحسابات الجديدة؛ يبقى مؤرشفاً.'
+    try:
+        return asyncio.run(na.ingest(bytes(row['data']), row['mime'], row['filename'], str(a.get('party') or ''),
+                                     received_at=row['created_at'], source_ref=row['id']))
+    except (ValueError, KeyError, RuntimeError) as exc:
+        return 'تعذر اعتماد الكشف: ' + str(exc)
+
+
+def _noura_statement(name='', month=None, start_date=None, end_date=None):
+    from app import noura_accounts as na
+    if not _noura_private():
+        return 'الكشف الجديد للمدير الموثق في المحادثة الخاصة أو منصة المالية فقط.'
+    try:
+        return na.party_report(name, month, start_date, end_date)
+    except ValueError as exc:
+        return 'تعذر إعداد الكشف: ' + str(exc)
+
+
 def tool_monthly_profit(c, a):
+    if _noura_active():
+        from app import noura_accounts as na
+        if not _noura_private():
+            return 'كشف الربح للمدير الموثق في المحادثة الخاصة أو منصة المالية فقط.'
+        try:
+            return na.report(month=a.get('month') or na.today().strftime('%Y-%m'))
+        except ValueError as exc:
+            return 'تعذر إعداد الكشف: ' + str(exc)
     from app import monthly_profit
     return monthly_profit.report(_clean(a.get('month'), 7))
 
@@ -1040,22 +1107,30 @@ def tool_billing_contract(c, a):
 
 
 def tool_finance_overview(c, a):
+    if _noura_active():
+        return tool_monthly_profit(c, a)
     from app import finance_desk
     return finance_desk.overview(_clean(a.get('month'), 7))
 
 
 def tool_receivables_aging(c, a):
+    if _noura_active():
+        return 'أعمار الذمم الرسمية منفصلة في /finance؛ لا يمكن حساب أرصدة جديدة مؤكدة دون تخصيص السدادات. ' + _noura_statement()
     from app import finance_desk
     return finance_desk.aging_text()
 
 
 def tool_finance_checks(c, a):
+    if _noura_active():
+        return tool_monthly_profit(c, a)
     from app import finance_desk
     return finance_desk.checks()
 
 
 def tool_finance_post(c, a):
     """The «نفذ» code is printed only inside the PDF, after every entry and the per-currency totals."""
+    if _noura_active():
+        return 'لا ترحيل جماعي من حسابات نورة الجديدة؛ راجع القيود الرسمية واعتمدها صراحة في /finance.'
     from app import finance_desk
     if not _member().get('manager'):
         return 'ترحيل القيود يعتمده المدير فقط؛ أرسل له الطلب.'
@@ -1136,6 +1211,8 @@ def tool_enrich_prospects(c, a):
 
 
 def tool_supplier_statement(c, a):
+    if _noura_active():
+        return _noura_statement(a.get('supplier'), str(a.get('start') or '')[:7] or None, a.get('start'), a.get('end'))
     from app import finance_supplier_statement as fss, mgmt_group
     if not _member().get('manager'):
         return 'كشف المورد المفصل متاح للمدير الموثق من المالية فقط.'
@@ -1151,6 +1228,8 @@ def tool_supplier_statement(c, a):
 
 
 def tool_customer_statement(c, a):
+    if _noura_active():
+        return _noura_statement(a.get('customer'), str(a.get('start') or '')[:7] or None, a.get('start'), a.get('end'))
     from app import finance_customer_statement as fcs
     name = _clean(a.get('customer'), 120)
     if not name:
@@ -1278,6 +1357,8 @@ def _pdf_chat():
 
 
 def tool_party_statement(c, a):
+    if _noura_active():
+        return _noura_statement(a.get('party'), a.get('month'))
     from app import statement_import
     import datetime as _dt
     m = re.search(r'(\d{4})-(\d{1,2})', str(a.get('month') or ''))
@@ -1353,6 +1434,8 @@ def tool_detention_claim(c, a):
 
 
 def tool_statement_to_group(c, a):
+    if _noura_active():
+        return 'الكشوف الجديدة للمدير الموثق فقط؛ لم يتم تجهيز إرسال كشف قديم إلى القروب.'
     from app import statement_groups
     if not _member().get('manager'):
         return 'إرسال الكشوفات للقروبات للمدير فقط.'
@@ -1926,6 +2009,9 @@ def _execute_action(c, action, member):
         from app import driver_quotes
         return driver_quotes.start(action, member.get('name') or '')
     if action.get('tool') == 'finance_post':
+        from app import noura_accounts as na
+        if na.enabled():
+            return 'توقفت معاينة الترحيل القديمة؛ راجع القيود الرسمية واعتمدها صراحة في /finance.'
         from app import finance_desk
         return finance_desk.post_execute([tuple(d) for d in action['docs']], member.get('name') or 'المدير')
     if action.get('tool') == 'record_bank_payments':
