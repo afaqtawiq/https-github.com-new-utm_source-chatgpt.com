@@ -152,8 +152,8 @@ def _read_pdfs(burst, limit=3):
         return out
     with httpx.Client(timeout=30, follow_redirects=False) as client:
         for m in burst:
-            if str(m.get('media_ids') or '').startswith(('rf:', 'sd:')):
-                continue
+            if str(m.get('media_ids') or '').startswith(('rf:', 'sd:')) or str(m.get('conversation_id') or '').startswith('waweb:'):
+                continue  # a WhatsApp Web group is unknown to the provider (400/404): its files come from the work computer only
             for i in range(min(int(m['media'] or 0), 3)):
                 if len(out) >= limit:
                     return out

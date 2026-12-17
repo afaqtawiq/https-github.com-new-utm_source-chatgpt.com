@@ -125,9 +125,35 @@ def _model(group, messages):
                         headers={'x-api-key': key, 'anthropic-version': '2023-06-01'})
         r.raise_for_status()
     out = ''.join(p.get('text', '') for p in r.json().get('content', []) if p.get('type') == 'text')
+    return parse_entries(out, [m['id'] for m in messages])
+
+
+def parse_entries(out, ids):
+    """{message_id: entries} from the model's JSON. 17 Dec 2026: it sometimes answers one object per line, without the
+    «items» wrapper («Extra data»). Accepted only when every message is covered: a missing one would be stored as empty."""
     m = re.search(r'\{.*\}', out, re.S)
-    data = json.loads(m.group(0)) if m else {}
-    return {int(i['id']): i.get('entries') or [] for i in data.get('items') or [] if str(i.get('id', '')).isdigit()}
+    if not m:
+        return {}
+    try:
+        items, whole = json.loads(m.group(0)), True
+        items = items.get('items') if 'items' in items else [items] if 'id' in items else []
+    except json.JSONDecodeError as exc:
+        if exc.msg != 'Extra data':
+            raise
+        items, whole, text, pos, decoder = [], False, m.group(0), 0, json.JSONDecoder()
+        while pos < len(text):
+            if text[pos] in ' \r\n\t,':
+                pos += 1
+                continue
+            part, pos = decoder.raw_decode(text, pos)
+            items += (part.get('items') or []) if 'items' in part else [part]
+    found = {}
+    for i in items or []:
+        if str(i.get('id', '')).isdigit():
+            found.setdefault(int(i['id']), []).extend(i.get('entries') or [])
+    if not whole and set(ids) - set(found):
+        raise ValueError('model answer does not cover every message')
+    return found
 
 
 def _store(c, msg, entries):
@@ -1012,8 +1038,11 @@ def after_read(tid):
                         when = (observed or {}).get('created_at')
                     print('MGMT_GROUP_CANDIDATE', bool(mine), bool(when), flush=True)
                     mgmt_group.note_web_observation(name, mid, body, when, mine)
-        read, stored = sync()
-        print('SHADRISI_READ', tid, new, read, stored, flush=True)
+        try:
+            read, stored = sync()
+            print('SHADRISI_READ', tid, new, read, stored, flush=True)
+        except Exception as exc:  # the accounts are retried on the next read; the management group must still be answered
+            print('SHADRISI_READ', tid, type(exc).__name__, str(exc)[:160], flush=True)
         if mgmt_read or any(mgmt_group.is_mgmt(g) for g in params.get('groups') or []):
             print('MGMT_GROUP_READ_RESULT', tid, mgmt_read, flush=True)
             # This is a background thread; send authorised, queued web replies immediately
