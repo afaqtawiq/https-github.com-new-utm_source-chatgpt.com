@@ -159,6 +159,15 @@ class NouraTests(unittest.TestCase):
                 self.assertIn('مسبقًا', b)
                 d = na.compute(DAY, END)
                 self.assertEqual((d['included'], d['profit']), (1, D('2800')))
+                with database() as c:
+                    bid = c.execute('SELECT id FROM noura_statement_batches').fetchone()['id']
+                na.review_batch(bid, 'exclude', 1, 'duplicate review')
+                self.assertEqual(na.compute(DAY, END)['included'], 0)
+                na.review_batch(bid, 'restore', 1, 'review confirmed')
+                self.assertEqual(na.compute(DAY, END)['included'], 1)
+                with database() as c:
+                    self.assertEqual(c.execute('SELECT COUNT(*) n FROM noura_batch_reviews').fetchone()['n'], 2)
+                    self.assertEqual(c.execute('SELECT COUNT(*) n FROM noura_statement_batches').fetchone()['n'], 1)
                 self.assertTrue(na.queue_daily(DAY))
                 self.assertFalse(na.queue_daily(DAY))
                 with database() as c:

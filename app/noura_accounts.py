@@ -45,6 +45,11 @@ def init():
             id BIGSERIAL PRIMARY KEY, digest TEXT UNIQUE NOT NULL, received_at TIMESTAMPTZ NOT NULL,
             filename TEXT NOT NULL, mime TEXT NOT NULL, source_ref TEXT NOT NULL,
             original BYTEA NOT NULL, rows_json JSONB NOT NULL, reported_total TEXT, problem TEXT NOT NULL DEFAULT '')""")
+        c.execute('''CREATE TABLE IF NOT EXISTS noura_batch_reviews(
+            id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES noura_statement_batches(id),
+            decision TEXT NOT NULL CHECK(decision IN ('exclude','restore')), actor BIGINT NOT NULL,
+            reason TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())''')
+        c.execute('CREATE INDEX IF NOT EXISTS noura_batch_reviews_latest ON noura_batch_reviews(batch_id,id DESC)')
         c.execute('''CREATE TABLE IF NOT EXISTS noura_daily_reports(
             day DATE PRIMARY KEY, body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())''')
         if c.execute('INSERT INTO noura_archive_state(cutoff) VALUES(%s) ON CONFLICT DO NOTHING RETURNING cutoff',
@@ -267,7 +272,9 @@ def compute(start, end):
         raise ValueError('حسابات نورة الجديدة غير مفعّلة.')
     init()
     with db() as c:
-        batches = c.execute('SELECT rows_json,problem FROM noura_statement_batches WHERE received_at >= %s ORDER BY id',
+        batches = c.execute('''SELECT b.rows_json,b.problem FROM noura_statement_batches b
+            WHERE b.received_at >= %s AND COALESCE((SELECT decision FROM noura_batch_reviews
+                WHERE batch_id=b.id ORDER BY id DESC LIMIT 1),'restore') <> 'exclude' ORDER BY b.id''',
                             (CUTOFF,)).fetchall()
         exp = {'s': 0, 'n': 0, 'foreign_n': 0}
         if c.execute("SELECT to_regclass('finance_documents') t").fetchone()['t']:
@@ -330,6 +337,21 @@ def party_report(name='', month=None, start_date=None, end_date=None):
         lines.append('لا توجد مطالبات أو مستحقات محتسبة لهذه الجهة.')
     lines.append('لا يعد هذا رصيدًا مستحقًا بعد السداد؛ السدادات غير مخصصة قيْدياً على المطالبات، والأرصدة القديمة معزولة عن التقرير. السجل الرسمي: /finance.')
     return '\n'.join(lines)
+
+
+def review_batch(batch_id, decision, actor, reason):
+    if not enabled():
+        raise ValueError('حسابات نورة الجديدة غير مفعّلة.')
+    reason = str(reason or '').strip()
+    if decision not in ('exclude', 'restore') or len(reason) < 5 or len(reason) > 1000:
+        raise ValueError('حدد الإجراء وسبب المراجعة (5 إلى 1000 حرف).')
+    init()
+    with db() as c:
+        if not c.execute('SELECT id FROM noura_statement_batches WHERE id=%s FOR UPDATE', (batch_id,)).fetchone():
+            raise ValueError('الكشف غير موجود.')
+        # Append the decision; no file, old calculation, or previous decision is removed.
+        c.execute('INSERT INTO noura_batch_reviews(batch_id,decision,actor,reason) VALUES(%s,%s,%s,%s)',
+                  (batch_id, decision, actor, reason))
 
 
 def archive_counts():
