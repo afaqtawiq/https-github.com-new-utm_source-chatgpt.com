@@ -81,6 +81,8 @@ def test_sync_reads_each_message_once_and_builds_the_statement():
                 out[m['id']] = [{'kind': 'sale', 'party': 'عثمان', 'rate': '625', 'amount': '5000', 'currency': 'SAR', 'paid': '2000'}]
             elif 'أحمد' in m['text']:
                 out[m['id']] = [{'kind': 'transfer', 'sender': 'أحمد', 'recipient': 'محمد', 'amount': '1000', 'currency': 'SAR', 'sell_rate': '620', 'buy_rate': '600'}]
+            else:
+                out[m['id']] = []  # an explicit empty list marks a message as read
         return out
     assert sx.sync(model=model) == (3, 2)
     assert sorted(g for g, _ in seen) == ['تحاويل شدرة', 'حسابات الشدريسي'] and ids[3] not in sum((x for _, x in seen), [])
