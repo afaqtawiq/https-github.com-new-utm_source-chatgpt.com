@@ -116,3 +116,32 @@ def test_group_post_is_recognised_as_whatsapp_web_shows_it():
     assert not posted(lines, {'a'}, [old, {'id': 'c', 'outgoing': True, 'text': lines[0]}])
     assert posted(['👍'], set(), [{'id': 'b', 'outgoing': True, 'text': '👍'}])
     assert not posted(['👍'], set(), [{'id': 'b', 'outgoing': True, 'text': ''}])
+
+
+class _Closed:
+    """A browser context that was closed while the task was running."""
+    pages = []
+    def route(self, *a): pass
+    def on(self, *a): pass
+    def unroute(self, *a): raise RuntimeError('BrowserContext.unroute: Target page, context or browser has been closed')
+
+
+def test_network_drop_while_finishing_does_not_end_the_runner(tmp_path, monkeypatch):
+    # 17 Dec 2026, task 2058: the browser closed, then the finish call was lost and the work computer went silent.
+    monkeypatch.setattr(rn, 'DOWNLOADS', tmp_path)
+    sent = []
+
+    class Api:
+        base = 'https://x'
+        def post(self, path, payload=None):
+            sent.append((path, payload))
+            if path.endswith('/finish'):
+                raise rn.requests.ConnectionError('network down')
+            return {}
+        def get(self, path): return {}
+
+    def gone(self): raise ValueError('السبب الأصلي')
+    monkeypatch.setattr(rn.Task, 'do_wa_group_read', gone)
+    got = {'task': {'id': 2058, 'kind': 'wa_group_read', 'params': {}}}
+    assert rn.run_one(Api(), got, _Closed()) == 'failed'
+    assert sent[-1][1]['result']['error'] == 'السبب الأصلي'  # not hidden by the unroute error

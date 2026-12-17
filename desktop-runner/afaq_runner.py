@@ -282,7 +282,10 @@ class Task:
                     p.close()
                 except Exception:
                     pass
-            self.context.unroute('**/*')
+            try:
+                self.context.unroute('**/*')
+            except Exception:  # browser already closed: keep the task's own error, not this one
+                pass
 
     # kinds
     def do_download_test(self):
@@ -2744,7 +2747,9 @@ def run_one(api, got, context):
             pass
     try:
         return api.post(f'/api/runner/tasks/{task.id}/finish', {'status': status, 'result': result})['status']
-    except requests.HTTPError:
+    except (requests.RequestException, ValueError) as exc:
+        # 17 Dec 2026: only HTTPError was caught, so a network drop while finishing a task ended the whole program.
+        print('تعذر تسجيل نهاية المهمة:', str(exc)[:120], flush=True)
         return status
 
 
@@ -2827,9 +2832,12 @@ def main():
                         shut(context)
                     except Exception:
                         pass
-                    context = launch()
-                    if cdp['browser'] is None:
-                        restore_fasah_session(context)
+                    try:
+                        context = launch()
+                        if cdp['browser'] is None:
+                            restore_fasah_session(context)
+                    except Exception as exc:  # run_one below reports the task as failed; the next one tries again
+                        print('تعذر فتح المتصفح:', str(exc)[:120], flush=True)
                 print('انتهت المهمة:', run_one(api, got, context), flush=True)
                 if time.time() - last_ping > 50:  # long task runs: keep FASAH alive between tasks too
                     last_ping = time.time()

@@ -497,3 +497,14 @@ def test_group_gets_the_pdf_only(monkeypatch):
     tid, err = sx.post_to_group({'month': '2026-12'})
     assert tid == 5 and seen['kind'] == 'wa_group_post' and seen['text'] == ''
     assert seen['file_b64'] and seen['file_name'].endswith('.pdf')
+
+
+def test_model_answer_with_one_object_per_line_is_read():
+    import pytest
+    wrapped = '{"items":[{"id":5,"entries":[{"kind":"sale"}]},{"id":6,"entries":[]}]}'
+    lines = '{"id":5,"entries":[{"kind":"sale"}]}\n{"id":6,"entries":[]}'
+    assert sx.parse_entries(wrapped, [5, 6]) == sx.parse_entries(lines, [5, 6]) == {5: [{'kind': 'sale'}], 6: []}
+    with pytest.raises(ValueError):  # never store a skipped message as «no entry»
+        sx.parse_entries(lines, [5, 6, 7])
+    with pytest.raises(ValueError):
+        sx.parse_entries('{"items":[{"id":5 "entries":[]}]}', [5])

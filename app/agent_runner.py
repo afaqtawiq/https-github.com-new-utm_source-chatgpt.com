@@ -111,6 +111,7 @@ def init():
 
 # ---------- tasks ----------
 
+STUCK_MINUTES = 5
 ONLINE_SECONDS = 45  # the runner asks for work every ~11 seconds
 
 
@@ -121,7 +122,9 @@ def seen_text(seen):
 
 
 def offline_alerts(now=None):
-    """Queued tasks not picked up within 90 s while the work computer is silent → ONE message per outage."""
+    """Queued tasks not picked up within 90 s while the work computer is silent → ONE message per outage.
+    17 Dec 2026: a task the computer stopped in the middle of stayed «running», blocked new WhatsApp reads and was
+    never reported; a running task is now reported too, once the computer has been silent for STUCK_MINUTES."""
     init()
     now = now or dt.datetime.now(dt.timezone.utc)
     with db() as c:
@@ -131,6 +134,15 @@ def offline_alerts(now=None):
         rows = c.execute('''UPDATE runner_tasks SET offline_alerted=TRUE WHERE status='queued' AND NOT offline_alerted
             AND created_at<%s AND COALESCE(created_by,'') NOT LIKE 'متابعة تلقائية%%' AND COALESCE(created_by,'')<>'تلقائي'
             RETURNING id''', (now - dt.timedelta(seconds=90),)).fetchall()
+        stuck = []
+        if not rows and seen and now - seen > dt.timedelta(minutes=STUCK_MINUTES):
+            stuck = c.execute('''UPDATE runner_tasks SET offline_alerted=TRUE WHERE status='running' AND NOT offline_alerted
+                AND started_at<%s RETURNING id''', (now - dt.timedelta(minutes=STUCK_MINUTES),)).fetchall()
+    if stuck:
+        return (f'⚠️ جهاز العمل توقف في منتصف المهمة #{stuck[0]["id"]} (آخر اتصال {seen_text(seen)})، '
+                'وقراءة قروبات الواتساب متوقفة حتى يرجع.\n'
+                'على الكمبيوتر: أغلق النافذة السوداء إن كانت مفتوحة وشغّل «جهاز آفاق طويق» من سطح المكتب، '
+                'وتأكد أن وضع السكون مغلق.')
     if not rows:
         return None
     ids = '، '.join('#' + str(r['id']) for r in rows[:5])
@@ -437,7 +449,7 @@ def claim(request: Request):
         c.execute("""UPDATE runner_tasks SET status='stopped',finished_at=%s,
             result_json='{"error":"أُلغيت: مهمة فسح قديمة (أكثر من يوم بالانتظار)"}'
             WHERE status='queued' AND kind LIKE 'fasah%%' AND created_at<NOW()-INTERVAL '1 day'""", (utcnow(),))
-        task = c.execute("""UPDATE runner_tasks SET status='running',device_id=%s,started_at=%s WHERE id=(
+        task = c.execute("""UPDATE runner_tasks SET status='running',device_id=%s,started_at=%s,offline_alerted=FALSE WHERE id=(
             SELECT id FROM runner_tasks WHERE status='queued'
             ORDER BY (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,

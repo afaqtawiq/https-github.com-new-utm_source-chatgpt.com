@@ -131,3 +131,36 @@ def test_finish_group_read_keeps_saved_result_and_processing_without_digest():
             worker.assert_called_once_with(target=exchange.after_read, args=(1212,), daemon=True)
             worker.return_value.start.assert_called_once_with()
             exchange.after_read.assert_not_called()
+
+
+def _offline(seen_minutes, queued=(), stuck=()):
+    import datetime as dt
+    from contextlib import nullcontext
+    now = dt.datetime(2026, 12, 17, 3, 40, tzinfo=dt.timezone.utc)
+    ran = []
+
+    class C:
+        def execute(self, sql, params=()):
+            ran.append(sql)
+            rows = queued if "status='queued'" in sql else stuck if "status='running'" in sql else ()
+            return types.SimpleNamespace(fetchone=lambda: {'s': now - dt.timedelta(minutes=seen_minutes)},
+                                         fetchall=lambda: [{'id': i} for i in rows])
+    with patch.object(ar, 'init'), patch.object(ar, 'db', lambda: nullcontext(C())):
+        return ar.offline_alerts(now), ran
+
+
+def test_a_task_stopped_in_the_middle_is_reported():
+    text, _ = _offline(20, stuck=(2058,))
+    assert '#2058' in text and 'في منتصف' in text
+
+
+def test_a_short_silence_is_not_an_outage_and_queued_alert_is_unchanged():
+    text, ran = _offline(2, stuck=(2058,))
+    assert text is None and not any("status='running'" in s for s in ran)
+    text, _ = _offline(20, queued=(7,), stuck=(6,))
+    assert '#7' in text and 'لم تبدأ' in text
+
+
+def test_a_claimed_task_can_be_reported_again():
+    import inspect
+    assert 'offline_alerted=FALSE' in inspect.getsource(ar.claim)
