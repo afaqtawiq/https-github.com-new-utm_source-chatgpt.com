@@ -117,10 +117,24 @@ TEAM_ASK = {  # owner, 16 Dec 2026: shipment documents the team sends → each d
     'containers': ('مستندات شحنة من فريق آفاق. شغلك: افتح/حدّث ملف الشحنة بالبوليصة والحاويات والوكيل الملاحي ووصول السفينة، '
                    'وجهّز طلب فاتورة الوكيل الملاحي (أمر التسليم D/O) للوكيل بالبوليصة واسم المستورد — الرسالة برمز «نفذ» للمالك، '
                    'ثم سلّم فيصل بـ clearance_handoff.'),
+    'saber': ('راجعي مستندات سابر الفعلية، وقارني الشهادة مع الفاتورة والبنود والكميات. إن احتاجت إصدارًا جهزي الملف الداخلي وخطة الإصدار وحددي النواقص، ثم سلّمي فيصل النتيجة. لا تقديم أو سداد خارجي.'),
     'clearance': ('مستندات شحنة من فريق آفاق. شغلك: اعرض الملفات بـ team_documents واقرأها، طابق الفاتورة وسابر والبوليصة، '
                   'جهّز ورقة الإدخال، وقل الناقص بالاسم — ولا تنشئ البيان في فسح إلا إذا طلب المالك.'),
 }
 SHIPPING = re.compile(r'bill of lading|b/l|بوليص|container|حاوي|vessel|سفينة|msc|maersk|cosco|hapag|cma|one line|evergreen', re.I)
+
+
+def dispatch_departments(key, team, text, docs):
+    from app import group_dispatch
+    keys = [key]
+    if team and key in ('clearance', 'containers', 'saber'):
+        other_docs = [d for d in docs if d.get('document_kind') != 'saber_certificate']
+        cert = group_dispatch.saber_evidence(text, docs)
+        if SHIPPING.search(json.dumps(other_docs, ensure_ascii=False)):
+            keys = ['containers', 'saber', 'clearance'] if cert else ['containers', 'clearance']
+        elif cert and key in ('clearance', 'containers'):
+            keys = ['saber', key]  # Sara checks conformity before the responsible desk.
+    return keys
 
 
 def dispatch(burst):
@@ -130,9 +144,7 @@ def dispatch(burst):
     files = sum(int(m['media'] or 0) for m in burst)
     docs = group_dispatch._read_pdfs(burst, limit=6 if team else 3) if files else []
     key = group_dispatch.classify(text, docs)
-    keys = [key]
-    if team and key in ('clearance', 'containers') and SHIPPING.search(json.dumps(docs, ensure_ascii=False)):
-        keys = ['containers', 'clearance']  # Sultan first (agent invoice / D/O), then Faisal (entry sheet)
+    keys = dispatch_departments(key, team, text, docs)
     if key == 'none':  # owner 16 Dec 2026: not office work → no department run, no owner update
         with db() as c:
             c.execute("UPDATE office_inbox SET dispatched_at=%s, dept='none' WHERE id = ANY(%s)", (utcnow(), [m['id'] for m in burst]))

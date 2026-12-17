@@ -49,8 +49,8 @@ export function localWalk(home, towardFarWall) {
 
 export function conferenceSeats() {
   const seats = [];
-  for (let i = 0; i < 5; i++) {
-    const x = 9.6 + i * 1.28;
+  for (let i = 0; i < 6; i++) {
+    const x = 9.2 + i * 1.28;
     seats.push([x, MEETING_Z - 1.58], [x, MEETING_Z + 1.58]);
   }
   return seats;
@@ -298,13 +298,13 @@ export function createOfficeDecor(scene, layout, {loadTextures = true, maxAnisot
     ceilingLight(x,(zFar+zw)/2,2.35);
   }
 
-  // A real ten-seat conference room in the right wing; no department shares it.
+  // A twelve-seat conference room in the right wing; no department shares it.
   pane(FAR_Z-WALL_Z,WING_LEFT,(-FAR_Z-WALL_Z)/2,false); post(WING_LEFT,-WALL_Z); post(WING_LEFT,-FAR_Z);
   doorway(WING_LEFT,WING_RIGHT,-WALL_Z,MEETING_ENTRY_X,-1);
   box(WING_RIGHT-WING_LEFT-.12,.02,FAR_Z-WALL_Z-.15,mat.rug,(WING_RIGHT+WING_LEFT)/2,.012,(-FAR_Z-WALL_Z)/2,false);
-  const tableX=12.16;
-  box(6.7,.092,1.95,mat.wood,tableX,.78,MEETING_Z);
-  for(const x of [9.63,14.7])box(.52,.72,1.12,mat.frame,x,.36,MEETING_Z);
+  const tableX=12.4;
+  box(7.6,.092,1.95,mat.wood,tableX,.78,MEETING_Z);
+  for(const x of [9.55,15.25])box(.52,.72,1.12,mat.frame,x,.36,MEETING_Z);
   for(const [x,z] of conferenceSeats()){
     const sign=z>MEETING_Z?1:-1;
     chair(x,z,sign>0?Math.PI:0,false);

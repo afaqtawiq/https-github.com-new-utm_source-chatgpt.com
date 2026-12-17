@@ -34,7 +34,13 @@ from app.storage import db, utcnow
 
 router = APIRouter()
 DEFAULT_DOMAINS = 'fasah.zatca.gov.sa,zatca.gov.sa,gulf-logistics-ai-v7-production.up.railway.app'
+SABER_KINDS = ('saber_connect', 'saber_inspect', 'saber_prepare', 'saber_issue')
+SABER_HOSTS = ('saber.sa', 'www.saber.sa', 'iam.saber.sa')
 KINDS = {
+    'saber_connect': 'فتح سابر على جهاز العمل (دخول يدوي آمن)',
+    'saber_inspect': 'فحص جلسة سابر والشاشة بعد تسجيل الدخول — قراءة فقط',
+    'saber_prepare': 'تعبئة حقول الفاتورة في شاشة سابر المفتوحة من ملف معتمد — دون إرسال',
+    'saber_issue': 'خطوة إصدار شهادة إرسالية من طلب سابر مقدم ومطابق — بموافقة منفصلة، دون سداد',
     'download_test': 'تجربة: تنزيل ملف تجريبي من النظام والتحقق منه',
     'read_page': 'قراءة صفحة مسموحة وحفظ نصها',
     'download_file': 'تنزيل ملف من رابط مسموح والتحقق منه',
@@ -80,6 +86,51 @@ def domain_allowed(url):
     schemes = ('https', 'http') if os.getenv('RUNNER_ALLOW_HTTP_LOOPBACK') == '1' and host in ('127.0.0.1',) else ('https',)
     return bool(host) and parsed.scheme in schemes and any(host == d or host.endswith('.' + d) for d in allowed_domains())
 
+
+
+def task_domain_allowed(url, kind):
+    if kind not in SABER_KINDS:
+        return domain_allowed(url)
+    try:
+        p = urlparse(str(url or ''))
+        return p.scheme == 'https' and p.hostname in SABER_HOSTS and not p.username and not p.password and p.port in (None, 443)
+    except ValueError:
+        return False
+
+
+def saber_live_actions():
+    return os.getenv('SABER_RUNNER_LIVE_ACTIONS', '0') == '1'
+
+
+def saber_params(kind, params, connection):
+    if kind in ('saber_connect', 'saber_inspect'):
+        return {}, None
+    raw = params.get('case_id')
+    if isinstance(raw, bool) or not re.fullmatch(r'[1-9]\d{0,11}', str(raw or '')):
+        return None, 'حدد رقم ملف سابر الداخلي من صفحة /saber.'
+    case_id = int(raw)
+    from app.saber_workflow import readiness
+    case, _, missing = readiness(case_id, connection=connection)
+    if not case or case.get('submission_type') != 'shipment_certificate':
+        return None, 'مسار جهاز العمل الأول مخصص لملفات شهادة الإرسالية فقط. راجعي الملف.'
+    if missing:
+        return None, 'ملف سابر غير مكتمل: ' + '، '.join(missing)
+    if kind == 'saber_issue':
+        if not saber_live_actions():
+            return None, 'الضغط الرسمي معطل حتى فحص الشاشة المصادق عليها واعتماد الربط؛ استخدمي فحص اتصال سابر أولًا.'
+        if case.get('status') not in ('submitted', 'under_review') or not re.fullmatch(r'[A-Za-z0-9/-]{4,60}', str(case.get('saber_request_number') or '')):
+            return None, 'يلزم طلب إرسالية مقدم بالفعل ورقمه الرسمي مسجل؛ لا أضغط إصدارًا من مسودة.'
+    elif case.get('status') != 'approved':
+        return None, 'يلزم اعتماد ملف سابر الداخلي قبل تجهيز الشاشة.'
+    cr, invoice = str(case.get('commercial_registration') or '').strip(), str(case.get('invoice_number') or '').strip()
+    if not re.fullmatch(r'\d{8,15}', cr) or not invoice or len(invoice)>100:
+        return None, 'تعذر تثبيت هوية المستورد والفاتورة.'
+    payload = {'case_id': case_id, 'commercial_registration': cr, 'invoice_number': invoice}
+    if kind == 'saber_issue':
+        payload['request_number'] = str(case['saber_request_number'])
+    else:
+        payload['fields'] = {k: str(case.get(k) or '')[:200] for k in ('invoice_number', 'invoice_date', 'supplier_name', 'country_of_origin')}
+    return payload, None
 
 def init():
     global _READY
@@ -250,6 +301,29 @@ def create_task(kind, params, actor=''):
     if kind not in KINDS:
         return None, 'نوع المهمة غير مدعوم. المتاح: ' + '، '.join(KINDS.values())
     params = {k: v for k, v in (params or {}).items() if v not in (None, '', [])}
+    if kind in SABER_KINDS:
+        with db() as c:
+            clean, error = saber_params(kind, params, c)
+            if error:
+                return None, error
+            lock = 'saber-runner|' + kind + '|' + str(clean.get('case_id') or 'connection')
+            c.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (lock,))
+            if kind == 'saber_issue':
+                previous = c.execute("""SELECT id,status FROM runner_tasks WHERE kind='saber_issue'
+                    AND params_json::jsonb->>'case_id'=%s AND (started_at IS NOT NULL OR status='queued')
+                    ORDER BY id DESC LIMIT 1""", (str(clean['case_id']),)).fetchone()
+                if previous:
+                    return None, f'سبق إنشاء مهمة إصدار #{previous["id"]} ({previous["status"]})؛ راجعي النتيجة الرسمية قبل أي محاولة أخرى.'
+            else:
+                previous = c.execute("""SELECT id FROM runner_tasks WHERE kind=%s AND status IN ('queued','running','stopping')
+                    AND COALESCE(params_json::jsonb->>'case_id','')=%s ORDER BY id DESC LIMIT 1""",
+                    (kind, str(clean.get('case_id') or ''))).fetchone()
+                if previous:
+                    return previous['id'], f'مهمة سابر #{previous["id"]} قائمة بالفعل؛ لا أكررها.'
+            tid = c.execute('INSERT INTO runner_tasks(kind,params_json,created_by,created_at) VALUES(%s,%s,%s,%s) RETURNING id',
+                        (kind, json.dumps(clean, ensure_ascii=False), actor, utcnow())).fetchone()['id']
+        return tid, f'🖥 مهمة سابر #{tid}: {KINDS[kind]}. راجعي /agent-runner؛ الإنشاء لا يعني اتصالًا أو إصدارًا.'
+
     if kind in ('read_page', 'download_file', 'fill_form', 'platform_signup') and not domain_allowed(params.get('url')):
         return None, 'الموقع غير مسموح. المواقع المسموحة: ' + '، '.join(allowed_domains())
     if kind == 'fill_form':
@@ -400,6 +474,16 @@ def task_text(tid=None):
     return '\n'.join(lines)
 
 
+def saber_task_text(tid=None):
+    init()
+    with db() as c:
+        if tid:
+            row = c.execute("SELECT id FROM runner_tasks WHERE id=%s AND kind LIKE 'saber%%'", (tid,)).fetchone()
+        else:
+            row = c.execute("SELECT id FROM runner_tasks WHERE kind LIKE 'saber%%' ORDER BY id DESC LIMIT 1").fetchone()
+    return task_text(row['id']) if row else 'لا توجد مهمة سابر مطابقة.'
+
+
 # ---------- runner API (token in header only) ----------
 
 def token_hash(token):
@@ -449,19 +533,23 @@ def claim(request: Request):
         c.execute("""UPDATE runner_tasks SET status='stopped',finished_at=%s,
             result_json='{"error":"أُلغيت: مهمة فسح قديمة (أكثر من يوم بالانتظار)"}'
             WHERE status='queued' AND kind LIKE 'fasah%%' AND created_at<NOW()-INTERVAL '1 day'""", (utcnow(),))
+        c.execute("""UPDATE runner_tasks SET status='stopped',finished_at=%s,
+            result_json='{"error":"مهمة سابر قديمة؛ يلزم طلب جديد"}'
+            WHERE status='queued' AND kind LIKE 'saber%%' AND created_at<NOW()-INTERVAL '30 minutes'""", (utcnow(),))
         task = c.execute("""UPDATE runner_tasks SET status='running',device_id=%s,started_at=%s,offline_alerted=FALSE WHERE id=(
             SELECT id FROM runner_tasks WHERE status='queued'
             ORDER BY (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
+                     (kind LIKE 'saber%%') DESC,
                      (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
                          (device['id'], utcnow())).fetchone()
     if not task:
         return {'task': None}
     params = json.loads(task['params_json'])
-    if 'url' in params and not domain_allowed(params['url']):
+    if 'url' in params and not task_domain_allowed(params['url'], task['kind']):
         stop_task(task['id'], 'رابط غير مسموح')
         return {'task': None}
-    domains = allowed_domains() + (['web.whatsapp.com'] if task['kind'] in ('wa_group_post', 'wa_group_read') else [])
+    domains = list(SABER_HOSTS) if task['kind'] in SABER_KINDS else allowed_domains() + (['web.whatsapp.com'] if task['kind'] in ('wa_group_post', 'wa_group_read') else [])
     return {'task': {'id': task['id'], 'kind': task['kind'], 'params': params}, 'allowed_domains': domains,
             'allow_http_loopback': os.getenv('RUNNER_ALLOW_HTTP_LOOPBACK') == '1'}
 
@@ -474,6 +562,11 @@ def control(tid: int, request: Request):
         c.execute("""UPDATE runner_approvals SET status='denied',decided_by='expired',decided_at=%s
             WHERE task_id=%s AND status='pending' AND created_at<=NOW()-INTERVAL '15 minutes'""", (utcnow(), tid))
         approvals = c.execute('SELECT id,status FROM runner_approvals WHERE task_id=%s', (tid,)).fetchall()
+        if task['kind'] == 'saber_issue' and task['status'] == 'running':
+            params = json.loads(task['params_json'])
+            current, error = saber_params('saber_issue', params, c)
+            if error or current != params:
+                return {'stop': True, 'approvals': {}}
     return {'stop': task['status'] not in ('running',), 'approvals': {str(a['id']): a['status'] for a in approvals}}
 
 
@@ -490,9 +583,12 @@ async def step(tid: int, request: Request):
         task = own_task(c, device, tid, lock=True)
         if task['status'] not in ('running', 'stopping'):
             raise HTTPException(409, 'task finished')
-        if url and not domain_allowed(url):
-            violation(c, tid, url)
+        if url and not task_domain_allowed(url, task['kind']):
+            violation(c, tid, 'SABER blocked URL' if task['kind'] in SABER_KINDS else url)
             return {'stop': True}
+        if task['kind'] in SABER_KINDS:
+            data = None
+            url = ''  # login redirects may contain authorization parameters.
         c.execute('INSERT INTO runner_steps(task_id,ok,text,url,screenshot,created_at) VALUES(%s,%s,%s,%s,%s,%s)',
                   (tid, bool(body.get('ok', True)), str(body.get('text') or '')[:1000], url[:300] or None, data, utcnow()))
     if task['kind'].startswith('wa_'):  # 15 Dec 2026: WhatsApp Web steps in the log, to see where a read/post stops
@@ -511,6 +607,19 @@ async def request_approval(tid: int, request: Request):
         task = own_task(c, device, tid)
         if task['status'] != 'running':
             raise HTTPException(409, 'task not running')
+        if task['kind'] in SABER_KINDS:
+            if task['kind'] != 'saber_issue' or action != 'إصدار شهادة إرسالية سابر' or not saber_live_actions():
+                raise HTTPException(403, 'SABER action not enabled')
+            params = json.loads(task['params_json'])
+            current, error = saber_params('saber_issue', params, c)
+            if error or current != params:
+                raise HTTPException(409, 'SABER case changed; stop and review')
+            exists = c.execute('SELECT id FROM runner_approvals WHERE task_id=%s LIMIT 1', (tid,)).fetchone()
+            if exists:
+                raise HTTPException(409, 'SABER action already requested')
+            detail = ('ملف داخلي #' + str(params['case_id']) + ' | طلب سابر ' + params['request_number']
+                      + ' | فاتورة ' + params['invoice_number'] + ' | سجل ' + params['commercial_registration']
+                      + ' — ضغط زر الإصدار مرة واحدة فقط. لا سداد ولا إعادة محاولة تلقائية.')
         aid = c.execute('INSERT INTO runner_approvals(task_id,action,detail,created_at) VALUES(%s,%s,%s,%s) RETURNING id',
                         (tid, action, detail, utcnow())).fetchone()['id']
         text = (f'🔐 المهمة #{tid} تطلب موافقتك قبل: {action}\n{detail}\n')
@@ -568,12 +677,14 @@ async def upload(tid: int, request: Request):
     digest = hashlib.sha256(data).hexdigest()
     if body.get('sha256') != digest:
         raise HTTPException(400, 'checksum mismatch')
-    if body.get('source_url') and not domain_allowed(body['source_url']):
-        with db() as c:
-            violation(c, tid, body['source_url'])
-        raise HTTPException(403, 'source not allowed')
     with db() as c:
         task = own_task(c, device, tid, lock=True)
+        if body.get('source_url') and not task_domain_allowed(body['source_url'], task['kind']):
+            violation(c, tid, 'SABER blocked URL' if task['kind'] in SABER_KINDS else body['source_url'])
+            c.commit()
+            raise HTTPException(403, 'source not allowed')
+        if task['kind'] in SABER_KINDS and (mime != 'text/plain' or len(data)>32768 or not str(body.get('name') or '').startswith('saber-')):
+            raise HTTPException(415, 'SABER report only')
         if task['status'] not in ('running', 'stopping'):
             raise HTTPException(409, 'task finished')
         row = c.execute('''INSERT INTO runner_files(task_id,name,mime,size,sha256,verified,data,created_at)
@@ -604,7 +715,7 @@ async def finish(tid: int, request: Request):
             status = 'stopped'
         if status == 'done':
             verified = c.execute('SELECT COUNT(*) n FROM runner_files WHERE task_id=%s AND verified', (tid,)).fetchone()['n']
-            if task['kind'] in ('download_test', 'download_file', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'read_page', 'inspect_form', 'fasah_fill', 'platform_signup') and not verified:
+            if task['kind'] in SABER_KINDS + ('download_test', 'download_file', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'read_page', 'inspect_form', 'fasah_fill', 'platform_signup') and not verified:
                 status = 'failed'  # never «done» without a verified result
         c.execute('UPDATE runner_tasks SET status=%s,result_json=%s,finished_at=%s WHERE id=%s',
                   (status, json.dumps(body.get('result') or {}, ensure_ascii=False)[:20000], utcnow(), tid))
@@ -1143,6 +1254,7 @@ def page(request: Request):
              '</select><select name="which"><option value="import">الاستيراد</option><option value="export">التصدير</option></select>'
              '<input name="party" placeholder="اسم المستورد/المصدر (مثل سلة)"><input name="since" placeholder="من تاريخ 2026-10-01">'
              '<input name="pages" placeholder="عدد الصفحات (1-20)"><input name="number" placeholder="رقم البيان (للتفاصيل)">'
+             '<input name="case_id" placeholder="رقم ملف سابر الداخلي (للتجهيز أو الإصدار)">'
              '<input name="url" placeholder="الرابط"><button class="btn">إنشاء</button></form></div>')
     for t in tasks:
         stop = post(f"/agent-runner/tasks/{t['id']}/stop", '⏹ إيقاف') if t['status'] in ('queued', 'running') else ''
@@ -1197,8 +1309,10 @@ async def add_task(request: Request):
     data = await form(request, session)
     if data.get('kind') == 'fill_form':
         raise HTTPException(400, 'تعبئة النماذج تُطلب من واتساب مع تحديد الحقول.')
-    create_task(data.get('kind'), {'url': data.get('url'), 'which': data.get('which'), 'party': data.get('party'),
+    tid, message = create_task(data.get('kind'), {'case_id': data.get('case_id'), 'url': data.get('url'), 'which': data.get('which'), 'party': data.get('party'),
                                    'since': data.get('since'), 'pages': data.get('pages'), 'number': data.get('number')}, 'الموقع')
+    if not tid and data.get('kind') in SABER_KINDS:
+        raise HTTPException(409, message)
     return RedirectResponse('/agent-runner', 303)
 
 

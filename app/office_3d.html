@@ -80,7 +80,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { officeLayout, officeContains, localWalk, createOfficeDecor, WALL_Z, SIDE_WALK, WING_LEFT, WING_RIGHT, FAR_Z, MEETING_ENTRY_X, MEETING_Z } from 'three/addons/office/RoomDecor.js';
 
 const CFG = JSON.parse(document.getElementById('config').textContent);
-const COLORS = {clearance:0x3b82f6, transport:0xf59e0b, containers:0x06b6d4, finance:0x22c55e, sales:0xec4899, service:0xa855f7, email:0xef4444, admin:0x94a3b8, exchange:0x14b8a6, archive:0x8b5cf6};
+const COLORS = {saber:0x0e7490, clearance:0x3b82f6, transport:0xf59e0b, containers:0x06b6d4, finance:0x22c55e, sales:0xec4899, service:0xa855f7, email:0xef4444, admin:0x94a3b8, exchange:0x14b8a6, archive:0x8b5cf6};
 const layout = officeLayout(CFG.departments), DESKS = layout.desks;
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -189,7 +189,7 @@ const SCALE = 0.72;                               // the pack shares one rig: on
 // Saudi office staff: men in a white thobe with a shemagh/ghutra and agal, women in an abaya with a hijab.
 // The pack's big cartoon head is scaled down to adult proportions (HEAD) so they read as real people.
 const HEAD = 0.5;
-const LOOK = {clearance: {skin: 0xc68a5f, ghutra: 'red'}, transport: {skin: 0xb5764b, ghutra: 'white'},
+const LOOK = {saber: {skin: 0xd6a27e, hijab: 0x397b7b}, clearance: {skin: 0xc68a5f, ghutra: 'red'}, transport: {skin: 0xb5764b, ghutra: 'white'},
   containers: {skin: 0xd09a70, ghutra: 'red'}, finance: {skin: 0xe0ac86, hijab: 0x15151a},
   sales: {skin: 0xd8a07a, hijab: 0x1f2a44}, service: {skin: 0xc58b63, hijab: 0x4a1f2b},
   admin: {skin: 0xe2b28f, hijab: 0x3b2f4a}, email: {skin: 0xd6a27e, hijab: 0x2b2b30},
