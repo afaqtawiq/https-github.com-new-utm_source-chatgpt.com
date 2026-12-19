@@ -41,3 +41,34 @@ class SecretaryGroupTest(unittest.TestCase):
         fake = MagicMock()
         with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1'}), patch.object(sg, 'db', return_value=fake), patch.object(sg, 'current_jid', return_value=None):
             self.assertIsNone(sg.post('تنبيه خاص بالإدارة'))
+
+    def test_rename_must_match_historical_whatsapp_identity(self):
+        from unittest.mock import MagicMock
+        old = 'false_120363123456789@g.us_ABCD'
+        same = {'id': 'true_120363123456789@g.us_NEW'}
+        other = {'id': 'true_120363000000000@g.us_NEW'}
+        c = MagicMock()
+        def execute(sql, params=()):
+            r = MagicMock()
+            if 'SELECT jid FROM secretary_group_identity' in sql:
+                r.fetchone.return_value = None
+            if 'FROM whatsapp_group_messages' in sql:
+                r.fetchall.return_value = [{'message_id': old, 'group_name': sg.FORMER}]
+            return r
+        c.execute.side_effect = execute
+        ctx = MagicMock()
+        ctx.__enter__.return_value = c
+        with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1', 'SECRETARY_GROUP_JID': ''}), patch.object(sg, 'db', return_value=ctx):
+            self.assertIsNone(sg.observe(sg.TITLE, [other]))
+            self.assertEqual(sg.observe(sg.TITLE, [same]), '120363123456789@g.us')
+
+    def test_notice_redacts_credential_not_operation_confirmation(self):
+        from unittest.mock import MagicMock
+        c = MagicMock()
+        ctx = MagicMock()
+        ctx.__enter__.return_value = c
+        with patch.object(sg, 'db', return_value=ctx):
+            self.assertTrue(sg.notice('password: example secret\nللتأكيد اكتب: نفذ ABC123'))
+        insert = c.execute.call_args_list[-1]
+        self.assertNotIn('example secret', insert.args[1][0])
+        self.assertIn('نفذ ABC123', insert.args[1][0])

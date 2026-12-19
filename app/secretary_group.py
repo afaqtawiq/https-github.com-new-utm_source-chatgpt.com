@@ -4,12 +4,14 @@ Only the same WhatsApp group ID previously observed under the former title can
 become trusted. No elevation from a display name, phone or arbitrary new group.
 """
 import contextvars
-import datetime as dt
 import hashlib
 import os
 import re
 
-from app.storage import db, utcnow
+def db():
+    # Import shared storage only when an enabled feature actually needs it.
+    from app.storage import db as connection
+    return connection()
 
 TITLE = 'سكرتارية آفاق طويق'
 FORMER = 'حسابات تحاويل الشدريسي'
@@ -75,8 +77,8 @@ def observe(name, messages):
                 expected = configured
             else:
                 rows = c.execute("""SELECT message_id,group_name FROM whatsapp_group_messages
-                    WHERE account_id='waweb' AND group_name LIKE %s ORDER BY id DESC LIMIT 1000""",
-                    ('%الشدريسي%',)).fetchall()
+                    WHERE account_id='waweb' AND group_name=%s ORDER BY id DESC LIMIT 1000""",
+                    (FORMER,)).fetchall()
                 expected = trusted_id([r['message_id'] for r in rows if fold(r['group_name']) == fold(FORMER)])
         if expected != seen:
             print('SECRETARY_GROUP_IDENTITY_UNVERIFIED', flush=True)
@@ -140,7 +142,7 @@ def post(text='', **attachment):
 def notice(text):
     """Persist owner notices even when the runner is offline; never fall back to private WhatsApp."""
     body = str(text or '').strip()
-    body = re.sub(r'((?:password|passcode|api[_ -]?key|access[_ -]?token|OTP|كلمة\s*(?:ال)?(?:مرور|سر)|رمز\s*(?:ال)?(?:تحقق|دخول))\s*[:=：]\s*)[^\s،;,]+',
+    body = re.sub(r'((?:password|passcode|api[_ -]?key|access[_ -]?token|OTP|كلمة\s*(?:ال)?(?:مرور|سر)|رمز\s*(?:ال)?(?:تحقق|دخول))\s*[:=：]\s*)[^\r\n]+',
                   r'\1[محجوب]', body, flags=re.I)
     if not body:
         return False
