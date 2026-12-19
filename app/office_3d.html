@@ -490,6 +490,12 @@ async function openPanel(key) {
   document.getElementById('pt').textContent = d.icon + ' ' + (d.person ? d.person + ' — ' : '') + d.manager; document.getElementById('pr').textContent = String(d.role || '').split(/(?<=\.)\s/)[0]; document.getElementById('pr').title = d.role || '';
   document.getElementById('kpis').innerHTML = (d.kpis || []).map(([l, v]) => `<div class="k">${esc(l)}<b>${esc(v ?? '—')}</b></div>`).join('');
   const acts = document.getElementById('actions'); acts.innerHTML = '';
+  if (key === 'service') {
+    const ticket = document.createElement('button'); ticket.type = 'button'; ticket.textContent = 'طلب تعديل جديد';
+    ticket.onclick = () => { const input = document.getElementById('text'); input.value = 'طلب تعديل: '; input.focus(); }; acts.appendChild(ticket);
+    const desk = document.createElement('button'); desk.type = 'button'; desk.textContent = 'سجل طلبات التعديل';
+    desk.onclick = () => { window.location.assign('/office/service/requests'); }; acts.appendChild(desk);
+  }
   for (const [label, say] of d.actions || []) { const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
     b.onclick = () => { document.getElementById('text').value = say; document.getElementById('form').requestSubmit(); }; acts.appendChild(b); }
   for (const [k, o] of Object.entries(people)) if (k !== key && !o.seated && !o.path.length && !o.away && !meeting) { sitDown(o); renderTag(o); }
