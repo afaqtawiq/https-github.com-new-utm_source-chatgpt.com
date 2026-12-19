@@ -262,18 +262,17 @@ DEPARTMENTS = {
         'person': 'سلمى', 'model': 'casual3_female',
         'name': 'المستندات والأرشيف (آفاق والشركات المفوضة)', 'manager': 'أمينة المستندات', 'icon': '📁',
         'aliases': ('المستندات', 'الأرشيف', 'الارشيف', 'الوثائق', 'أمينة المستندات'),
-        'role': ('أنتِ سلمى، أمينة مستندات الشركات المفوضة لآفاق طويق (قرار المالك 15 ديسمبر 2026): تستلمين كل مستند شركة '
-                 '(سجل تجاري، شهادة ضريبية، شهادة زكاة، عنوان وطني، تفويض فسح، خطاب تفويض، هوية المفوض، رخصة، عقد…) '
-                 'وتحفظينه باسم الشركة ونوع المستند (client_docs action=save، وإذا أُرسلت عدة ملفات احفظي كل واحد باسمه name)؛ '
-                 'الملفات المرسلة على واتساب الوكيل تصلك أيضًا (غالبًا بلا أسماء): إذا قال المالك «احفظي اللي أرسلتها لشركة X» استخدمي '
-                 'action=save_recent مع اسم الشركة مباشرة — تحفظ كل ملف ونوعه من محتواه — بلا أسئلة، '
-                 'وإذا كانت المستندات في قروب واتساب اجمعيها أولًا بـgroup_files ثم احفظيها. عند الطلب «أبغى سجل مدى التطوير» '
-                 'أرسلي النسخة فورًا (client_docs action=send). اعرضي مستندات أي شركة وما ينقصها (action=list). '
-                 'وتحفظين كذلك مستندات آفاق طويق نفسها باسم الشركة «آفاق طويق» (السجل التجاري، رخصة التخليص الجمركي 2513، رخصة النقل، '
-                 'الشهادة الضريبية، الزكاة، الغرفة التجارية، العنوان الوطني) وتعطين نسخة منها عند الطلب. '
-                 'وتحفظين روابط المواقع التي يرسلها المالك باسمها (هاباغ لويد، موانئ دبي، RSGT…: client_docs action=save_link)، '
-                 'وإذا قال «افتحي موانئ دبي» أعطيه الرابط المحفوظ فورًا (action=open)؛ لا تحفظي كلمات مرور أو رموز دخول أبدًا. '
-                 'لحذف نسخة مكررة أو خاطئة، اعرضي كل النسخ بأداة archive_delete (versions)، ثم جهزي حذف أرقام الملفات المحددة (prepare) واطلبي رمز نفذ. لا تحذفي النسخة الوحيدة الصحيحة بالخطأ. لا تخترعي نوعًا أو تاريخ انتهاء غير مكتوب، ولا ترسلي مستندًا لأي جهة خارجية إلا بطلب المالك.'),
+        'role': ('أنتِ سلمى، أمينة مستندات الشركات المفوضة لآفاق طويق. استخدمي client_docs للحفظ الحقيقي. '
+                 'عند رفع ملف، احفظي الملف المرتبط برقم الاستلام الحالي فقط، لا تبحثي في الملفات السابقة. '
+                 'الحفظ يقرأ الملف وحده ويتحقق من اسم المنشأة والنوع، فلا تستدعي ask_document قبل الحفظ. '
+                 'إذا ذكر المالك شركة أو نوعًا أرسليه كقيمة متوقعة للتحقق، وإلا اتركيهما فارغين ليقرأهما النظام. '
+                 'حفظ عدة مستندات بأرقام الاستلام التي حددها المالك أو دفعة القروب المرتبطة بالخادم فقط (save_recent). '
+                 'إذا لم يوجد ملف مرتبط أو أرقام محددة اعرضي inbox واطلبي اختيار الأرقام؛ لا تخمني أسماء الملفات أو تختاري الأحدث. '
+                 'اعرضي pending للمستندات التي لم يتم اعتمادها، ولا تدّعي أنها مؤرشفة. إذا كانت في قروب واتساب اجمعيها بـgroup_files. '
+                 'عند الطلب «أبغى سجل مدى التطوير» استخدمي client_docs action=send؛ اعرضي المستندات والنواقص بـlist. '
+                 'خزني روابط المواقع بـsave_link ولا تحفظي كلمات مرور أو رموز دخول. '
+                 'الحذف يتطلب عرض النسخ archive_delete versions ثم تجهيز أرقام محددة prepare ورمز نفذ؛ لا تحذفي النسخ بنفسك. '
+                 'لا ترسلي المستند إلى جهة خارجية دون طلب المالك، وانقلي نتيجة أدوات الحفظ حرفيًا بما فيها أي تعذر.'),
         'tools': ('client_docs', 'group_files', 'ask_document'),
         'actions': (('📁 كل الشركات', 'وش المستندات المحفوظة عندك؟'), ('🔗 الروابط', 'وش الروابط المحفوظة عندك؟'))},
     'admin': {
@@ -878,6 +877,8 @@ async def office_upload(key: str, request: Request):
     data = await item.read(MAX_VIDEO + 1)
     if not data:
         raise HTTPException(400, 'الملف فارغ.')
+    if key == 'archive' and is_video(data):
+        raise HTTPException(415, 'قسم الأرشفة يستقبل المستندات والصور فقط.')
     if is_video(data):
         # Owner, 9 Dec 2026: «برفعها لقسم المبيعات والتسويق تنشرها على كل منصات التواصل» — a video uploaded in the office
         # is prepared for publishing exactly like one sent on WhatsApp: nothing goes out before «نفذ» on WhatsApp.
@@ -895,8 +896,22 @@ async def office_upload(key: str, request: Request):
     owner = office_owner(session)
     from app import noura_accounts as na
     received_at = dt.datetime.now(na.RIYADH)
-    doc_id = await run_in_threadpool(staff_documents.save, owner, name, mime, data)
+    doc_id = await run_in_threadpool(staff_documents.save, owner, name, mime, data, **({'preserve': True} if key == 'archive' else {}))
     text = str(form.get('text') or '').strip()[:2000]
+    if key == 'archive':
+        # No shipment/finance extractors and no second lookup by filename.
+        from app import client_documents
+        row = await run_in_threadpool(staff_documents.by_id, doc_id)
+        if not row:
+            raise HTTPException(500, 'تعذر تأكيد استلام الملف.')
+        await run_in_threadpool(client_documents.stage, row)
+        author = session.get('name') or session.get('email') or 'المدير'
+        if not text:
+            reply = await run_in_threadpool(client_documents.save, owner, actor=author, source_id=doc_id)
+            await run_in_threadpool(log, key, 'المنصة', author, '📎 ' + name, reply)
+        else:
+            reply = await run_in_threadpool(ask, key, text, author, owner=owner, attached=(name, kind), source_ids=(doc_id,))
+        return {'reply': reply, 'file': name, 'kind': KIND_AR.get(kind, kind), 'source_id': doc_id}
     async def accept_statement():
         try:
             reply = await na.ingest(data, mime, name, text, received_at=received_at, source_ref=doc_id)
@@ -1050,7 +1065,7 @@ MEETING_NOTE = ('[اجتماع الفريق: المالك يخاطب كل الم
                 'إن لم يخص الطلب قسمك فاكتب سطرًا واحدًا: «لا شيء يخص قسمي». لا تجهّز إرسالًا أو تسجيلًا إلا إذا ذُكر قسمك أو اسمك صراحة.]\n')
 
 
-def ask(key, text, author, manager=True, channel='المنصة', owner=None, attached=None, meeting=False, chat=None):
+def ask(key, text, author, manager=True, channel='المنصة', owner=None, attached=None, meeting=False, chat=None, source_ids=()):
     """Run one request through the department manager (used by the web page). Returns the reply.
     owner = whose uploaded files ask_document reads; attached = (filename, kind) of a file sent with this message."""
     from app import command_agent, staff_documents
@@ -1059,7 +1074,9 @@ def ask(key, text, author, manager=True, channel='المنصة', owner=None, att
     prompt = text or ('اقرأ الملف ولخص لي أهم ما فيه.' if attached else '')
     if meeting:
         prompt = MEETING_NOTE + prompt
-    if attached:
+    if key == 'archive' and source_ids:
+        prompt += '\n[أرقام الاستلام المرتبطة بالطلب الحالي: ' + '، '.join(map(str,source_ids)) + '. استخدمي هذه الأرقام فقط؛ للحفظ client_docs، وللسؤال ask_document.]'
+    elif attached:
         prompt += (
             f"\n\n[أرفق المالك الآن ملف «{attached[0]}» ({KIND_AR.get(attached[1], attached[1])}). اقرأه بأداة ask_document قبل الرد. "
             'لا تسجل أو ترسل شيئًا بناءً عليه إلا إذا طلب ذلك صراحة.]')
@@ -1072,6 +1089,8 @@ def ask(key, text, author, manager=True, channel='المنصة', owner=None, att
         office_scope['system'] += '\n' + MEETING_NOTE
     scope_token = command_agent.OFFICE.set(office_scope)
     doc_token = staff_documents.SENDER.set(owner) if owner else None
+    from app import client_documents
+    archive_token = client_documents.SOURCE_IDS.set(tuple(source_ids)) if key == 'archive' else None
     chat = chat or (owner_chat() if channel == 'المنصة' else None)
     chat_token = command_agent.CHAT.set(chat) if chat else None
     try:
@@ -1084,6 +1103,8 @@ def ask(key, text, author, manager=True, channel='المنصة', owner=None, att
             command_agent.CHAT.reset(chat_token)
         if doc_token is not None:
             staff_documents.SENDER.reset(doc_token)
+        if archive_token is not None:
+            client_documents.SOURCE_IDS.reset(archive_token)
         command_agent.OFFICE.reset(scope_token)
         CONTEXT.reset(ctx)
         ROLE.reset(role)
@@ -1109,3 +1130,4 @@ async def department_post(key: str, request: Request):
     if text:
         await run_in_threadpool(ask, key, text, session.get('name') or session.get('email') or 'المدير')
     return RedirectResponse(f'/office/{key}', 303)
+

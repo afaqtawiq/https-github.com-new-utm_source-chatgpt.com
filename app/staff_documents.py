@@ -116,18 +116,20 @@ def filename_of(payload, index):
     return ''
 
 
-def save(sender, filename, mime, data, fields=None):
+def save(sender, filename, mime, data, fields=None, *, preserve=False):
     if not data or len(data) > MAX_BYTES:
         return None
     init()
     who = _sender(sender)
     with db() as c:
-        c.execute("DELETE FROM staff_documents WHERE created_at < NOW() - INTERVAL '%s hours'" % KEEP_HOURS)
+        if not preserve:
+            c.execute("DELETE FROM staff_documents WHERE created_at < NOW() - INTERVAL '%s hours'" % KEEP_HOURS)
         row = c.execute('''INSERT INTO staff_documents(sender,filename,mime,data,fields,created_at) VALUES(%s,%s,%s,%s,%s,%s)
             RETURNING id''', (who, filename or '', mime or '', data, json.dumps(fields or {}, ensure_ascii=False)[:20000],
                               utcnow())).fetchone()
-        c.execute('''DELETE FROM staff_documents WHERE sender=%s AND id NOT IN
-            (SELECT id FROM staff_documents WHERE sender=%s ORDER BY id DESC LIMIT %s)''', (who, who, KEEP_PER_SENDER))
+        if not preserve:
+            c.execute('''DELETE FROM staff_documents WHERE sender=%s AND id NOT IN
+                (SELECT id FROM staff_documents WHERE sender=%s ORDER BY id DESC LIMIT %s)''', (who, who, KEEP_PER_SENDER))
     print('STAFF_DOC_SAVED', row['id'], '…' + who[-4:], str(filename or '')[:60], len(data), flush=True)
     to_office(row['id'], who, filename)
     return row['id']
@@ -224,12 +226,12 @@ def companions(row, minutes=10, limit=2):
         return []
 
 
-async def _ask_model(row, prompt, max_tokens=900):
+async def _ask_model(row, prompt, max_tokens=900, *, include_companions=True):
     key = os.getenv('ANTHROPIC_API_KEY', '')
     if not key:
         raise ValueError('قراءة الملفات غير مفعّلة على الخادم.')
     content = []
-    group = companions(row) + [row] if row.get('sender') and row.get('created_at') else [row]
+    group = companions(row) + [row] if include_companions and row.get('sender') and row.get('created_at') else [row]
     for i, item in enumerate(group, 1):
         if len(group) > 1:
             content.append({'type': 'text', 'text': f'الملف {i} من {len(group)}: {item.get("filename") or ""}'})
@@ -246,8 +248,9 @@ async def _ask_model(row, prompt, max_tokens=900):
     return text
 
 
-async def answer(row, question):
-    text = await _ask_model(row, ANSWER_PROMPT + str(question)[:1000], max_tokens=3000)  # long tables were cut at 900
+async def answer(row, question, *, include_companions=True):
+    text = await _ask_model(row, ANSWER_PROMPT + str(question)[:1000], max_tokens=3000,
+                            **({} if include_companions else {'include_companions': False}))  # long tables were cut at 900
     return ('📄 من الملف ' + (row['filename'] or '') + ':\n').replace(' :', ':') + text
 
 
@@ -265,3 +268,4 @@ def facts_reply(fields):
         if v not in (None, '', [], {}):
             lines.append(f'• {str(k)[:40]}: {str(v)[:160]}')
     return '\n'.join(lines)
+

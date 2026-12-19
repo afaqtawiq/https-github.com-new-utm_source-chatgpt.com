@@ -37,6 +37,12 @@ jobs:
           python -m pytest tests/test_office_archive_delete.py tests/test_archive_delete_postgres.py -q
         env:
           OFFICE_ARCHIVE_TEST_URL: postgresql://postgres:local-ci-only@localhost:5432/office_archive_test
+      - name: Salma exact-source archive (isolated synthetic PostgreSQL)
+        run: |
+          python -c "import psycopg; c=psycopg.connect('postgresql://postgres:local-ci-only@localhost:5432/afaaq_test', autocommit=True); c.execute('CREATE DATABASE salma_archive_test'); c.close()"
+          python -m pytest tests/test_client_documents.py -q
+        env:
+          SALMA_TEST_DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/salma_archive_test
       - name: Noura cutover (isolated synthetic PostgreSQL)
         run: python -m unittest discover -s tests -p test_noura_accounts.py -v
         env:
@@ -250,3 +256,4 @@ jobs:
       - run: python tests/growth_acceptance.py
         env:
           AFAAQ_TEST_DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/afaaq_test
+
