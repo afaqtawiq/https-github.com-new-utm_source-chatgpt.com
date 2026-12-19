@@ -265,6 +265,11 @@ async def flush_outbox(force=False):
 
 
 async def send_now(text):
+    from app import secretary_group
+    if secretary_group.enabled():
+        # Owner's new delegation: the group is the only destination for central notices.
+        # Persistence is not a WhatsApp delivery receipt.
+        return 'group_queued' if await run_in_threadpool(secretary_group.notice, text) else 'failed'
     from app import zernio_whatsapp as z
     owner = os.getenv('WHATSAPP_COMMAND_OWNER', '').strip()
     try:  # owner, 9 Dec 2026: notices go to the management group's members instead of him personally
@@ -350,6 +355,9 @@ def register_worker(app):
         while True:
             try:
                 await flush_outbox()
+                from app import secretary_group
+                await run_in_threadpool(secretary_group.process)
+                await run_in_threadpool(secretary_group.flush)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
