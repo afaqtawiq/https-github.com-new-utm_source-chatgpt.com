@@ -5,7 +5,7 @@
 سلمى (أمينة المستندات) keeps each file under its company and its document type (سجل تجاري، شهادة ضريبية، عنوان وطني، تفويض فسح…).
 A file comes from what the team member sent her on WhatsApp / uploaded in the office (staff_documents), or from a WhatsApp group
 through group_files. On request she sends a copy: a PDF in the same WhatsApp chat, or a download link in the office.
-Files are never deleted here; a newer copy of the same document becomes the current one.
+A newer copy becomes current; exact archived copies may be deleted through the manager-approved office_archive_delete flow.
 """
 import hashlib
 import io

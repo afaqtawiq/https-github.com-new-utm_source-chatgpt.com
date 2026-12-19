@@ -46,7 +46,7 @@ DEPARTMENTS = {
                  'تابعي الطلب من التجهيز إلى الاعتماد ثم الإصدار المسجل؛ أرسلي لفيصل داخليًا عبر ask_colleague نتيجة المراجعة ومرجع الشهادة والملف، '
                  'وحذريه إذا لم تتطابق أو نقصت المستندات. فيصل مسؤول عن بيان فسح ولا تعيدي إدخاله. '
                  'لا تقدمي الطلب رسميًا ولا تسددي ولا تعتمدي شهادة أو ترسلي للخارج دون المالك. أي معلومة غير متحققة تميَّز بوضوح. '
-                 'للرسوم أو السداد نسقي مع نورة دون تغيير أي حساب؛ للأرشفة نسقي مع سلمى، ولا تحذفي المستندات. '
+                 'للرسوم أو السداد نسقي مع نورة دون تغيير أي حساب؛ للأرشفة نسقي مع سلمى؛ لا تحذفي ملفات حالات سابر. حذف نسخ أرشيف الشركات المحددة متاح وفق رمز الاعتماد. '
                  'تابعي الطلبات المتأخرة وأعطي المالك حالة كل ملف والنواقص والخطوة التالية ورابط /saber.'),
         'tools': ('saber_device', 'saber_workbench', 'saber_certificate', 'tariff', 'import_requirements', 'team_documents'),
         'actions': (('🖥 فتح سابر على الجهاز', 'افتحي منصة سابر على جهاز العمل للدخول اليدوي'),
@@ -273,7 +273,7 @@ DEPARTMENTS = {
                  'الشهادة الضريبية، الزكاة، الغرفة التجارية، العنوان الوطني) وتعطين نسخة منها عند الطلب. '
                  'وتحفظين روابط المواقع التي يرسلها المالك باسمها (هاباغ لويد، موانئ دبي، RSGT…: client_docs action=save_link)، '
                  'وإذا قال «افتحي موانئ دبي» أعطيه الرابط المحفوظ فورًا (action=open)؛ لا تحفظي كلمات مرور أو رموز دخول أبدًا. '
-                 'لا تخترعي نوعًا أو تاريخ انتهاء غير مكتوب، ولا ترسلي مستندًا لأي جهة خارجية إلا بطلب المالك.'),
+                 'لحذف نسخة مكررة أو خاطئة، اعرضي كل النسخ بأداة archive_delete (versions)، ثم جهزي حذف أرقام الملفات المحددة (prepare) واطلبي رمز نفذ. لا تحذفي النسخة الوحيدة الصحيحة بالخطأ. لا تخترعي نوعًا أو تاريخ انتهاء غير مكتوب، ولا ترسلي مستندًا لأي جهة خارجية إلا بطلب المالك.'),
         'tools': ('client_docs', 'group_files', 'ask_document'),
         'actions': (('📁 كل الشركات', 'وش المستندات المحفوظة عندك؟'), ('🔗 الروابط', 'وش الروابط المحفوظة عندك؟'))},
     'admin': {
@@ -302,7 +302,7 @@ def _fold(text):
 
 
 COMMAND_VERBS = (r'(?:(?:ممكن|لو\s+سمحت[ي]?|اذا\s+تقدر[ي]?|ياريت|يا\s+ريت)\s+)?'
-                 r'(?:مطلوب|المطلوب|اعاده|اعد|رتب|رتبي|نظم|نظمي|تنظيم|طور|طوري|تطوير|حسن|حسني|تحسين|خطط|خططي|اصدر|اصدري|اصدار|انشي|انشيي|انتج|انتجي|صمم|صممي|منتج|منتجي|انشر|انشري|سوي|سويلي|سويها|تصدري|تصدر|اقفل|اقفلي|اغلق|اغلقي|ارسل|ارسلي|ارسلها|ابعث|ابعتي|سجل|سجلي|اعطني|عطني|اديني|جهز|جهزي|طلع|طلعي|اطلع|افتح|افتحي|ابغي|ابي|ابغاك|ابغيك|عايز|عاوز|عايزك|عايزاك|عاوزك|عاوزاك|عايزه|داير|محتاج|احتاج|ودي|عاوزين|وش|ايش|شنو|كم|كشف|راجع|راجعي|شيك|شيكي|تابع|تابعي|وضح|وضحي|فسر|اشرح|اعمل|اعملي|اعطيني|احسب|احسبي|اكتب|اكتبي|حدد|حددي|شوف|شوفي|وريني|وين|فين|متي|كيف|هل|ليش|ليه|تراجع|تراجعي|ترسل|ترسلي|تجهز|تجهزي|تشيك|تشوف|تتابع|تحسب|توضح|تعطيني|تعمل|تفتح|تطلع|تكتب|تحدد|تسجل|تقول|لا\s+ترسل|لا\s+ترسلي|ما\s+ترسل|ما\s+ترسلي|وقف|وقفي|الغ)\b')
+                 r'(?:مطلوب|المطلوب|اعاده|اعد|رتب|رتبي|نظم|نظمي|تنظيم|طور|طوري|تطوير|حسن|حسني|تحسين|خطط|خططي|اصدر|اصدري|اصدار|انشي|انشيي|انتج|انتجي|صمم|صممي|منتج|منتجي|انشر|انشري|سوي|سويلي|سويها|تصدري|تصدر|اقفل|اقفلي|اغلق|اغلقي|ارسل|ارسلي|ارسلها|ابعث|ابعتي|سجل|سجلي|اعطني|عطني|اديني|جهز|جهزي|طلع|طلعي|اطلع|افتح|افتحي|ابغي|ابي|ابغاك|ابغيك|عايز|عاوز|عايزك|عايزاك|عاوزك|عاوزاك|عايزه|داير|محتاج|احتاج|ودي|عاوزين|وش|ايش|شنو|كم|كشف|راجع|راجعي|شيك|شيكي|تابع|تابعي|وضح|وضحي|فسر|اشرح|اعمل|اعملي|اعطيني|احسب|احسبي|اكتب|اكتبي|حدد|حددي|شوف|شوفي|وريني|وين|فين|متي|كيف|هل|ليش|ليه|تراجع|تراجعي|ترسل|ترسلي|تجهز|تجهزي|تشيك|تشوف|تتابع|تحسب|توضح|تعطيني|تعمل|تفتح|تطلع|تكتب|تحدد|تسجل|تقول|لا\s+ترسل|لا\s+ترسلي|ما\s+ترسل|ما\s+ترسلي|وقف|وقفي|الغ|احذف|احذفي|حذف|امسح|امسحي)\b')
 
 
 def route(raw):
@@ -346,12 +346,15 @@ def scope(key):
         from app import noura_accounts as na
         if na.enabled():
             names.update({'daily_profit', 'noura_import_statement'})
+    # Shared, tightly limited archive deletion permission for every virtual employee.
+    names.add('archive_delete')
     names &= {t['name'] for t in TOOLS}
     others = '، '.join(f"{x['name']} ({x.get('person', '')})" for k, x in DEPARTMENTS.items() if k != key)
     system = (f"\n\nأنت الآن {d.get('person', '')}، «{d['manager']}» في المكتب الافتراضي لآفاق طويق — قسم {d['name']}. مهمتك: {d['role']} "
               'تكلم كمدير قسم يرفع تقريره للمالك: النتيجة أولًا، أرقام دقيقة من الأدوات فقط، ثم ما يحتاج قراره. '
               f'إذا احتاج الطلب قسمًا آخر ({others}) فاطلبه من الزميل مباشرة بأداة ask_colleague وارجع للمالك بالنتيجة، '
               'ولا تحيل المالك لزميل. كل بريد يخرج من البريد الرسمي تراه دانة، وردود الوكلاء ترجع لمن أرسل. '
+              'للمدير الموثق صلاحية طلب حذف نسخ أرشيف الشركات من أي موظف: استخدم archive_delete لعرض كل النسخ وتحديد أرقامها وتجهيز رمز اعتماد. لا تخلط حذف الأرشيف مع حذف السجلات المالية أو التشغيلية؛ لا تقل تم الحذف إلا بعد نتيجة التنفيذ الفعلية. '
               'ربط الحسابات والإعدادات التقنية (مثل رموز الخدمات في Railway) يتولاها المالك نفسه؛ لا تحيلها لمدير آخر. '
               'مدراء المكتب (' + '، '.join(x.get('person','') for x in DEPARTMENTS.values()) + ') موظفون افتراضيون داخل الوكيل وليس لهم جوالات؛ '
               'الفريق البشري هو المسجل في list_employees، فلا تطلب تسجيل مدير افتراضي كموظف. '
@@ -371,7 +374,7 @@ def scope(key):
                    'اعتمدي الكشوف الجديدة فقط بأداة noura_import_statement عند طلب اعتماد ملف سابق من اليوم أو بعده. '
                    'استخدمي daily_profit للربح اليومي وmonthly_profit للشهري وparty_statement للمطالبات الجديدة. '
                    'لا تعتمدي أرقام المحادثات السابقة أو أرصدة أو تقارير السجل الرسمي القديم في الحسابات الجديدة. '
-                   'لا تحذفي، لا ترحلي، ولا تعتبري السداد إيراداً. أظهري نقص البيانات والمراجعة. '
+                   'لا تحذفي قيودًا مالية، لا ترحلي، ولا تعتبري السداد إيراداً. أظهري نقص البيانات والمراجعة. '
                    'السجل الرسمي مستقل ولا يتغير برفع كشف جديد. التقرير والتفصيل المالي للمدير الموثق فقط.')
     return {'key': key, 'tools': names, 'system': system}
 
@@ -1021,15 +1024,20 @@ def owner_chat():
 def confirm(c, code, chat):
     """«نفذ CODE» typed in the office: run the same prepared action as on WhatsApp (one use, not expired)."""
     from app import command_agent
-    if not chat or tuple(chat) == tuple(command_agent.OFFICE_CHAT):
-        from app import transport_desk
-        chat = transport_desk.manager_chat(c) or chat  # the manager's WhatsApp chat holds the codes prepared for him
-    if not chat:
-        return 'لا أستطيع تنفيذ الرمز من هنا؛ اكتب «نفذ ' + code + '» على واتساب.'
-    # The same number written as «+9665…» or «9665…» is one sender (9 Dec 2026: an office video code was refused).
+    # Local office codes have a reserved exact sender/conversation. Never match them
+    # by stripping non-digits or accidentally redirect them to an owner's phone.
     row = c.execute('''UPDATE whatsapp_voice_pending SET consumed=TRUE WHERE token=%s
-        AND right(regexp_replace(sender,'\\D','','g'),9)=right(regexp_replace(%s,'\\D','','g'),9) AND NOT consumed
-        AND expires_at>NOW() RETURNING command''', (code.upper(), str(chat[0]))).fetchone()
+        AND sender=%s AND conversation_id=%s AND NOT consumed AND expires_at>NOW()
+        RETURNING command''', (code.upper(), *command_agent.OFFICE_CHAT)).fetchone()
+    if not row:
+        if not chat or tuple(chat) == tuple(command_agent.OFFICE_CHAT):
+            from app import transport_desk
+            chat = transport_desk.manager_chat(c)
+        if chat and len(re.sub(r'\D', '', str(chat[0]))) >= 9:
+            # An owner's phone with or without the country code is the same sender.
+            row = c.execute('''UPDATE whatsapp_voice_pending SET consumed=TRUE WHERE token=%s
+                AND right(regexp_replace(sender,'\\D','','g'),9)=right(regexp_replace(%s,'\\D','','g'),9)
+                AND NOT consumed AND expires_at>NOW() RETURNING command''', (code.upper(), str(chat[0]))).fetchone()
     if not row:
         return 'الرمز غير صحيح أو انتهت صلاحيته أو نُفذ من قبل.'
     command = row['command']
@@ -1069,7 +1077,7 @@ def ask(key, text, author, manager=True, channel='المنصة', owner=None, att
     try:
         with db() as c:
             code = CONFIRM.match(text or '') if not attached else None
-            reply = (confirm(c, code.group(1), chat or command_agent.OFFICE_CHAT) if code and manager
+            reply = (confirm(c, code.group(1), chat or command_agent.OFFICE_CHAT) if code and manager and channel in ('المنصة', 'واتساب', 'واتساب مباشر')
                      else command_agent.run_agent(c, prompt))
     finally:
         if chat_token is not None:

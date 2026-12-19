@@ -88,7 +88,7 @@ HELP = '''أوامر الإدارة — آفاق طويق وشواهد الهد�
 شواهد اعرض نص SH-8
 شواهد عدل افتتاحية SH-8 إلى: Planning a cleaner desk setup?
 
-التعديلات للمراجعة. النشر والإرسال للعملاء والحذف والصرف تتم من شاشة الاعتماد في البرنامج.
+التعديلات للمراجعة. حذف نسخ أرشيف المستندات يحتاج رمز اعتماد صريحًا من المدير. بقية الحذف والصرف من شاشة الاعتماد في البرنامج.
 اكتب «الأوامر» لعرض هذه القائمة.'''
 
 
@@ -318,6 +318,7 @@ async def transcribe(payload, index):
 
 
 PENDING_LABELS = {
+    'archive_delete': ('حذف نسخ من أرشيف المستندات', ('حذف', 'احذف', 'امسح', 'المكرر', 'الملفات المكررة')),
     'shipment_step': ('رسالة سير الشحنة', ('التفويض', 'المستندات', 'الوصول', 'البيان', 'التسليم', 'الشحنه', 'الشحنة')),
     'shadrisi_send': ('إرسال كشف الشدريسي للقروب', ('كشف', 'الشدريسي', 'القروب', 'قروب')),
     'statement_group_send': ('إرسال كشف للقروب', ('كشف', 'القروب', 'قروب', 'الياسمين', 'عمران')),
@@ -391,6 +392,12 @@ def pending_without_code(c, typed, sender, conversation):
             items = picked[:1]
     elif not items:
         return None, 'لا يوجد أمر ينتظر التأكيد الآن (الرموز تنتهي مدتها). اطلب تجهيزه من جديد.'
+    # Unlike routine actions, archival deletion always needs its explicit code.
+    if any(tool == 'archive_delete' for _, tool in items):
+        lines = ['حذف الأرشيف يحتاج رمز اعتماد محددًا؛ اكتب «نفذ» مع الرمز:']
+        for r, tool in items[:8]:
+            lines.append(f"• {PENDING_LABELS.get(tool, (tool or 'أمر', ()))[0]}: نفذ {r['token']}")
+        return None, '\n'.join(lines)
     if len(items) > 1 and not words:
         # Owner (3 Dec 2026): the agent said «اكتب نفذ» for the D/O email and the bare «نفذ» got a list of older codes.
         # A bare «نفذ» answers the request prepared just now: the newest one, when it is fresh (15 min) and at least
