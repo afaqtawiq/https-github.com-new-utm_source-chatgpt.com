@@ -1,107 +1,144 @@
-"""Owner, 15 Dec 2026: سلمى keeps the authorized companies' documents and gives a copy on request."""
+"""Salma regression suite. Synthetic test database only; no external model calls."""
+import hashlib
+import json
+import os
+from urllib.parse import urlsplit
+
 import pytest
 
+URL = os.getenv('SALMA_TEST_DATABASE_URL', '')
+if not URL:
+    pytest.skip('requires isolated Salma database', allow_module_level=True)
+target = urlsplit(URL)
+assert target.hostname in ('localhost', '127.0.0.1') and target.path.endswith('_test')
+assert not target.query and not target.fragment
+os.environ['DATABASE_URL'] = URL
 
-def test_save_list_find_and_link(monkeypatch):
-    from app import client_documents as _cd
-    monkeypatch.setattr(_cd, 'details', lambda row: ('', None))
+from app import client_documents as cd, staff_documents as sd
+from app.storage import db
+
+
+def result(company, kind, **kwargs):
+    obj = dict(readable=True, multiple_documents=False, company=company, company_evidence='المنشأة: '+company,
+               kind=kind, heading=cd.LABEL[kind], number='123456', issued='2026-01-01', expiry='2027-01-01')
+    obj.update(kwargs)
+    return json.dumps(obj, ensure_ascii=False)
+
+
+# 64 synthetic classification cases (all supported classes, multiple companies).
+@pytest.mark.parametrize('kind', tuple(cd.LABEL))
+@pytest.mark.parametrize('company', ('شركة مدى التطوير للتجارة', 'شركة سلة الرحائب', 'آفاق طويق', 'شركة أخرى'))
+def test_structured_document_types(kind, company):
+    obj = cd._parse_facts(result(company, kind))
+    assert obj['kind'] == kind and obj['company'] == company
+
+
+@pytest.mark.parametrize('patch', [
+    {'readable':False}, {'multiple_documents':True}, {'company':''}, {'company_evidence':'اسم آخر'},
+    {'heading':'العنوان الوطني'}, {'expiry':'2026-02-30'}, {'expiry':'20200101'}, {'issued':'2028-01-01'},
+    {'kind':'unknown'}, {'number':12345},
+])
+def test_invalid_extractions(patch):
+    obj = json.loads(result('شركة مدى التطوير للتجارة', 'commercial_registration'))
+    obj.update(patch)
+    with pytest.raises((ValueError,TypeError)):
+        cd._parse_facts(json.dumps(obj))
+
+
+def test_names_types():
+    assert cd.type_of('خطاب تفويض') == 'authorization_letter'
+    assert cd.type_of('خطاب بنكي') == 'bank_letter'
+    assert cd.type_of('السجل التجاري') == 'commercial_registration'
+    assert cd._compatible_company('مدي التطوير','شركة مدى التطوير للتجارة')
+    assert not cd._compatible_company('مدى التطوير','شركة مدى التطوير المتقدم')
+    assert not cd._compatible_company('مدى','مدى التطوير')
+
+
+def test_receipts_archive_integrity(monkeypatch):
+    sd.init(); cd.init()
+    owner='office:salma-test'
+    other='office:salma-other'
+    mada='شركة مدى التطوير للتجارة'
+    different='شركة سلة الرحائب'
+    data = {b'%PDF-1.4 synthetic CR A':(mada,'commercial_registration'),
+            b'%PDF-1.4 synthetic VAT A':(mada,'vat_certificate'),
+            b'%PDF-1.4 synthetic unrelated B':(different,'national_address'),
+            b'%PDF-1.4 unreadable':None}
+    def extract(row):
+        info = data[bytes(row['data'])]
+        if info is None:
+            raise ValueError('unreadable')
+        return cd._parse_facts(result(*info))
+    monkeypatch.setattr(cd,'inspect_document',extract)
+    ids=[]
     try:
-        from app.storage import db
-        from app import client_documents as cd, staff_documents
-        staff_documents.init()
-        cd.init()
-    except Exception as exc:
-        pytest.skip(f'database unavailable: {type(exc).__name__}')
-    owner = 'office:test-cd'
-    with db() as c:
-        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةأرشيف%%'")
-        c.execute('DELETE FROM staff_documents WHERE sender=%s', (owner,))
-    staff_documents.save(owner, 'CR-mada.pdf', 'application/pdf', b'%PDF-1.4 cr %%EOF')
-    msg = cd.save(owner, 'شركة مدى التطوير تجربةأرشيف', 'سجل تجاري', expires='2027-05-01')
-    again = cd.save(owner, 'مدي التطوير تجربةأرشيف', 'السجل التجاري')
-    listing = cd.list_text('مدي التطوير تجربةأرشيف')
-    row = cd.find('مدى التطوير تجربةأرشيف', 'سجل تجاري')
-    link = cd.send('مدى التطوير تجربةأرشيف', 'سجل تجاري', None)
-    with db() as c:
-        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةأرشيف%%'")
-        c.execute('DELETE FROM staff_documents WHERE sender=%s', (owner,))
-    assert 'حفظت «السجل التجاري»' in msg and 'من قبل' in again
-    assert 'السجل التجاري' in listing and 'ناقص' in listing and 'تفويض فسح' in listing
-    assert row and bytes(row['data']).startswith(b'%PDF') and f'/office/docs/{row["id"]}' in link
+        for content,sender in zip(data,(owner,owner,other,owner)):
+            ids.append(sd.save(sender,'same.pdf','application/pdf',content,preserve=True))
+        a,b,c,bad=ids
+        assert c not in [r['id'] for r in cd.recent(owner)]
+        with pytest.raises(ValueError):
+            cd.save(owner,mada,'commercial_registration',name='same.pdf')
+        with pytest.raises(ValueError):
+            cd.save(owner,mada,'commercial_registration',source_id=c)
+        assert 'لم تُحفظ' in cd.save_recent(owner,mada)
+        token=cd.SOURCE_IDS.set((a,))
+        try:
+            with pytest.raises(ValueError):
+                cd.save(owner,mada,'commercial_registration',source_id=b)
+            saved=cd.save(owner,'مدى التطوير','commercial_registration')
+        finally:
+            cd.SOURCE_IDS.reset(token)
+        assert 'حفظت' in saved
+        row=cd.find(mada,'commercial_registration')
+        assert bytes(row['data']) == list(data)[0]
+        assert hashlib.sha256(bytes(row['data'])).hexdigest() == row['sha256']
+        assert '/office/docs/' in cd.send(mada,'commercial_registration',None)
+        assert 'محفوظ من قبل' in cd.save(owner,mada,source_id=a)
+        assert 'لم يُؤرشف' in cd.save(owner,different,source_id=b)
+        assert 'لم يُؤرشف' in cd.save(owner,mada,doc_type='commercial_registration',source_id=b)
+        assert 'لم يُؤرشف' in cd.save(owner,mada,source_id=bad)
+        assert 'حفظت' in cd.save_recent(owner,mada,source_ids=[b])
+        with db() as conn:
+            assert conn.execute('SELECT COUNT(*) n FROM client_documents WHERE sha256=ANY(%s)',
+                                 ([hashlib.sha256(v).hexdigest() for v in data],)).fetchone()['n']==2
+            pending=conn.execute('SELECT status,data FROM client_document_intake WHERE source_id=%s',(bad,)).fetchone()
+            assert pending['status']=='review' and bytes(pending['data'])==list(data)[3]
+        assert str(bad) in cd.pending_text(owner)
+        assert 'ضريبة' in cd.list_text(mada)
+        # Simulate legacy metadata conflict; never update/delete the existing archived row.
+        with db() as conn:
+            conn.execute('UPDATE client_documents SET doc_type=%s WHERE id=%s',('contract',row['id']))
+        assert 'متعارض' in cd.save(owner,mada,source_id=a)
+        with db() as conn:
+            assert conn.execute('SELECT doc_type FROM client_documents WHERE id=%s',(row['id'],)).fetchone()['doc_type']=='contract'
+    finally:
+        # All rows belong only to this disposable local test database.
+        with db() as conn:
+            conn.execute('DELETE FROM client_document_intake WHERE source_id=ANY(%s)',(ids,))
+            conn.execute('DELETE FROM staff_documents WHERE id=ANY(%s)',(ids,))
+            conn.execute('DELETE FROM client_documents WHERE sha256=ANY(%s)',([hashlib.sha256(v).hexdigest() for v in data],))
 
 
-def test_types_and_names():
-    from app import client_documents as cd
-    assert cd.type_of('شهادة الضريبة') == 'vat_certificate' and cd.type_of('العنوان الوطني') == 'national_address'
-    assert cd.key_of('شركة مدى التطوير') == cd.key_of('مدي التطوير')
+def test_single_file_model_call(monkeypatch):
+    import asyncio
+    seen=[]
+    async def fake(row, prompt, max_tokens=900, *, include_companions=True):
+        seen.append((row['id'],include_companions))
+        return result('شركة مدى التطوير','commercial_registration')
+    monkeypatch.setattr(sd,'_ask_model',fake)
+    from app import transport_desk
+    monkeypatch.setattr(transport_desk,'run_async',lambda fn,timeout: asyncio.run(fn()))
+    assert cd.inspect_document({'id':42})['kind']=='commercial_registration'
+    assert seen==[(42,False)]
 
 
-def test_afaq_own_documents_types():
-    from app import client_documents as cd
-    assert cd.type_of('رخصة التخليص') == 'customs_license' and cd.type_of('رخصة النقل') == 'transport_license'
-
-
-def test_links_save_and_open():
+def test_links_preserved():
+    url='https://example.invalid/salma-archive-test'
     try:
-        from app.storage import db
-        from app import client_documents as cd
-        cd.init_links()
-    except Exception as exc:
-        pytest.skip(f'database unavailable: {type(exc).__name__}')
-    url = 'https://www.dpworld.com/test-afaq-link'
-    with db() as c:
-        c.execute('DELETE FROM saved_links WHERE url=%s', (url,))
-    msg = cd.save_link('موانئ دبي', 'هذا الرابط ' + url, actor='المدير')
-    opened = cd.open_link('موانئ دبي')
-    with pytest.raises(ValueError):
-        cd.save_link('x', 'https://x.com/login?password=123')
-    with db() as c:
-        c.execute('DELETE FROM saved_links WHERE url=%s', (url,))
-    assert 'حفظت رابط' in msg and url in opened
-
-
-def test_office_sees_files_sent_on_whatsapp(monkeypatch):
-    from app import client_documents as _cd
-    monkeypatch.setattr(_cd, 'details', lambda row: ('', None))
-    try:
-        from app.storage import db
-        from app import client_documents as cd, staff_documents
-        staff_documents.init(); cd.init()
-    except Exception as exc:
-        pytest.skip(f'database unavailable: {type(exc).__name__}')
-    monkeypatch.setenv('WHATSAPP_COMMAND_OWNER', '966500009991')
-    with db() as c:
-        c.execute("DELETE FROM staff_documents WHERE sender='966500009991'")
-        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةسلة%%'")
-    staff_documents.save('+966500009991', 'سجل سلة الرحائب.pdf', 'application/pdf', b'%PDF-1.4 salla %%EOF')
-    inbox = cd.inbox_text('office:42')
-    msg = cd.save('office:42', 'سلة الرحائب تجربةسلة', 'سجل تجاري', name='سجل سلة')
-    with db() as c:
-        c.execute("DELETE FROM staff_documents WHERE sender='966500009991'")
-        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةسلة%%'")
-    assert 'سجل سلة الرحائب.pdf' in inbox and 'حفظت' in msg
-
-
-def test_save_recent_classifies_unnamed_files(monkeypatch):
-    from app import client_documents as _cd
-    monkeypatch.setattr(_cd, 'details', lambda row: ('النوع: شهادة | الرقم: 300000 | الانتهاء: 2027-01-01', '2027-01-01'))
-    try:
-        from app.storage import db
-        from app import client_documents as cd, staff_documents
-        staff_documents.init(); cd.init()
-    except Exception as exc:
-        pytest.skip(f'database unavailable: {type(exc).__name__}')
-    owner = 'office:test-sr'
-    monkeypatch.setattr(cd, '_pdf_text', lambda data: 'شهادة تسجيل في ضريبة القيمة المضافة' if b'vat' in data else 'إثبات عنوان العنوان الوطني')
-    with db() as c:
-        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةحفظ%%'")
-        c.execute("DELETE FROM staff_documents WHERE sender LIKE 'office:%%' OR sender='966500009992'")
-    staff_documents.save(owner, '', 'application/pdf', b'%PDF-1.4 vat %%EOF')
-    staff_documents.save(owner, '', 'application/pdf', b'%PDF-1.4 addr %%EOF')
-    msg = cd.save_recent(owner, 'سلة الرحائب تجربةحفظ')
-    again = cd.save_recent(owner, 'سلة الرحائب تجربةحفظ')
-    with db() as c:
-        c.execute("DELETE FROM client_documents WHERE company LIKE '%%تجربةحفظ%%'")
-        c.execute("DELETE FROM staff_documents WHERE sender=%s", (owner,))
-    assert 'شهادة ضريبة القيمة المضافة' in msg and 'العنوان الوطني' in msg and 'حفظت' in msg and 'الرقم: 300000' in msg
-    assert 'محفوظ من قبل' in again
+        assert 'حفظت رابط' in cd.save_link('رابط تجريبي',url)
+        assert url in cd.open_link('رابط تجريبي')
+        with pytest.raises(ValueError):
+            cd.save_link('secret',url+'?password=123')
+    finally:
+        with db() as conn:
+            conn.execute('DELETE FROM saved_links WHERE url=%s',(url,))

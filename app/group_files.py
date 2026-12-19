@@ -71,11 +71,16 @@ def after(tid):
     resume = json.loads(ask['resume_json']) if ask else {}
     group = (params.get('groups') or [''])[0]
     owner = resume.get('owner')
-    names = []
+    names, source_ids = [], []
     for f in files:
         if f['mime'] in KINDS and owner:
-            staff_documents.save(owner, f['name'], f['mime'], bytes(f['data']))
-            names.append(f['name'])
+            doc_id = staff_documents.save(owner, f['name'], f['mime'], bytes(f['data']), **({'preserve': True} if resume.get('key') == 'archive' else {}))
+            if doc_id:
+                names.append(f['name'])
+                if resume.get('key') == 'archive':
+                    from app import client_documents
+                    client_documents.stage(staff_documents.by_id(doc_id))
+                    source_ids.append(doc_id)
     chat_text = _messages(raw, group)
     if not names and not chat_text:
         reply = (f'⚠️ ما لقيت ملفات أقدر أنزلها من قروب «{group}» في آخر رسائله. تأكد أن القروب مفتوح في واتساب الوكيل على جهاز '
@@ -85,12 +90,15 @@ def after(tid):
         prompt = str(resume.get('text') or '')
         if chat_text:
             prompt += f'\n\n[آخر رسائل «{group}» في واتساب الوكيل كما قرأها جهاز العمل (الأقدم أولًا):\n{chat_text}\n]'
-        if names:
+        if source_ids:
+            prompt += '\n[مستندات القروب الحالية بأرقام الاستلام: ' + '، '.join(map(str,source_ids)) + '. استخدم client_docs لهذه الأرقام فقط.]'
+        elif names:
             prompt += (f'\n\n[جمع جهاز العمل من «{group}» هذه الملفات وحفظها كأنك أرسلتها الآن: ' + '، '.join(names) +
                        '. اقرأها بـ ask_document (name = اسم الملف) وdocuments_total.]')
         prompt += '\n[نفّذ الطلب كاملًا بما وصلك: لخص المطلوب والمتابعات، وسجل ما يخص قسمك. لا ترسل شيئًا لأي عميل.]'
         chat = tuple(resume['chat']) if resume.get('chat') else None
-        reply = virtual_office.ask(resume.get('key') or 'finance', prompt, resume.get('author') or 'المدير', owner=owner, chat=chat)
+        archive_args = {'source_ids': tuple(source_ids)} if resume.get('key') == 'archive' else {}
+        reply = virtual_office.ask(resume.get('key') or 'finance', prompt, resume.get('author') or 'المدير', owner=owner, chat=chat, **archive_args)
     try:
         from app.transport_desk import run_async
         run_async(lambda: owner_briefing.deliver(reply), timeout=60)
@@ -120,3 +128,4 @@ def failed(tid, error=''):
         print('GROUP_FILES_DELIVER', type(exc).__name__, str(exc)[:120], flush=True)
     print('GROUP_FILES_FAILED', tid, group, reason[:120], flush=True)
     return reply
+
