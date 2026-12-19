@@ -403,6 +403,16 @@ def customer_declaration_status(sender):
 BURST_REPLIES, BURST_MINUTES = 4, 10
 
 
+def _has_voice(payload):
+    """True when a job payload (dict or JSON text) carries a voice note / audio attachment."""
+    try:
+        data = json.loads(payload) if isinstance(payload, str) else (payload or {})
+        return any(isinstance(a, dict) and str(a.get('kind') or a.get('type') or '').lower() in ('audio', 'voice')
+                   for a in (data.get('attachments') or []))
+    except Exception:
+        return False
+
+
 def reply_burst(job):
     """True when this number already got BURST_REPLIES sent replies in the last BURST_MINUTES (a bot-to-bot loop)."""
     import os
@@ -420,7 +430,16 @@ def reply_burst(job):
             row = c.execute("""SELECT COUNT(*) AS n FROM whatsapp_agent_jobs WHERE account_id=%s AND sender=%s AND id<>%s
                 AND status='sent' AND completed_at > NOW() - make_interval(mins => %s)""",
                             (job['account_id'], job['sender'], job['id'], BURST_MINUTES)).fetchone()
-        return int(row['n'] if isinstance(row, dict) else row[0]) >= BURST_REPLIES
+            if int(row['n'] if isinstance(row, dict) else row[0]) < BURST_REPLIES:
+                return False
+            # 18 Dec 2026: a customer (…9533) sent four voice notes in three minutes; after four answers the guard
+            # treated him as a bot and his next notes went unanswered. Bots never send voice notes: a sender who sent
+            # one in the burst window is a person and keeps getting replies.
+            if _has_voice(job.get('payload')):
+                return False
+            recent = c.execute("""SELECT payload FROM whatsapp_agent_jobs WHERE account_id=%s AND sender=%s
+                AND created_at > NOW() - make_interval(mins => %s)""", (job['account_id'], job['sender'], BURST_MINUTES)).fetchall()
+        return not any(_has_voice(r['payload'] if isinstance(r, dict) else r[0]) for r in recent)
     except Exception as exc:
         print('WA_AGENT_BURST_CHECK', type(exc).__name__, str(exc)[:120], flush=True)
         return False
