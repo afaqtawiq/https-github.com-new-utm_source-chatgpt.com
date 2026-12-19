@@ -249,7 +249,8 @@ async def _ask_model(row, prompt, max_tokens=900, *, include_companions=True):
 
 
 async def answer(row, question, *, include_companions=True):
-    text = await _ask_model(row, ANSWER_PROMPT + str(question)[:1000], max_tokens=3000, include_companions=include_companions)  # long tables were cut at 900
+    text = await _ask_model(row, ANSWER_PROMPT + str(question)[:1000], max_tokens=3000,
+                            **({} if include_companions else {'include_companions': False}))  # long tables were cut at 900
     return ('📄 من الملف ' + (row['filename'] or '') + ':\n').replace(' :', ':') + text
 
 
