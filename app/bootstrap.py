@@ -320,6 +320,9 @@ from app.shipment_tracking import register_worker as register_shipment_tracking
 register_shipment_tracking(app)
 from app.virtual_office import router as virtual_office_router
 app.include_router(virtual_office_router)
+from app import secretary_requests
+app.include_router(secretary_requests.router)
+secretary_requests.register_worker(app)
 from app import stock_video
 stock_video.init()
 stock_video.resume_interrupted()

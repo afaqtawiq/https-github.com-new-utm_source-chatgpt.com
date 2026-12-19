@@ -61,6 +61,14 @@ async def internal_reply(c, payload, sender, context):
             or video_index(message) is not None):
         return None
     text = str(message.get('text') or '').strip()
+    from app import secretary_requests
+    if secretary_requests.parse(text) is not None:
+        member = context['member']
+        reply = secretary_requests.handle(c, text, 'whatsapp:' + sender, member.get('name'),
+                                          'واتساب داخلي', 'whatsapp:' + str(payload['id']),
+                                          manager=member.get('manager') is True)
+        if reply is not None:
+            return audit(c, payload, sender, reply)
     from app import staff_consult  # «جواب <رقم>: …» answers a customer question the agent asked about (8 Dec 2026)
     consult_reply = await staff_consult.take_answer(text, sender)
     if consult_reply:

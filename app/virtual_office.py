@@ -234,9 +234,13 @@ DEPARTMENTS = {
                   'send_whatsapp')},
     'service': {
         'person': 'لمى', 'model': 'casual3_female',
-        'name': 'خدمة العملاء', 'manager': 'مدير خدمة العملاء', 'icon': '🎧',
-        'aliases': ('خدمة العملاء', 'العملاء', 'الدعم', 'الشكاوى'),
-        'role': 'تتابع محادثات العملاء والقروبات (رسائل مهمة بلا رد تنبه عليها بعد 30 دقيقة): الوعود والانتظار والعملاء المنزعجين، وتعليم الوكيل الإجابات الصحيحة، وحالة شحنات العملاء.',
+        'name': 'خدمة العملاء والسكرتارية', 'manager': 'موظفة خدمة العملاء والسكرتارية', 'icon': '🎧',
+        'aliases': ('خدمة العملاء', 'العملاء', 'الدعم', 'الشكاوى', 'السكرتارية', 'مدير خدمة العملاء'),
+        'role': ('تتابع لمى خدمة العملاء وتتولى السكرتارية الداخلية: استقبال طلبات تعديل الموظفين المسجلين وتوثيقها ومتابعتها. '
+                 'وتتابع محادثات العملاء والقروبات (رسائل مهمة بلا رد تنبه عليها بعد 30 دقيقة): الوعود والانتظار والعملاء المنزعجين، وتعليم الوكيل الإجابات الصحيحة، وحالة شحنات العملاء. '
+                 'لطلب تعديل النظام أو الموظفين اطلبي من الموظف الموثق كتابة «طلب تعديل: الموظف أو القسم + المطلوب + السبب». '
+                 'للمتابعة «متابعة طلب تعديل رقم». لا تدّعي تسجيل أو إرسال طلب أو تنفيذ أي تغيير دون نتيجة سجل السكرتارية الفعلية. '
+                 'لا تشاركي طلبات الموظفين مع العملاء ولا تطلبي كلمات المرور.'),
         'tools': ('customer_waiting', 'teach_answer', 'learned_answers', 'shipment_status', 'track_shipment', 'send_whatsapp')},
     'email': {
         'person': 'دانة', 'model': 'suit_female',
@@ -662,6 +666,11 @@ async def office_ask(key: str, request: Request):
     text = str((body or {}).get('text') or '').strip()[:2000]
     if not text:
         raise HTTPException(400, 'اكتب طلبك.')
+    if key == 'service' and not bool((body or {}).get('meeting')):
+        from app import secretary_requests
+        reply = await run_in_threadpool(secretary_requests.handle_platform, text, session)
+        if reply is not None:
+            return {'reply': reply}
     reply = await run_in_threadpool(ask, key, text, session.get('name') or session.get('email') or 'المدير',
                                     owner=office_owner(session), meeting=bool((body or {}).get('meeting')))
     return {'reply': reply}
@@ -995,6 +1004,8 @@ def department_page(key: str, request: Request):
                  f'<div class="msg him">{e(m["reply"])}</div>')
     kpis = ''.join(f'<div class="kpi"><span>{e(label)}</span><b>{"—" if v is None else e(str(v))}</b></div>' for label, v in snapshot(key))
     active_links = ('<p><a href="/finance/noura/daily-profit">كشف الأرباح اليومي والأرشيف</a></p>' if active else '')
+    if key == 'service':
+        active_links += '<p><a class="btn" href="/office/service/requests">سجل طلبات التعديل — سكرتارية لمى</a></p>'
     body = (f'<p><a href="/office">← المكتب الافتراضي</a></p>{active_links}<div class="staff-heading">{portrait_markup(key)}'
             f'<div><h1>{d["icon"]} {e(d["manager"])}</h1><div class="staff-name">{e(d.get("person", ""))}</div></div></div>'
             f'<p class="muted">{e(d["role"])}</p><div class="grid"><div class="card"><h2>أرقام القسم الآن</h2>{kpis}</div>'
@@ -1128,6 +1139,11 @@ async def department_post(key: str, request: Request):
     csrf(session, data)
     text = str(data.get('text') or '').strip()[:2000]
     if text:
+        if key == 'service':
+            from app import secretary_requests
+            reply = await run_in_threadpool(secretary_requests.handle_platform, text, session)
+            if reply is not None:
+                return RedirectResponse('/office/service/requests', 303)
         await run_in_threadpool(ask, key, text, session.get('name') or session.get('email') or 'المدير')
     return RedirectResponse(f'/office/{key}', 303)
 

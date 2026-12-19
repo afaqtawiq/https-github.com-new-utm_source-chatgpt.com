@@ -113,7 +113,7 @@ def validate(secret):
 
 
 @observe('إرسال البريد الرسمي', 'قبل خادم البريد الرسالة — التسليم غير مؤكد')
-def send(uid, recipient, subject, body, attachment=None, *, in_reply_to=None, references=None, automatic=False, html_body=None, dispatch_check=None):
+def send(uid, recipient, subject, body, attachment=None, *, in_reply_to=None, references=None, automatic=False, html_body=None, dispatch_check=None, internal_notice=False):
     if os.getenv('ENABLE_EXTERNAL_ACTIONS', '0') != '1':
         raise RuntimeError('External actions are disabled')
     msg = EmailMessage()
@@ -159,11 +159,14 @@ def send(uid, recipient, subject, body, attachment=None, *, in_reply_to=None, re
     finally:
         with suppress(Exception):
             client.close()
-    from app.office_mail import record
-    record(recipient, subject, str(msg['Message-ID']))
-    from app import shipment_activity
-    shipment_activity.mail_out(recipient, subject, body,
-                               len([attachment] if isinstance(attachment, tuple) else (attachment or [])))
+    # Internal secretary tickets have their own restricted audit table. Never attach
+    # their text or destination to customer shipment activity or colleague mail routing.
+    if not internal_notice:
+        from app.office_mail import record
+        record(recipient, subject, str(msg['Message-ID']))
+        from app import shipment_activity
+        shipment_activity.mail_out(recipient, subject, body,
+                                   len([attachment] if isinstance(attachment, tuple) else (attachment or [])))
     return str(msg['Message-ID'])
 
 

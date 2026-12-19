@@ -192,6 +192,7 @@ jobs:
       - run: python tests/shipment_tracking_acceptance.py
         env:
           AFAAQ_TEST_DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/afaaq_test
+      - run: python -m pytest tests/test_secretary_requests.py -q
       - run: python tests/virtual_office_acceptance.py
         env:
           AFAAQ_TEST_DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/afaaq_test
