@@ -385,10 +385,17 @@ def create_task(kind, params, actor=''):
         params['documents'] = [d for d in (params.get('documents') or []) if isinstance(d, dict)
                                and re.fullmatch(r'[0-9a-f-]{36}', str(d.get('doc_id') or ''))][:6]
     if kind == 'wa_group_post':
+        expected_jid = str(params.get('expected_group_jid') or '')
         audio = str(params.get('audio_b64') or '')
         doc, doc_name = str(params.get('file_b64') or ''), str(params.get('file_name') or '')
         params = {'group': str(params.get('group') or 'المحاسبة')[:60], 'text': str(params.get('text') or '')[:3800],
                   'purpose': str(params.get('purpose') or '')[:20]}
+        if expected_jid:
+            if not re.fullmatch(r'\d+(?:-\d+)?@g\.us', expected_jid):
+                return None, 'معرف قروب غير صالح.'
+            params['expected_group_jid'] = expected_jid
+        if params['purpose'] == 'secretary_group' and not expected_jid:
+            return None, 'يلزم توثيق معرف قروب السكرتارية.'
         if doc and re.fullmatch(r'[A-Za-z0-9+/=]{100,4000000}', doc):  # a PDF statement, sent alone (owner 16 Dec 2026)
             params['file_b64'] = doc
             params['file_name'] = re.sub(r'[^\w.\- \u0600-\u06FF]', '', doc_name)[:80] or 'statement.pdf'
@@ -538,11 +545,12 @@ def claim(request: Request):
             WHERE status='queued' AND kind LIKE 'saber%%' AND created_at<NOW()-INTERVAL '30 minutes'""", (utcnow(),))
         task = c.execute("""UPDATE runner_tasks SET status='running',device_id=%s,started_at=%s,offline_alerted=FALSE WHERE id=(
             SELECT id FROM runner_tasks WHERE status='queued'
+            AND (%s OR params_json NOT LIKE '%%"expected_group_jid"%%')
             ORDER BY (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
                      (kind LIKE 'saber%%') DESC,
                      (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
-                         (device['id'], utcnow())).fetchone()
+                         (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
     if not task:
         return {'task': None}
     params = json.loads(task['params_json'])
@@ -726,7 +734,7 @@ async def finish(tid: int, request: Request):
         p = json.loads(task.get('params_json') or '{}')
         # Owner (23 Nov 2026): «أوقف الإزعاج — رسالة واحدة تكفي». Batch reads report once (batch summary); the same
         # failure is reported once per 30 minutes with a count, not one WhatsApp per task.
-        if not auto and not p.get('batch') and not p.get('bill') and should_notify(task['kind'], status, body):
+        if not auto and p.get('purpose') != 'secretary_group' and not p.get('batch') and not p.get('bill') and should_notify(task['kind'], status, body):
             asyncio.get_running_loop().create_task(deliver(task_text(tid)))
     except Exception:
         pass
@@ -769,10 +777,20 @@ async def finish(tid: int, request: Request):
             g in ('افاق طويق الادارة والمحاسبة', 'آفاق طويق الإدارة والمحاسبة')
             for g in json.loads(task['params_json'] or '{}').get('groups') or []):
         print('MGMT_GROUP_READ_FINISH', tid, status, flush=True)
+    if task['kind'] == 'wa_group_post' and json.loads(task['params_json'] or '{}').get('purpose') == 'secretary_group':
+        from app import secretary_group
+        with db() as c:
+            secretary_group.init(c)
+            c.execute("UPDATE secretary_group_outbox SET state=%s WHERE task_id=%s",
+                      ('posted' if status == 'done' else 'uncertain', tid))
+        print('SECRETARY_GROUP_POST_RESULT', tid, status, flush=True)
     if task['kind'] == 'wa_group_post' and status != 'done':
         import threading
         p = json.loads(task['params_json'] or '{}')
-        if p.get('purpose') in ('shadrisi_rate', 'amjad'):  # أمجد's rate question / group answer: nothing to fall back to
+        if p.get('purpose') == 'secretary_group':
+            # Never expose group notices privately or retry an ambiguous post.
+            print('SECRETARY_GROUP_POST_UNCONFIRMED', tid, status, flush=True)
+        elif p.get('purpose') in ('shadrisi_rate', 'amjad'):  # أمجد's rate question / group answer: nothing to fall back to
             pass
         elif p.get('purpose') == 'shadrisi':  # أمجد's statement: a short alert to the owner, not the PDF
             from app import shadrisi_exchange

@@ -381,7 +381,7 @@ def post(text, kind='notice', group=None, purpose=''):
 
 def fallback(params):
     """A group post failed: send the same text privately (thread context)."""
-    if (params or {}).get('purpose') == WEB_REPLY_PURPOSE:
+    if (params or {}).get('purpose') in (WEB_REPLY_PURPOSE, 'secretary_group'):
         return
     try:
         asyncio.run(notify(str((params or {}).get('text') or ''), allow_group=False))
@@ -392,6 +392,10 @@ def fallback(params):
 async def notify(text, allow_group=True):
     """A manager notice: in the group through WhatsApp Web when the work computer is on; otherwise to the members
     privately (owner excluded). True if it was handed over."""
+    from app import secretary_group
+    if secretary_group.enabled():
+        from starlette.concurrency import run_in_threadpool
+        return await run_in_threadpool(secretary_group.notice, text)
     if allow_group and members():
         from starlette.concurrency import run_in_threadpool
         if await run_in_threadpool(post, text):

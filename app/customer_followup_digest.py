@@ -74,6 +74,16 @@ async def deliver_morning(base_text, today):
     if not original.enabled():
         return 'disabled'
     conf = configuration()
+    from app import secretary_group
+    if secretary_group.enabled():
+        # The proprietor delegated the management briefing to the verified group.
+        text = base_text
+        if conf['enabled']:
+            try:
+                text += '\n\n📌 متابعة العملاء والفرص\n' + await run_in_threadpool(summary, today)
+            except Exception:
+                pass
+        return await original.send_now(text)
     if not conf['enabled']:
         return await original.deliver(base_text)
     if not conf['owner_matches_verified_recipient'] or not conf['account']:

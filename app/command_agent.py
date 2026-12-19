@@ -1029,8 +1029,8 @@ def _noura_active():
 
 
 def _noura_private():
-    from app import mgmt_group
-    return _member().get('manager') and not mgmt_group.IN_GROUP.get()
+    from app import mgmt_group, secretary_group
+    return _member().get('manager') and (not mgmt_group.IN_GROUP.get() or secretary_group.AUTHORIZED.get())
 
 
 def tool_daily_profit(c, a):
@@ -1387,6 +1387,10 @@ def tool_customer_care(c, a):
 def _pdf_chat():
     """Where statement PDFs go: the WhatsApp chat of the request, or — when asked from the virtual office web page —
     the owner's own WhatsApp chat with the agent (owner, 2 Dec 2026: «ليش المحاسبة ما ترسل الملف PDF مباشرة»)."""
+    from app import secretary_group
+    if secretary_group.AUTHORIZED.get():
+        # This principal is not a telephone number; never route group PDFs to a private chat.
+        return None
     chat = CHAT.get()
     if not chat:
         return None
@@ -2331,7 +2335,13 @@ def run_agent(c, raw):
         except Exception:
             turns = []
     from app import mgmt_group
-    if mgmt_group.IN_GROUP.get():
+    from app import secretary_group
+    if secretary_group.AUTHORIZED.get():
+        system += ('\nالطلب وارد من قروب سكرتارية آفاق طويق الموثق؛ المالك فوض القروب بصلاحيات الإدارة التشغيلية. '
+                   'رد داخل القروب فقط، ولا تمنح عضوًا صلاحية شخصية بسبب عضويته. '
+                   'أبقِ تأكيدات التنفيذ ورموزها في هذا القروب، واحترم منع حذف الأرشيف من القروب '
+                   'وحماية كلمات المرور ورموز الدخول. لا تدّع تنفيذ تغييرات النظام؛ سجل الطلب عبر لمى.')
+    elif mgmt_group.IN_GROUP.get():
         system += '\\n' + mgmt_group.GROUP_REPLY_GUIDANCE
     if office_conversation.GUIDANCE not in system:
         system += office_conversation.GUIDANCE
