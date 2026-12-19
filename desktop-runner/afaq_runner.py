@@ -123,7 +123,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -638,6 +638,14 @@ class Task:
             self.wait(page, 2.5)
             if not self.wa_open_chat(page, group):
                 raise ValueError('ما لقيت قروب «' + group + '» في واتساب ويب.')
+        expected = str(self.params.get('expected_group_jid') or '')
+        if expected:
+            # Match stable WhatsApp group identity in the actual open chat, not a title or preview.
+            header = page.locator('#main header').first.inner_text(timeout=5000).split('\n')[0].strip()
+            seen = {m.group(1) for item in page.evaluate(self.WA_READ_JS) or []
+                    if (m := re.fullmatch(r'(?:true|false)_(\d+(?:-\d+)?@g\.us)_[^_]+(?:_.*)?', str(item.get('id') or '')))}
+            if header != group or seen != {expected}:
+                raise ValueError('لم يتم التحقق من هوية قروب السكرتارية على واتساب؛ لم تُرسل رسالة.')
         if doc:  # owner, 16 Dec 2026: أمجد sends the statement as a PDF only — no text
             self.wa_send_file(page, doc, str(self.params.get('file_name') or 'statement.pdf'))
             self.step('📎 أرسلت ملف الكشف PDF في القروب')

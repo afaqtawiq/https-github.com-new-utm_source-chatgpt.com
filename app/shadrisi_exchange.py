@@ -43,6 +43,11 @@ WATCH_GROUPS = ('Abid', 'A bid')  # the group is «Abid fast / Afaq twiq»
 STATEMENT_GROUP = 'حسابات تحاويل الشدريسي'
 
 
+def statement_target():
+    from app import secretary_group
+    return secretary_group.TITLE if secretary_group.enabled() else STATEMENT_GROUP
+
+
 def _fold(text):
     text = re.sub(r'[ً-ٰٟـ]', '', str(text or ''))
     return text.translate(str.maketrans('أإآىة', 'ااايه'))
@@ -885,8 +890,8 @@ def prepare_send(month_text, make_code):
     if not (s['sales'] or s['payments'] or s['transfers']):
         return body
     warning = body.split('\n', 1)[0] + '\n' if body.startswith('⚠️') else ''
-    code = make_code({'tool': 'shadrisi_send', 'month': s['month'], 'group': STATEMENT_GROUP})
-    return warning + f"📤 كشف الشدريسي لشهر {s['month']} جاهز PDF لقروب «{STATEMENT_GROUP}».\nللإرسال اكتب: نفذ {code}"
+    code = make_code({'tool': 'shadrisi_send', 'month': s['month'], 'group': statement_target()})
+    return warning + f"📤 كشف الشدريسي لشهر {s['month']} جاهز PDF لقروب «{statement_target()}».\nللإرسال اكتب: نفذ {code}"
 
 
 def post_to_group(s):
@@ -895,6 +900,11 @@ def post_to_group(s):
     from app import agent_runner
     import base64
     # Owner, 16 Dec 2026: «أمجد يرسل كشف الحساب PDF فقط للقروب وما يرسل الكشف كتابة».
+    from app import secretary_group
+    if secretary_group.enabled():
+        tid = secretary_group.post(file_name=f"كشف الشدريسي {s['month']}.pdf",
+            file_b64=base64.b64encode(pdf(s)).decode())
+        return tid, '' if tid else 'قروب السكرتارية لم يُتحقق منه بعد؛ لم يُرسل الكشف.'
     tid, err = agent_runner.create_task('wa_group_post', {
         'group': STATEMENT_GROUP, 'text': '', 'purpose': 'shadrisi', 'file_name': f"كشف الشدريسي {s['month']}.pdf",
         'file_b64': base64.b64encode(pdf(s)).decode()}, 'تلقائي')
@@ -921,7 +931,7 @@ def execute(action):
     tid, err = post_to_group(s)
     if not tid:
         return f"⚠️ ما قدرت أجهز إرسال الكشف للقروب ({err}). ما أُرسل شيء."
-    return (f"✅ أمجد بيرسل كشف الشدريسي لشهر {s['month']} PDF في قروب «{STATEMENT_GROUP}» من واتساب ويب على جهاز العمل (مهمة {tid}). "
+    return (f"✅ أمجد بيرسل كشف الشدريسي لشهر {s['month']} PDF في قروب «{statement_target()}» من واتساب ويب على جهاز العمل (مهمة {tid}). "
             'إذا ما قدر، يوصلك تنبيه.')
 
 
@@ -966,7 +976,11 @@ def request_read(force=False):
     if busy:
         return None
     from app.amjad_replies import REPLY_GROUPS
-    tid, _ = agent_runner.create_task('wa_group_read', {'groups': list(READ_GROUPS) + list(WATCH_GROUPS),
+    from app import secretary_group
+    groups = list(READ_GROUPS) + list(WATCH_GROUPS)
+    if secretary_group.enabled():
+        groups = [secretary_group.TITLE if g == secretary_group.FORMER else g for g in groups]
+    tid, _ = agent_runner.create_task('wa_group_read', {'groups': groups,
                                                         'voice_groups': list(REPLY_GROUPS)}, 'تلقائي')
     return tid
 
@@ -1053,7 +1067,7 @@ def read_picture(b64):
 
 def after_read(tid):
     """A finished WhatsApp Web read: store the messages as group messages (once each), then record the entries."""
-    from app import group_watch, mgmt_group
+    from app import group_watch, mgmt_group, secretary_group
     from app.storage import db
     try:
         with db() as c:
@@ -1069,10 +1083,13 @@ def after_read(tid):
         replies = []
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
+            secretariat = secretary_group.is_target(name) and (every or any(
+                secretary_group.is_target(g) for g in params.get('groups') or []))
+            jid = secretary_group.observe(name, g.get('messages') or []) if secretariat else None
             work = any(w in name for w in READ_GROUPS)
             management = mgmt_group.enabled() and mgmt_group.is_mgmt(name) and (every or any(
                 mgmt_group.is_mgmt(g) for g in params.get('groups') or []))
-            if not work and not every and not management and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
+            if not work and not every and not management and not secretariat and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
                 continue  # only the work groups asked for (14 Dec 2026: a chat preview matched)
             if work:
                 try:  # أمجد answers new messages of the transfers accounts group (owner, 15 Dec 2026)
@@ -1105,6 +1122,8 @@ def after_read(tid):
                 ref = f"rf:{tid}:{m['file']}" if m.get('file') else ''  # a document the work computer downloaded
                 new += bool(group_watch.store('waweb', 'waweb:' + name, name, mid, 'outgoing' if mine else 'incoming', '',
                                               who, body, int(m.get('media') or 0), at, ref))
+                if jid:
+                    secretary_group.receive(jid, mid, body, management_message_time(m.get('meta')), who)
                 if management and mgmt_group.web_request(body):
                     when = management_message_time(m.get('meta'))
                     # A benign presence check, and only the latest visible message, can be answered once
