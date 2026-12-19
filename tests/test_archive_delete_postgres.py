@@ -2,14 +2,20 @@
 import re
 import uuid
 import hashlib
-
-from app import command_agent as ca, client_documents as cd, virtual_office as vo, mgmt_group
-from app.storage import db, init_db
-from app.team import ROLE
+import os
+import pytest
 
 
 def test_deleted_only_after_explicit_owner_approval(monkeypatch):
+    url = os.getenv('OFFICE_ARCHIVE_TEST_URL')
+    if not url:
+        pytest.skip('isolated OFFICE_ARCHIVE_TEST_URL required')
+    monkeypatch.setenv('DATABASE_URL', url)
+    monkeypatch.setenv('NOURA_ACCOUNTS_ENABLED', '0')
+    from app.storage import db, init_db
     init_db('archive-delete-test@example.invalid', 'isolated-test-password')
+    from app import command_agent as ca, client_documents as cd, virtual_office as vo, mgmt_group
+    from app.team import ROLE
     cd.init()
     company = 'شركة اختبار حذف ' + uuid.uuid4().hex
     ck = cd.key_of(company)

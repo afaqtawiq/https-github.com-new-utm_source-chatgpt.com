@@ -92,7 +92,7 @@ def test_office_preserves_codes_and_constraints_when_text_is_long():
     assert len(request) <= 7000
 
 
-def test_office_policy_adds_understanding_without_changing_department_tools(monkeypatch):
+def test_office_policy_preserves_dept_tools_and_shared_archive_permission(monkeypatch):
     from app import virtual_office as vo
     monkeypatch.setattr(vo, 'snapshot_text', lambda key: 'أرقام اختبار')
     monkeypatch.setenv('NOURA_ACCOUNTS_ENABLED', '0')
@@ -100,12 +100,12 @@ def test_office_policy_adds_understanding_without_changing_department_tools(monk
     for key, dept in vo.DEPARTMENTS.items():
         scope = vo.scope(key)
         # only Noura (finance) may also prepare a message for the management group (16 Dec 2026)
-        extra = {'send_management_group'} if key == 'finance' else set()
+        extra = {'archive_delete'} | ({'send_management_group'} if key == 'finance' else set())
         if key == 'saber':
             # Sara must not inherit generic write/search tools or finance privileges.
             expected = {'saber_device', 'saber_workbench', 'saber_certificate', 'tariff',
                         'import_requirements', 'team_documents', 'ask_document', 'group_files',
-                        'shipment_file', 'ask_colleague', 'office_report'}
+                        'shipment_file', 'ask_colleague', 'office_report', 'archive_delete'}
             assert expected <= available
             assert scope['tools'] == expected
         else:

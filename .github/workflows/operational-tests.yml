@@ -34,7 +34,7 @@ jobs:
       - name: Office archive deletion (offline and isolated PostgreSQL)
         run: python -m pytest tests/test_office_archive_delete.py tests/test_archive_delete_postgres.py -q
         env:
-          DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/afaaq_test
+          OFFICE_ARCHIVE_TEST_URL: postgresql://postgres:local-ci-only@localhost:5432/afaaq_test
       - name: Noura cutover (isolated synthetic PostgreSQL)
         run: python -m unittest discover -s tests -p test_noura_accounts.py -v
         env:
