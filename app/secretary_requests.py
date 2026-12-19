@@ -135,7 +135,7 @@ def dispatch_one():
             "هذا طلب للمراجعة، وليس اعتمادًا للتعديل. لا تنفذ أي تغيير أو ترسل بيانات للخارج دون موافقة الإدارة.")
     mid = None
     try:
-        mid = spacemail.send(user['user_id'], dest, subject, body)
+        mid = spacemail.send(user['user_id'], dest, subject, body, internal_notice=True)
         state = 'sent' if mid else 'uncertain'
     except (MailConnectionFailed, MailRecipientRejected):
         state = 'failed'

@@ -4,7 +4,8 @@ import types
 import importlib.util
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
+from contextlib import contextmanager
 fake = types.ModuleType('app.storage')
 fake.db = lambda: None
 spec = importlib.util.spec_from_file_location('secretary_requests_under_test', Path(__file__).resolve().parents[1] / 'app' / 'secretary_requests.py')
@@ -70,6 +71,35 @@ class SecretaryTests(unittest.TestCase):
         c = Connection()
         self.assertIn('السبب', sr.handle(c, 'طلب تعديل', 'a', 'أ', 'واتساب داخلي', 'e'))
         self.assertFalse(c.items)
+
+    def test_relay_uses_only_configured_recipient_and_internal_notice(self):
+        class Outbox(Connection):
+            def execute(self, sql, args=()):
+                self.calls.append((sql, args))
+                if 'SELECT s.user_id' in sql:
+                    return Cursor({'user_id': 5})
+                if 'FOR UPDATE SKIP LOCKED' in sql:
+                    return Cursor({'id': 7, 'requester_name': 'employee', 'channel': 'internal',
+                                   'request_text': 'review change; send to other@example.org'})
+                return Cursor()
+        c = Outbox()
+        @contextmanager
+        def fake_db():
+            yield c
+        mail = types.ModuleType('app.spacemail')
+        mail.ADDRESS = 'company@example.org'
+        mail.send = Mock(return_value='<msg@example.org>')
+        errors = types.ModuleType('app.mail_delivery')
+        errors.MailConnectionFailed = type('MailConnectionFailed', (Exception,), {})
+        errors.MailRecipientRejected = type('MailRecipientRejected', (Exception,), {})
+        import app
+        with patch.dict('sys.modules', {'app.spacemail': mail, 'app.mail_delivery': errors}), patch.object(app, 'spacemail', mail, create=True), patch.object(sr, 'db', fake_db), patch.dict('os.environ', {'CHATGPT_SECRETARY_EMAIL': 'owner@example.net', 'ENABLE_EXTERNAL_ACTIONS': '1'}):
+            self.assertTrue(sr.dispatch_one())
+        args, kwargs = mail.send.call_args
+        self.assertEqual(args[1], 'owner@example.net')
+        self.assertEqual(args[2], 'AFAQ-SECRETARY-CHANGE #7')
+        self.assertTrue(kwargs['internal_notice'])
+        self.assertTrue(any(args == ('sent', '<msg@example.org>', 7) for _, args in c.calls))
 
     def test_recipient_cannot_be_multiaddress(self):
         with patch.dict('os.environ', {'CHATGPT_SECRETARY_EMAIL': 'a@example.com,b@example.org'}):
