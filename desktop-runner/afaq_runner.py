@@ -701,13 +701,14 @@ class Task:
             # An expansion in the last poll may already have exposed the body.
             final_rows = page.evaluate(self.WA_ROWS_JS) or []
             if not self.wa_posted(lines, before, final_rows):
-                candidates = self.wa_new_outgoing(before, final_rows)
-                expected = self.wa_expected(lines)
-                exact = sum(self.wa_normalize(r.get('text')) in expected for r in final_rows
-                            if r.get('id') not in before)
-                self.step('WA_CONFIRM_DIAG new_rows=%d outgoing=%d exact_text=%d collapsed=%d' % (
-                    sum(r.get('id') not in before for r in final_rows), len(candidates), exact,
-                    sum(bool(r.get('collapsed')) for r in candidates)), False)
+                if secretary:
+                    candidates = self.wa_new_outgoing(before, final_rows)
+                    expected = self.wa_expected(lines)
+                    exact = sum(self.wa_normalize(r.get('text')) in expected for r in final_rows
+                                if r.get('id') not in before)
+                    self.step('WA_CONFIRM_DIAG new_rows=%d outgoing=%d exact_text=%d collapsed=%d' % (
+                        sum(r.get('id') not in before for r in final_rows), len(candidates), exact,
+                        sum(bool(r.get('collapsed')) for r in candidates)), False)
                 raise ValueError('كتبت الرسالة لكن تعذّر تأكيد ظهورها في القروب؛ تحقّق قبل إعادة الإرسال.')
         self.step('✍️ كتبت رسالة المكتب في القروب')
         return True
