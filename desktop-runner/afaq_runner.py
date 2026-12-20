@@ -21,6 +21,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -3047,6 +3048,55 @@ def start_chrome():
     return False
 
 
+RESTART_AFTER_UPDATE = 75
+SUPERVISED = 'AFAQ_RUNNER_SUPERVISED'
+
+
+def supervise_windows_runner():
+    """Keep start.cmd waiting on a stable parent, including across updates.
+
+    Windows os.execv can return control to cmd while its replacement process
+    starts (cmd then reaches PAUSE). A child exit code is a reliable handshake.
+    The parent never claims tasks or controls the browser.
+    """
+    env = dict(os.environ)
+    env[SUPERVISED] = '1'
+    args = [sys.executable, os.path.abspath(__file__)] + sys.argv[1:]
+    crashes = 0
+    while True:
+        began = time.monotonic()
+        try:
+            child = subprocess.Popen(args, env=env)
+        except OSError as exc:
+            print('Runner could not start:', type(exc).__name__, flush=True)
+            return 1
+        try:
+            code = child.wait()
+        except KeyboardInterrupt:
+            # Console Ctrl+C is delivered to both processes; let the child exit cleanly.
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.terminate()
+                child.wait()
+            return 0
+        if code == 0:
+            return 0
+        if code == RESTART_AFTER_UPDATE:
+            print('Runner supervisor: update installed; restarting worker.', flush=True)
+            crashes = 0
+            continue
+        # A Windows control-C exit (including signed representation) is intentional.
+        if code in (0xC000013A, -1073741510, 130):
+            return 0
+        crashes = 1 if time.monotonic() - began > 120 else crashes + 1
+        if crashes >= 5:
+            print('Runner stopped after repeated startup errors; inspect this window.', flush=True)
+            return code
+        print('Runner supervisor: worker exited; restarting in 10 seconds.', flush=True)
+        time.sleep(10)
+
+
 def self_update(api):
     """While idle: fetch the latest runner from the system; if it changed and compiles, replace this file and restart."""
     try:
@@ -3190,7 +3240,12 @@ def main():
                 if time.time() - last_check > 15 * 60:
                     last_check = time.time()
                     if self_update(api):
-                        shut(context)
+                        try:
+                            shut(context)
+                        except Exception as exc:
+                            print('Runner: browser cleanup before restart:', type(exc).__name__, flush=True)
+                        if os.name == 'nt' and os.getenv(SUPERVISED) == '1':
+                            return RESTART_AFTER_UPDATE
                         os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:])
                 time.sleep(10)
         shut(context)
@@ -3198,6 +3253,11 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        # Keep the desktop shortcut alive while the worker restarts on Windows.
+        if (os.name == 'nt' and os.getenv(SUPERVISED) != '1'
+                and os.getenv('AFAQ_RUNNER_AUTOMATED') != '1'
+                and not any(arg in sys.argv for arg in ('--reset', '--once', '--headless'))):
+            sys.exit(supervise_windows_runner())
+        sys.exit(main() or 0)
     except KeyboardInterrupt:
         sys.exit(0)
