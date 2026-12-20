@@ -549,6 +549,7 @@ def claim(request: Request):
             ORDER BY (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
                      (kind LIKE 'saber%%') DESC,
+                     (kind='wa_group_read' AND created_by='متابعة تلقائية سكرتارية') DESC,
                      (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
                          (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
     if not task:
@@ -767,6 +768,12 @@ async def finish(tid: int, request: Request):
         from app import group_files  # 15 Dec 2026: a failed collection was silent — the requester waited for nothing
         why = str((body.get('result') or {}).get('error') or (body.get('result') or {}).get('note') or '')[:200]
         threading.Thread(target=group_files.failed, args=(tid, why), daemon=True).start()
+    if task['kind'] == 'wa_group_read' and task.get('created_by') == 'متابعة تلقائية سكرتارية':
+        result = body.get('result') if isinstance(body.get('result'), dict) else {}
+        error = str(result.get('error') or '')
+        reason = ('whatsapp_login_required' if 'غير مسجّل الدخول' in error else
+                  'group_not_found' if 'ما لقيت' in error else 'other' if status != 'done' else 'ok')
+        print('SECRETARY_GROUP_READ_FINISH', tid, status, reason, flush=True)
     if task['kind'] == 'wa_group_read' and status == 'done':
         import threading
         from app import shadrisi_exchange

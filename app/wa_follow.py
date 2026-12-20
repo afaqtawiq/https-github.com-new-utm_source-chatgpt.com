@@ -47,6 +47,27 @@ def management_tick():
     return tid
 
 
+SECRETARY_READ_ACTOR = 'متابعة تلقائية سكرتارية'
+
+
+def secretary_tick():
+    """The renamed group must be read even if it has no unread messages or a finance read is stuck."""
+    from app import agent_runner, mgmt_group, secretary_group
+    if not secretary_group.enabled() or not mgmt_group.runner_online():
+        return None
+    agent_runner.init()
+    with db() as c:
+        busy = c.execute("""SELECT 1 FROM runner_tasks WHERE kind='wa_group_read'
+            AND created_by=%s AND status IN ('queued','running') LIMIT 1""", (SECRETARY_READ_ACTOR,)).fetchone()
+    if busy:
+        return None
+    tid, error = agent_runner.create_task('wa_group_read', {
+        'groups': [secretary_group.TITLE, secretary_group.TITLE.replace('آفاق', 'افاق')]
+    }, SECRETARY_READ_ACTOR)
+    print('SECRETARY_GROUP_READ_QUEUED' if tid else 'SECRETARY_GROUP_READ_QUEUE_FAILED', tid or str(error)[:80], flush=True)
+    return tid
+
+
 def register_worker(app):
     import asyncio
 
@@ -65,6 +86,12 @@ def register_worker(app):
         await asyncio.sleep(15)
         while True:
             try:
+                try:
+                    await asyncio.to_thread(secretary_tick)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    print('SECRETARY_GROUP_READ_ERROR', type(exc).__name__, flush=True)
                 await asyncio.to_thread(management_tick)
             except asyncio.CancelledError:
                 raise

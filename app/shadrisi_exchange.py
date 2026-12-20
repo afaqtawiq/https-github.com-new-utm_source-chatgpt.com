@@ -1080,12 +1080,18 @@ def after_read(tid):
         groups = json.loads(bytes(row['data']).decode('utf-8')) if row else []
         new = 0
         mgmt_read = 0
+        secretary_read = 0
+        secretary_verified = False
+        targeted_secretary = any(secretary_group.is_target(g) for g in params.get('groups') or [])
         replies = []
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
             secretariat = secretary_group.is_target(name) and (every or any(
                 secretary_group.is_target(g) for g in params.get('groups') or []))
             jid = secretary_group.observe(name, g.get('messages') or []) if secretariat else None
+            if secretariat:
+                secretary_read += len(g.get('messages') or [])
+                secretary_verified = secretary_verified or bool(jid)
             work = any(w in name for w in READ_GROUPS)
             management = mgmt_group.enabled() and mgmt_group.is_mgmt(name) and (every or any(
                 mgmt_group.is_mgmt(g) for g in params.get('groups') or []))
@@ -1137,6 +1143,8 @@ def after_read(tid):
                         when = (observed or {}).get('created_at')
                     print('MGMT_GROUP_CANDIDATE', bool(mine), bool(when), flush=True)
                     mgmt_group.note_web_observation(name, mid, body, when, mine)
+        if targeted_secretary or secretary_read:
+            print('SECRETARY_GROUP_READ_RESULT', tid, 'messages', secretary_read, 'verified', secretary_verified, flush=True)
         try:
             read, stored = sync()
             print('SHADRISI_READ', tid, new, read, stored, flush=True)
