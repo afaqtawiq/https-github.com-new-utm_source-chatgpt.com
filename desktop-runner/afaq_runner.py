@@ -123,7 +123,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -652,6 +652,13 @@ class Task:
             rows = page.evaluate(self.WA_ROWS_JS) or []
             if header != group or not self.wa_anchor_matches(anchor, rows):
                 raise ValueError('رسالة ربط السكرتارية غير موجودة في القروب المفتوح؛ لم تُرسل رسالة.')
+        secretary = bool(expected or anchor) and self.params.get('purpose') == 'secretary_group'
+        if secretary:
+            # Do not send, overwrite, or erase an operator's existing WhatsApp draft.
+            composer = page.locator('#main footer div[contenteditable="true"]').last
+            if (self.wa_normalize(composer.inner_text(timeout=5000))
+                    or composer.locator('img,video,audio,[data-icon="document"]').count()):
+                raise ValueError('مسودة موجودة في قروب السكرتارية؛ لم تُرسل أو تُحذف. أفرغ خانة الكتابة أولًا.')
         if doc:  # owner, 16 Dec 2026: أمجد sends the statement as a PDF only — no text
             self.wa_send_file(page, doc, str(self.params.get('file_name') or 'statement.pdf'))
             self.step('📎 أرسلت ملف الكشف PDF في القروب')
@@ -669,6 +676,12 @@ class Task:
             if i < len(lines) - 1:
                 page.keyboard.press('Shift+Enter')
         self.wait(page, 0.8)
+        if secretary:
+            if self.wa_normalize(box.inner_text(timeout=5000)) not in self.wa_expected(lines):
+                raise ValueError('نص خانة الكتابة لا يطابق رسالة السكرتارية؛ لم أضغط إرسال.')
+            header = page.locator('#main header').first.inner_text(timeout=5000).split('\n')[0].strip()
+            if header != group or (anchor and not self.wa_anchor_matches(anchor, page.evaluate(self.WA_ROWS_JS) or [])):
+                raise ValueError('تغير القروب قبل الإرسال؛ لم أضغط إرسال.')
         before = {r['id'] for r in page.evaluate(self.WA_ROWS_JS) or []}
         page.keyboard.press('Enter')
         expanded = set()

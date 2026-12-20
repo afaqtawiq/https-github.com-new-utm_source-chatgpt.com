@@ -277,3 +277,31 @@ class SecretaryGroupTest(unittest.TestCase):
         self.assertEqual(params[3:], (sg.PREFLIGHT_BROWSER_CLOSED, sg.PREFLIGHT_BROWSER_CLOSED))
         c.execute.return_value.fetchone.return_value = None
         self.assertFalse(sg.recover_test_preflight(c))
+
+    def test_owner_confirmation_is_exact_one_time_test_only(self):
+        from unittest.mock import MagicMock
+        c = MagicMock()
+        jid = 'anchor:' + sg.sha('id') + ':' + sg.sha('proof')
+        with patch.dict('os.environ', {'SECRETARY_GROUP_OWNER_CONFIRMED_TEST_TASK_ID': ''}):
+            self.assertFalse(sg.accept_owner_confirmed_test(c, jid))
+            c.execute.assert_not_called()
+        with patch.dict('os.environ', {'SECRETARY_GROUP_OWNER_CONFIRMED_TEST_TASK_ID': '3023'}):
+            c.execute.return_value.fetchone.return_value = {'id': 20}
+            self.assertTrue(sg.accept_owner_confirmed_test(c, jid))
+            sql, params = c.execute.call_args.args
+            self.assertIn("o.state='uncertain'", sql)
+            self.assertIn("t.status='failed'", sql)
+            self.assertIn("t.params_json::jsonb->>'expected_group_anchor'=%s", sql)
+            self.assertEqual(params, (3023, sg.TEST_NOTICE, sg.PURPOSE, jid,
+                sg.HEADER + 'تنبيه الإدارة\n' + sg.TEST_NOTICE, sg.UNCERTAIN_CONFIRMATION_ERROR))
+            self.assertFalse(sg.accept_owner_confirmed_test(c, '123@g.us'))
+
+    def test_secretary_drafts_are_guarded_before_send_and_old_runner_blocked(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        runner = (root/'desktop-runner/afaq_runner.py').read_text()
+        method = runner.split('def do_wa_group_post(self):', 1)[1].split('WA_ROWS_JS =', 1)[0]
+        self.assertLess(method.index('مسودة موجودة'), method.index('if doc:'))
+        self.assertLess(method.index('نص خانة الكتابة لا يطابق'), method.index("page.keyboard.press('Enter')"))
+        self.assertIn('X-Afaq-Secretary-Clean', runner)
+        self.assertIn('X-Afaq-Secretary-Clean', (root/'app/agent_runner.py').read_text())

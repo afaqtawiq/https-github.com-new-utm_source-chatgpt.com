@@ -315,6 +315,36 @@ def recover_test_preflight(c):
 
 
 
+UNCERTAIN_CONFIRMATION_ERROR = 'توقفت المهمة: كتبت الرسالة لكن تعذّر تأكيد ظهورها في القروب؛ تحقّق قبل إعادة الإرسال.'
+
+
+def accept_owner_confirmed_test(c, jid):
+    """Recognize an already-delivered test after explicit owner evidence.
+
+    The operator sets the exact task ID only after seeing the test in WhatsApp.
+    Keep the original failed task audit intact, and never use this for a real notice.
+    """
+    task_id = os.getenv('SECRETARY_GROUP_OWNER_CONFIRMED_TEST_TASK_ID', '').strip()
+    if not re.fullmatch(r'[1-9][0-9]{0,17}', task_id) or not ANCHOR_RE.fullmatch(jid):
+        return False
+    row = c.execute("""UPDATE secretary_group_outbox o
+        SET state='posted'
+        FROM runner_tasks t
+        WHERE o.task_id=t.id AND t.id=%s AND o.body=%s AND o.state='uncertain'
+          AND t.kind='wa_group_post' AND t.status='failed'
+          AND t.params_json::jsonb->>'purpose'=%s
+          AND t.params_json::jsonb->>'expected_group_anchor'=%s
+          AND t.params_json::jsonb->>'text'=%s
+          AND NOT (t.params_json::jsonb ? 'file_b64') AND NOT (t.params_json::jsonb ? 'audio_b64')
+          AND EXISTS (SELECT 1 FROM runner_steps s WHERE s.task_id=t.id AND NOT s.ok AND s.text=%s)
+        RETURNING o.id""", (int(task_id), TEST_NOTICE, PURPOSE, jid,
+                            HEADER + 'تنبيه الإدارة\n' + TEST_NOTICE,
+                            UNCERTAIN_CONFIRMATION_ERROR)).fetchone()
+    if row:
+        print('SECRETARY_GROUP_TEST_OWNER_CONFIRMED', task_id, 'visual_evidence', flush=True)
+    return bool(row)
+
+
 def flush(limit=5):
     from app import mgmt_group
     if not enabled() or not mgmt_group.runner_online():
@@ -325,6 +355,7 @@ def flush(limit=5):
             jid = current_jid(c)
             if not jid:
                 break
+            accept_owner_confirmed_test(c, jid)
             recover_test_preflight(c)
             row = c.execute("""SELECT id,body FROM secretary_group_outbox WHERE state='pending'
                 ORDER BY (body=%s) DESC,id LIMIT 1 FOR UPDATE SKIP LOCKED""", (TEST_NOTICE,)).fetchone()

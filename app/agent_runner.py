@@ -552,13 +552,15 @@ def claim(request: Request):
             SELECT id FROM runner_tasks WHERE status='queued'
             AND (%s OR params_json NOT LIKE '%%"expected_group_jid"%%')
             AND (%s OR params_json NOT LIKE '%%"expected_group_anchor"%%')
+            AND (%s OR params_json::jsonb->>'purpose' IS DISTINCT FROM 'secretary_group')
             ORDER BY (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
                      (kind LIKE 'saber%%') DESC,
                      (kind='wa_group_read' AND created_by='متابعة تلقائية سكرتارية') DESC,
                      (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
                          (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
-                          (request.headers.get('X-Afaq-Secretary-Anchor') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
+                          (request.headers.get('X-Afaq-Secretary-Anchor') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
+                          (request.headers.get('X-Afaq-Secretary-Clean') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
     if not task:
         return {'task': None}
     params = json.loads(task['params_json'])
