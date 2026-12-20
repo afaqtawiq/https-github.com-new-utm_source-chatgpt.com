@@ -1129,7 +1129,8 @@ def after_read(tid):
                 new += bool(group_watch.store('waweb', 'waweb:' + name, name, mid, 'outgoing' if mine else 'incoming', '',
                                               who, body, int(m.get('media') or 0), at, ref))
                 if jid:
-                    secretary_group.receive(jid, mid, body, management_message_time(m.get('meta')), who)
+                    secretary_group.receive(jid, mid, body, management_message_time(m.get('meta')), who,
+                                            observed_messages=g.get('messages') or [], strict_read=g.get('secretary_verified_rows') is True)
                 if management and mgmt_group.web_request(body):
                     when = management_message_time(m.get('meta'))
                     # A benign presence check, and only the latest visible message, can be answered once

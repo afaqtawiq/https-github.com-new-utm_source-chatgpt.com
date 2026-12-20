@@ -163,3 +163,100 @@ class SecretaryGroupTest(unittest.TestCase):
         self.assertNotIn('TOKEN123', str(result))
         self.assertNotIn(phrase, str(result))
         self.assertNotIn('private data', str(result))
+
+    def test_owner_proof_bound_to_opaque_message_only(self):
+        from unittest.mock import MagicMock
+        phrase = 'synthetic owner challenge'
+        original = {'id': 'opaqueMessageKeyABC123', 'text': phrase}
+        after = {'id': 'opaqueMessageKeyNEW456', 'text': 'وكيل: تقرير اليوم'}
+        before = {'id': 'opaqueMessageKeyOLD456', 'text': 'وكيل: تقرير سابق'}
+        env = {'SECRETARY_GROUP_ENABLED': '1', 'SECRETARY_GROUP_JID': '',
+               'SECRETARY_GROUP_BIND_SHA256': sg.sha(phrase)}
+        c = MagicMock()
+        pin = [None]
+        def execute(sql, params=()):
+            r = MagicMock()
+            if 'SELECT jid FROM secretary_group_identity' in sql:
+                r.fetchone.return_value = {'jid': pin[0]} if pin[0] else None
+            if 'FROM whatsapp_group_messages' in sql:
+                r.fetchall.return_value = []
+            if 'INSERT INTO secretary_group_identity' in sql:
+                pin[0] = params[0]
+            return r
+        c.execute.side_effect = execute
+        ctx = MagicMock()
+        ctx.__enter__.return_value = c
+        with patch.dict('os.environ', env), patch.object(sg, 'db', return_value=ctx):
+            self.assertIsNone(sg.observe(sg.TITLE, [after]))
+            self.assertIsNone(sg.observe(sg.TITLE, [{**original, 'id': 'false_123@c.us_A'}]))
+            self.assertIsNone(sg.observe(sg.TITLE, [original, {**original, 'id': 'differentID'}]))
+            self.assertIsNone(sg.observe(sg.TITLE, [original, {'id': 'false_1@g.us_A'}, {'id': 'false_2@g.us_A'}]))
+            self.assertIsNone(sg.observe('قروب آخر', [original]))
+            bound = sg.observe(sg.TITLE, [before, original, after])
+            self.assertEqual(bound, 'anchor:' + sg.sha(original['id']) + ':' + sg.sha(phrase))
+            self.assertEqual(sg.observe(sg.TITLE, [original, after]), bound)
+            self.assertIsNone(sg.observe(sg.TITLE, [{**original, 'id': 'differentID'}]))
+            self.assertIsNone(sg.observe(sg.TITLE, [after]))
+            self.assertFalse(sg.member_after_anchor(bound, 'waweb:' + before['id'], before['text'], [before, original, after]))
+            self.assertTrue(sg.member_after_anchor(bound, 'waweb:' + after['id'], after['text'], [before, original, after]))
+            self.assertFalse(sg.member_after_anchor(bound, 'waweb:other', after['text'], [original, after]))
+
+    def test_anchor_cannot_override_configured_or_historical_identity(self):
+        from unittest.mock import MagicMock
+        phrase = 'synthetic owner challenge'
+        message = {'id': 'opaqueKey12345', 'text': phrase}
+        c = MagicMock()
+        ctx = MagicMock()
+        ctx.__enter__.return_value = c
+        def execute(sql, params=()):
+            r = MagicMock()
+            if 'SELECT jid FROM secretary_group_identity' in sql:
+                r.fetchone.return_value = None
+            if 'FROM whatsapp_group_messages' in sql:
+                r.fetchall.return_value = [{'message_id': 'true_123@g.us_ABC', 'group_name': sg.FORMER}]
+            return r
+        c.execute.side_effect = execute
+        with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1',
+                    'SECRETARY_GROUP_BIND_SHA256': sg.sha(phrase), 'SECRETARY_GROUP_JID': ''}), patch.object(sg, 'db', return_value=ctx):
+            self.assertIsNone(sg.observe(sg.TITLE, [message]))
+            with patch.dict('os.environ', {'SECRETARY_GROUP_JID': '456@g.us'}):
+                self.assertIsNone(sg.observe(sg.TITLE, [message]))
+
+    def test_anchor_post_guard_and_old_runner_exclusion(self):
+        from unittest.mock import MagicMock
+        from pathlib import Path
+        import app
+        jid = 'anchor:' + sg.sha('opaqueId') + ':' + sg.sha('proof')
+        c = MagicMock()
+        c.execute.return_value.fetchone.return_value = {'display_title': sg.TITLE}
+        ctx = MagicMock()
+        ctx.__enter__.return_value = c
+        runner = MagicMock()
+        runner.create_task.return_value = (321, '')
+        with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1'}), patch.object(sg, 'db', return_value=ctx), patch.object(sg, 'current_jid', return_value=jid), patch.object(sg, 'test_posted', return_value=False), patch.object(app, 'agent_runner', runner, create=True):
+            self.assertIsNone(sg.post('private notice'))
+            runner.create_task.assert_not_called()
+            self.assertEqual(sg.post(sg.TEST_NOTICE, _test=True), 321)
+            params = runner.create_task.call_args.args[1]
+            self.assertEqual(params['expected_group_anchor'], jid)
+            self.assertNotIn('expected_group_jid', params)
+        source = (Path(__file__).resolve().parents[1]/'app/agent_runner.py').read_text()
+        self.assertIn("params_json NOT LIKE '%%\"expected_group_anchor\"%%'", source)
+        self.assertIn("X-Afaq-Secretary-Anchor", source)
+
+    def test_runner_exact_anchor_text_and_id(self):
+        import importlib.util
+        from pathlib import Path
+        path = Path(__file__).resolve().parents[1]/'desktop-runner/afaq_runner.py'
+        spec = importlib.util.spec_from_file_location('secretary_runner_test', path)
+        mod = importlib.util.module_from_spec(spec)
+        import sys, types
+        with patch.dict(sys.modules, {'requests': types.ModuleType('requests')}):
+            spec.loader.exec_module(mod)
+        anchor = 'anchor:' + sg.sha('opaqueID') + ':' + sg.sha('owner proof')
+        m = {'id':'opaqueID','text':'owner proof','collapsed':False}
+        self.assertTrue(mod.Task.wa_anchor_matches(anchor, [m]))
+        self.assertFalse(mod.Task.wa_anchor_matches(anchor, [{**m,'id':'otherID'}]))
+        self.assertFalse(mod.Task.wa_anchor_matches(anchor, [{**m,'text':'wrong proof'}]))
+        self.assertFalse(mod.Task.wa_anchor_matches(anchor, [m,m]))
+        self.assertFalse(mod.Task.wa_anchor_matches(anchor, [{**m,'collapsed':True}]))

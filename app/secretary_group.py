@@ -1,7 +1,8 @@
 """Owner-delegated management authority of the renamed secretariat WhatsApp group.
 
-Only the same WhatsApp group ID previously observed under the former title can
-become trusted. No elevation from a display name, phone or arbitrary new group.
+Prefer a previously verified WhatsApp group ID. When WhatsApp exposes only
+opaque message IDs, bind the owner's unique proof message and recheck its
+identity and content before sending or accepting any group command.
 """
 import contextvars
 import hashlib
@@ -21,6 +22,7 @@ TEST_NOTICE = 'تم التحقق من قروب سكرتارية آفاق طوي�
 HEADER = 'سكرتارية آفاق طويق — '
 AUTHORIZED = contextvars.ContextVar('secretary_group_authority', default=False)
 ID_RE = re.compile(r'^(?:waweb:)?(?:true|false)_(\d+(?:-\d+)?@g\.us)_[^_]+(?:_.*)?$')
+ANCHOR_RE = re.compile(r'^anchor:([0-9a-f]{64}):([0-9a-f]{64})$')
 CONFIRM = re.compile(r'^نفذ\s*[:：]?\s*([0-9A-Fa-f]{6})\s*$')
 OFFICE = re.compile(r'^(?:@|يا\s+)?(?:وكيل|الوكيل|مدير المكتب|المدير|المكتب)(?:\s*[:：،]\s*|\s+)(.+)$', re.S)
 
@@ -80,6 +82,59 @@ def challenge_matches(jid, messages):
     return False
 
 
+def sha(value):
+    return hashlib.sha256(str(value).encode()).hexdigest()
+
+
+def anchor_position(anchor, messages):
+    match = ANCHOR_RE.fullmatch(str(anchor or ''))
+    if not match:
+        return None
+    # The unique actual message, not a later message repeating the phrase.
+    matches = []
+    for pos, m in enumerate(messages):
+        if not isinstance(m, dict):
+            continue
+        raw = str(m.get('id') or '')
+        if raw and hmac.compare_digest(sha(raw), match[1]):
+            if hmac.compare_digest(sha(str(m.get('text') or '').strip()), match[2]):
+                matches.append(pos)
+    id_count = sum(1 for m in messages if isinstance(m, dict) and m.get('id') and
+                   hmac.compare_digest(sha(m['id']), match[1]))
+    return matches[0] if len(matches) == 1 and id_count == 1 else None
+
+
+def proof_anchor(messages):
+    """Bind only the exact owner-provided one-time proof to its opaque message ID."""
+    expected = os.getenv('SECRETARY_GROUP_BIND_SHA256', '').strip().lower()
+    if not re.fullmatch(r'[a-f0-9]{64}', expected):
+        return None
+    matches = [m for m in messages if isinstance(m, dict) and
+               hmac.compare_digest(sha(str(m.get('text') or '').strip()), expected)]
+    if len(matches) != 1:
+        return None
+    raw = str(matches[0].get('id') or '')
+    if not raw or len(raw) > 200 or any(ch.isspace() for ch in raw):
+        return None
+    anchor = 'anchor:' + sha(raw) + ':' + expected
+    return anchor if anchor_position(anchor, messages) is not None else None
+
+
+def member_after_anchor(anchor, mid, body, messages):
+    pos = anchor_position(anchor, messages)
+    if pos is None:
+        return False
+    found = [m for m in messages[pos + 1:] if isinstance(m, dict)
+             and 'waweb:' + str(m.get('id') or '') == mid
+             and str(m.get('text') or '') == body]
+    return len(found) == 1
+
+
+def test_posted(c):
+    return bool(c.execute("SELECT 1 FROM secretary_group_outbox WHERE body=%s AND state='posted' LIMIT 1",
+                          (TEST_NOTICE,)).fetchone())
+
+
 def identity_diagnostics(messages):
     """Report structural evidence only; never log message contents or identifiers."""
     items = [m for m in messages if isinstance(m, dict)]
@@ -112,8 +167,13 @@ def observe(name, messages):
     """Bind the exact renamed group, using only the authenticated runner's read."""
     if not is_target(name):
         return None
-    seen = trusted_id([m.get('id') for m in messages if isinstance(m, dict)])
-    if not seen:
+    ids = [str(m.get('id') or '') for m in messages if isinstance(m, dict)]
+    seen = trusted_id(ids)
+    # A malformed or conflicting real JID must never be hidden by the anchor fallback.
+    opaque = bool(ids) and all(raw and '@' not in raw for raw in ids)
+    candidate = proof_anchor(messages) if opaque else None
+    if not seen and not candidate:
+        # No fallback on title alone: the original proof must remain available.
         print('SECRETARY_GROUP_IDENTITY_UNVERIFIED', 'no_unique_group_id', identity_diagnostics(messages), flush=True)
         return None
     with db() as c:
@@ -122,21 +182,26 @@ def observe(name, messages):
         row = c.execute('SELECT jid FROM secretary_group_identity WHERE singleton=1').fetchone()
         if row:
             expected = row['jid']
+            if ANCHOR_RE.fullmatch(expected):
+                seen = expected if opaque and anchor_position(expected, messages) is not None else None
         else:
             configured = os.getenv('SECRETARY_GROUP_JID', '').strip()
-            if configured and re.fullmatch(r'\d+(?:-\d+)?@g\.us', configured):
+            if configured:
+                # A configured binding takes precedence, even if it is malformed.
                 expected = configured
             else:
                 rows = c.execute("""SELECT message_id,group_name FROM whatsapp_group_messages
                     WHERE account_id='waweb' AND group_name=%s ORDER BY id DESC LIMIT 1000""",
                     (FORMER,)).fetchall()
-                expected = trusted_id([r['message_id'] for r in rows if fold(r['group_name']) == fold(FORMER)])
-                # If the old chat has no usable group ID, accept the owner's proof
-                # from this exact group. Never replace a known or configured JID.
-                if expected is None and not any(group_id(r['message_id']) for r in rows):
-                    if challenge_matches(seen, messages):
+                historical = [r['message_id'] for r in rows if fold(r['group_name']) == fold(FORMER)]
+                expected = trusted_id(historical)
+                # Never replace any existing historical JID, including ambiguous ones.
+                if expected is None and not any('@g.us' in str(mid) for mid in historical):
+                    if seen and challenge_matches(seen, messages):
                         expected = seen
-        if expected != seen:
+                    elif opaque and candidate:
+                        expected = seen = candidate
+        if not seen or expected != seen:
             print('SECRETARY_GROUP_IDENTITY_UNVERIFIED', 'different_group_id' if expected else 'missing_historical_identity_or_proof', flush=True)
             return None
         c.execute("""INSERT INTO secretary_group_identity(singleton,jid,verified_at,display_title) VALUES(1,%s,NOW(),%s)
@@ -145,7 +210,7 @@ def observe(name, messages):
         if not row:
             # Put a single non-sensitive test ahead of the accumulated notices.
             c.execute('INSERT INTO secretary_group_outbox(body) VALUES(%s)', (TEST_NOTICE,))
-    print('SECRETARY_GROUP_IDENTITY_VERIFIED', flush=True)
+    print('SECRETARY_GROUP_IDENTITY_VERIFIED', 'anchor' if ANCHOR_RE.fullmatch(seen) else 'jid', flush=True)
     return seen
 
 
@@ -171,13 +236,15 @@ def addressed(text):
                 or virtual_office.route(value))
 
 
-def receive(jid, mid, body, at, sender_name=''):
+def receive(jid, mid, body, at, sender_name='', *, observed_messages=(), strict_read=False):
     """Fresh explicitly addressed commands only. Group authority is not a private phone role."""
     from app import mgmt_group
-    if not enabled() or group_id(mid) != jid or not mgmt_group.is_recent(at) or not addressed(body):
+    anchor = bool(ANCHOR_RE.fullmatch(jid))
+    matched = (strict_read and member_after_anchor(jid, mid, body, observed_messages)) if anchor else group_id(mid) == jid
+    if not enabled() or not matched or not mgmt_group.is_recent(at) or not addressed(body):
         return False
     with db() as c:
-        if current_jid(c) != jid:
+        if current_jid(c) != jid or (anchor and not test_posted(c)):
             return False
         row = c.execute("""INSERT INTO secretary_group_commands(message_id,jid,body,sender_name)
             VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING message_id""",
@@ -185,18 +252,23 @@ def receive(jid, mid, body, at, sender_name=''):
     return bool(row)
 
 
-def post(text='', **attachment):
+def post(text='', *, _test=False, **attachment):
     """Queue a post with a stable-ID check enforced by the updated desktop runner."""
     if not enabled() or os.getenv('MGMT_GROUP_POST', '1') != '1':
         return None
     with db() as c:
         jid = current_jid(c)
         row = c.execute('SELECT display_title FROM secretary_group_identity WHERE singleton=1 AND jid=%s', (jid,)).fetchone() if jid else None
+        anchor = bool(jid and ANCHOR_RE.fullmatch(jid))
+        if anchor and not _test and not test_posted(c):
+            return None
     if not jid or not row or not is_target(row['display_title']):
         return None
     from app import agent_runner
+    # The anchor guard is a separate task field: an older runner must never claim it.
+    identity = {'expected_group_anchor': jid} if anchor else {'expected_group_jid': jid}
     tid, _ = agent_runner.create_task('wa_group_post', {'group': row['display_title'], 'text': str(text)[:3800],
-        'purpose': PURPOSE, 'expected_group_jid': jid, **attachment}, 'سكرتارية آفاق طويق')
+        **attachment, 'purpose': PURPOSE, **identity}, 'سكرتارية آفاق طويق')
     return tid
 
 
@@ -221,16 +293,19 @@ def flush(limit=5):
     sent = 0
     for _ in range(limit):
         with db() as c:
-            if not current_jid(c):
+            jid = current_jid(c)
+            if not jid:
                 break
             row = c.execute("""SELECT id,body FROM secretary_group_outbox WHERE state='pending'
                 ORDER BY (body=%s) DESC,id LIMIT 1 FOR UPDATE SKIP LOCKED""", (TEST_NOTICE,)).fetchone()
             if not row:
                 break
+            if ANCHOR_RE.fullmatch(jid) and row['body'] != TEST_NOTICE and not test_posted(c):
+                break
             # Never blindly repeat a task if the process stops after the external queue accepts it.
             c.execute("UPDATE secretary_group_outbox SET state='dispatching' WHERE id=%s", (row['id'],))
         try:
-            tid = post(HEADER + 'تنبيه الإدارة\n' + row['body'])
+            tid = post(HEADER + 'تنبيه الإدارة\n' + row['body'], _test=row['body'] == TEST_NOTICE)
             state = 'queued' if tid else 'pending'
         except Exception:
             tid, state = None, 'uncertain'
