@@ -386,6 +386,7 @@ def create_task(kind, params, actor=''):
                                and re.fullmatch(r'[0-9a-f-]{36}', str(d.get('doc_id') or ''))][:6]
     if kind == 'wa_group_post':
         expected_jid = str(params.get('expected_group_jid') or '')
+        expected_anchor = str(params.get('expected_group_anchor') or '')
         audio = str(params.get('audio_b64') or '')
         doc, doc_name = str(params.get('file_b64') or ''), str(params.get('file_name') or '')
         params = {'group': str(params.get('group') or 'المحاسبة')[:60], 'text': str(params.get('text') or '')[:3800],
@@ -394,7 +395,11 @@ def create_task(kind, params, actor=''):
             if not re.fullmatch(r'\d+(?:-\d+)?@g\.us', expected_jid):
                 return None, 'معرف قروب غير صالح.'
             params['expected_group_jid'] = expected_jid
-        if params['purpose'] == 'secretary_group' and not expected_jid:
+        if expected_anchor:
+            if params['purpose'] != 'secretary_group' or expected_jid or not re.fullmatch(r'anchor:[0-9a-f]{64}:[0-9a-f]{64}', expected_anchor):
+                return None, 'بصمة ربط القروب غير صالحة.'
+            params['expected_group_anchor'] = expected_anchor
+        if params['purpose'] == 'secretary_group' and not (expected_jid or expected_anchor):
             return None, 'يلزم توثيق معرف قروب السكرتارية.'
         if doc and re.fullmatch(r'[A-Za-z0-9+/=]{100,4000000}', doc):  # a PDF statement, sent alone (owner 16 Dec 2026)
             params['file_b64'] = doc
@@ -546,12 +551,14 @@ def claim(request: Request):
         task = c.execute("""UPDATE runner_tasks SET status='running',device_id=%s,started_at=%s,offline_alerted=FALSE WHERE id=(
             SELECT id FROM runner_tasks WHERE status='queued'
             AND (%s OR params_json NOT LIKE '%%"expected_group_jid"%%')
+            AND (%s OR params_json NOT LIKE '%%"expected_group_anchor"%%')
             ORDER BY (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
                      (kind LIKE 'saber%%') DESC,
                      (kind='wa_group_read' AND created_by='متابعة تلقائية سكرتارية') DESC,
                      (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
-                         (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
+                         (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
+                          (request.headers.get('X-Afaq-Secretary-Anchor') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
     if not task:
         return {'task': None}
     params = json.loads(task['params_json'])

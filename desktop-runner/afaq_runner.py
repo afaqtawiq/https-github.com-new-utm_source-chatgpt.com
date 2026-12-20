@@ -123,7 +123,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -646,6 +646,12 @@ class Task:
                     if (m := re.fullmatch(r'(?:true|false)_(\d+(?:-\d+)?@g\.us)_[^_]+(?:_.*)?', str(item.get('id') or '')))}
             if header != group or seen != {expected}:
                 raise ValueError('لم يتم التحقق من هوية قروب السكرتارية على واتساب؛ لم تُرسل رسالة.')
+        anchor = str(self.params.get('expected_group_anchor') or '')
+        if anchor:
+            header = page.locator('#main header').first.inner_text(timeout=5000).split('\n')[0].strip()
+            rows = page.evaluate(self.WA_ROWS_JS) or []
+            if header != group or not self.wa_anchor_matches(anchor, rows):
+                raise ValueError('رسالة ربط السكرتارية غير موجودة في القروب المفتوح؛ لم تُرسل رسالة.')
         if doc:  # owner, 16 Dec 2026: أمجد sends the statement as a PDF only — no text
             self.wa_send_file(page, doc, str(self.params.get('file_name') or 'statement.pdf'))
             self.step('📎 أرسلت ملف الكشف PDF في القروب')
@@ -760,6 +766,39 @@ class Task:
       }
       return described.map(({more, ...row}) => row);
     }"""
+
+    @staticmethod
+    def wa_anchor_matches(anchor, rows):
+        match = re.fullmatch(r'anchor:([0-9a-f]{64}):([0-9a-f]{64})', str(anchor))
+        if not match:
+            return False
+        matching = [r for r in rows if r.get('id') and
+                    hashlib.sha256(str(r['id']).encode()).hexdigest() == match[1]]
+        return (len(matching) == 1 and not matching[0].get('collapsed') and
+                hashlib.sha256(str(matching[0].get('text') or '').strip().encode()).hexdigest() == match[2])
+
+    def wa_secretary_rows(self, page, name, messages):
+        # Only the target group; use actual text of top-level bubbles, not quoted previews.
+        if ' '.join(name.translate(str.maketrans('أإآة', 'اااه')).split()) != 'سكرتاريه افاق طويق':
+            return messages, False
+        header = page.locator('#main header').first.inner_text(timeout=5000).split('\n')[0].strip()
+        if header != name:
+            return [], False
+        strict_rows = page.evaluate(self.WA_ROWS_JS) or []
+        by_id = {}
+        duplicates = set()
+        for row in strict_rows:
+            mid = row.get('id')
+            if mid in by_id:
+                duplicates.add(mid)
+            elif mid and not row.get('collapsed'):
+                by_id[mid] = row
+        picked = []
+        for m in messages:
+            mid = m.get('id')
+            if mid in by_id and mid not in duplicates:
+                picked.append({**m, 'text': by_id[mid]['text']})
+        return picked, True
 
     @staticmethod
     def wa_normalize(text):
@@ -933,6 +972,7 @@ class Task:
                 self.step('ما لقيت قروب «' + group + '» في واتساب ويب', False)
                 continue
             msgs = page.evaluate(self.WA_READ_JS) or []
+            msgs, verified_secretariat = self.wa_secretary_rows(page, name, msgs)
             # Owner, 14 Dec 2026: transfer receipts arrive as pictures — a picture of each recent image message goes
             # with the read so the server can read the receipt (amount, recipient, date).
             import base64
@@ -950,7 +990,7 @@ class Task:
                 self.wa_collect_files(page, name, msgs[-8:], limit=4)
             if any(v in name for v in (self.params.get('voice_groups') or [])):
                 self.wa_fetch_voices(page, name, msgs[-5:])
-            result.append({'group': name, 'messages': msgs[-60:]})
+            result.append({'group': name, 'messages': msgs[-60:], 'secretary_verified_rows': verified_secretariat})
             try:  # clear a search typed for this group, so the next group is looked up in the full chat list
                 box = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
                 if box.count() and (box.inner_text(timeout=2000) if box.get_attribute('contenteditable') else box.input_value(timeout=2000)).strip():
