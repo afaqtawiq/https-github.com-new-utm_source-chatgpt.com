@@ -411,7 +411,15 @@ def log(key, channel, author, command, reply):
                   (key, channel, author or '', str(command)[:4000], str(reply or '')[:8000], utcnow()))
 
 
-def history(key, limit=20):
+def history(key, limit=20, *, owner=None):
+    if key == 'agriculture':
+        if not owner or not owner.startswith('office:') or not owner[7:]:
+            return []
+        init()
+        with db() as c:
+            return list(reversed(c.execute("""SELECT * FROM office_messages
+                WHERE department=%s AND author=%s AND channel=%s ORDER BY id DESC LIMIT %s""",
+                (key, owner, 'المنصة', limit)).fetchall()))
     init()
     with db() as c:
         return list(reversed(c.execute('SELECT * FROM office_messages WHERE department=%s ORDER BY id DESC LIMIT %s',
@@ -595,7 +603,7 @@ def _state(session=None):
     for key, d in DEPARTMENTS.items():
         kpis = snapshot(key)
         alert = any(v and any(w in label for w in ('متأخرة', 'منزعج', 'انتظار')) for label, v in kpis)
-        last = history(key, 1)
+        last = history(key, 1, owner=office_owner(session)) if key == 'agriculture' and session else history(key, 1)
         out.append({'key': key, 'name': d['name'], 'manager': d['manager'], 'icon': d['icon'], 'role': d['role'],
                     'person': d.get('person', ''), 'model': d.get('model', ''), 'photo': photo_version(key),
                     'actions': [list(x) for x in d.get('actions', ())],
@@ -661,11 +669,13 @@ def office_report(request: Request):
 
 @router.get('/office/api/{key}/history')
 def office_history(key: str, request: Request):
-    _admin(request)
+    session = _admin(request)
     if key not in DEPARTMENTS:
         raise HTTPException(404, 'قسم غير موجود')
-    return {'messages': [{'author': m['author'], 'channel': m['channel'], 'command': m['command'], 'reply': m['reply'],
-                          'at': m['created_at'].astimezone(RIYADH).strftime('%d/%m %H:%M')} for m in history(key)]}
+    rows = history(key, owner=office_owner(session)) if key == 'agriculture' else history(key)
+    return {'messages': [{'author': (session.get('name') or 'المدير') if key == 'agriculture' else m['author'],
+                          'channel': m['channel'], 'command': m['command'], 'reply': m['reply'],
+                          'at': m['created_at'].astimezone(RIYADH).strftime('%d/%m %H:%M')} for m in rows]}
 
 
 @router.post('/office/api/{key}/ask')
@@ -1026,10 +1036,12 @@ def department_page(key: str, request: Request):
     from app import noura_accounts as na
     active = key == 'finance' and na.enabled()
     msgs = ''
-    for m in history(key):
+    rows = history(key, owner=office_owner(session)) if key == 'agriculture' else history(key)
+    for m in rows:
         if active and m['created_at'] < na.CUTOFF:
             continue
-        msgs += (f'<div class="msg me"><span class="muted">{e(m["author"])} · {e(m["channel"])} · '
+        author = (session.get('name') or 'المدير') if key == 'agriculture' else m['author']
+        msgs += (f'<div class="msg me"><span class="muted">{e(author)} · {e(m["channel"])} · '
                  f'{e(m["created_at"].astimezone(RIYADH).strftime("%d/%m %H:%M"))}</span>\n{e(m["command"])}</div>'
                  f'<div class="msg him">{e(m["reply"])}</div>')
     kpis = ''.join(f'<div class="kpi"><span>{e(label)}</span><b>{"—" if v is None else e(str(v))}</b></div>' for label, v in snapshot(key))
@@ -1130,7 +1142,7 @@ def _agriculture_ask(text, author, owner, attached, source_ids, *, meeting=False
     file_owner = 'office:agriculture:' + owner
 
     def read_document(question):
-        row = staff_documents.by_id(source_ids[0]) if attached and source_ids else staff_documents.latest(file_owner)
+        row = staff_documents.agriculture_by_id(source_ids[0], file_owner) if attached and source_ids else staff_documents.latest(file_owner)
         if not row or row.get('sender') != file_owner:
             return 'لا يظهر ملف لهذا الطلب في قسم الإنتاج الزراعي. ارفعه في القسم نفسه.'
         return transport_desk.run_async(lambda: staff_documents.answer(row, question, include_companions=False), timeout=150)
