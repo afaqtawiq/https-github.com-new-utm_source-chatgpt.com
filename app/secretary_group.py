@@ -57,7 +57,9 @@ def init(c):
         c.execute("ALTER TABLE secretary_group_identity ADD COLUMN IF NOT EXISTS display_title TEXT NOT NULL DEFAULT 'سكرتارية آفاق طويق'")
     c.execute("""CREATE TABLE IF NOT EXISTS secretary_group_outbox(
         id BIGSERIAL PRIMARY KEY, body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        state TEXT NOT NULL DEFAULT 'pending', task_id BIGINT)""")
+        state TEXT NOT NULL DEFAULT 'pending', task_id BIGINT, preflight_retries INTEGER NOT NULL DEFAULT 0)""")
+    if not c.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='secretary_group_outbox' AND column_name='preflight_retries'").fetchone():
+        c.execute("ALTER TABLE secretary_group_outbox ADD COLUMN IF NOT EXISTS preflight_retries INTEGER NOT NULL DEFAULT 0")
     c.execute("""CREATE TABLE IF NOT EXISTS secretary_group_commands(
         message_id TEXT PRIMARY KEY, jid TEXT NOT NULL, body TEXT NOT NULL,
         sender_name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -286,6 +288,33 @@ def notice(text):
     return True
 
 
+# Task.run installs the browser context routing before entering do_wa_group_post.
+# This specific failure proves the send code was never entered; other failures
+# (including uncertain delivery after pressing Enter) are never retried here.
+PREFLIGHT_BROWSER_CLOSED = 'توقفت المهمة: BrowserContext.route: Target page, context or browser has been closed'
+
+
+def recover_test_preflight(c):
+    """Requeue only the non-sensitive test once, with terminal pre-send evidence."""
+    row = c.execute("""UPDATE secretary_group_outbox o
+        SET state='pending', task_id=NULL, preflight_retries=o.preflight_retries+1
+        FROM runner_tasks t
+        WHERE o.task_id=t.id AND o.body=%s
+          AND o.state IN ('queued','uncertain') AND o.preflight_retries=0
+          AND t.kind='wa_group_post' AND t.status='failed'
+          AND t.params_json::jsonb->>'purpose'=%s
+          AND t.params_json::jsonb->>'text'=%s
+          AND NOT (t.params_json::jsonb ? 'file_b64') AND NOT (t.params_json::jsonb ? 'audio_b64')
+          AND EXISTS (SELECT 1 FROM runner_steps s WHERE s.task_id=t.id AND NOT s.ok AND s.text=%s)
+          AND NOT EXISTS (SELECT 1 FROM runner_steps s WHERE s.task_id=t.id AND (s.ok OR s.text<>%s))
+        RETURNING o.id""", (TEST_NOTICE, PURPOSE, HEADER + 'تنبيه الإدارة\n' + TEST_NOTICE,
+                          PREFLIGHT_BROWSER_CLOSED, PREFLIGHT_BROWSER_CLOSED)).fetchone()
+    if row:
+        print('SECRETARY_GROUP_TEST_PREFLIGHT_REQUEUED', row['id'], flush=True)
+    return bool(row)
+
+
+
 def flush(limit=5):
     from app import mgmt_group
     if not enabled() or not mgmt_group.runner_online():
@@ -296,6 +325,7 @@ def flush(limit=5):
             jid = current_jid(c)
             if not jid:
                 break
+            recover_test_preflight(c)
             row = c.execute("""SELECT id,body FROM secretary_group_outbox WHERE state='pending'
                 ORDER BY (body=%s) DESC,id LIMIT 1 FOR UPDATE SKIP LOCKED""", (TEST_NOTICE,)).fetchone()
             if not row:
@@ -311,6 +341,8 @@ def flush(limit=5):
             tid, state = None, 'uncertain'
         with db() as c:
             c.execute('UPDATE secretary_group_outbox SET state=%s,task_id=%s WHERE id=%s', (state, tid, row['id']))
+        if tid:
+            print('SECRETARY_GROUP_OUTBOX_QUEUED', tid, 'test' if row['body'] == TEST_NOTICE else 'notice', flush=True)
         sent += bool(tid)
         if not tid:
             break
