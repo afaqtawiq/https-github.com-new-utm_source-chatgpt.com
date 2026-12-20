@@ -72,3 +72,68 @@ class SecretaryGroupTest(unittest.TestCase):
         insert = c.execute.call_args_list[-1]
         self.assertNotIn('example secret', insert.args[1][0])
         self.assertIn('نفذ ABC123', insert.args[1][0])
+
+    def test_proof_requires_exact_text_and_same_group_jid(self):
+        import hashlib
+        phrase = 'synthetic verification phrase'
+        digest = hashlib.sha256(phrase.encode()).hexdigest()
+        jid = '120363123456789@g.us'
+        same = {'id': 'false_' + jid + '_A', 'text': phrase}
+        other = {'id': 'false_120363000000000@g.us_A', 'text': phrase}
+        with patch.dict('os.environ', {'SECRETARY_GROUP_BIND_SHA256': digest}):
+            self.assertTrue(sg.challenge_matches(jid, [same]))
+            self.assertFalse(sg.challenge_matches(jid, [other]))
+            self.assertFalse(sg.challenge_matches(jid, [{**same, 'text': phrase + ' typo'}]))
+
+    def test_proof_can_bind_unrecorded_group_but_not_replace_pin(self):
+        from unittest.mock import MagicMock
+        import hashlib
+        phrase = 'synthetic verification phrase'
+        jid = '120363123456789@g.us'
+        msg = {'id': 'false_' + jid + '_A', 'text': phrase}
+        c = MagicMock()
+        def execute(sql, params=()):
+            r = MagicMock()
+            if 'SELECT jid FROM secretary_group_identity' in sql:
+                r.fetchone.return_value = None
+            if 'FROM whatsapp_group_messages' in sql:
+                r.fetchall.return_value = []
+            return r
+        c.execute.side_effect = execute
+        ctx = MagicMock()
+        ctx.__enter__.return_value = c
+        with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1',
+                'SECRETARY_GROUP_JID': '', 'SECRETARY_GROUP_BIND_SHA256': hashlib.sha256(phrase.encode()).hexdigest()}), patch.object(sg, 'db', return_value=ctx):
+            self.assertEqual(sg.observe(sg.TITLE, [msg]), jid)
+            self.assertTrue(any('INSERT INTO secretary_group_outbox' in call.args[0] for call in c.execute.call_args_list))
+            with patch.dict('os.environ', {'SECRETARY_GROUP_JID': '120363000000000@g.us'}):
+                self.assertIsNone(sg.observe(sg.TITLE, [msg]))
+
+    def test_secretary_read_is_independent_and_deduplicated(self):
+        import importlib.util
+        import sys
+        import types
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        import app
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = None
+        ctx = MagicMock()
+        ctx.__enter__.return_value = conn
+        storage = types.ModuleType('app.storage')
+        storage.db = lambda: ctx
+        spec = importlib.util.spec_from_file_location('isolated_wa_follow', Path(__file__).resolve().parents[1] / 'app/wa_follow.py')
+        wf = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'app.storage': storage}):
+            spec.loader.exec_module(wf)
+        runner = MagicMock()
+        runner.create_task.return_value = (321, '')
+        mg = MagicMock()
+        mg.runner_online.return_value = True
+        with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1'}), patch.object(app, 'agent_runner', runner, create=True), patch.object(app, 'mgmt_group', mg, create=True):
+            self.assertEqual(wf.secretary_tick(), 321)
+            self.assertEqual(runner.create_task.call_args.args[1]['groups'][0], sg.TITLE)
+            self.assertEqual(runner.create_task.call_args.args[2], wf.SECRETARY_READ_ACTOR)
+            conn.execute.return_value.fetchone.return_value = {'one': 1}
+            self.assertIsNone(wf.secretary_tick())
+            self.assertEqual(runner.create_task.call_count, 1)

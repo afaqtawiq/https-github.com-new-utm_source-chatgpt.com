@@ -5,6 +5,7 @@ become trusted. No elevation from a display name, phone or arbitrary new group.
 """
 import contextvars
 import hashlib
+import hmac
 import os
 import re
 
@@ -16,6 +17,7 @@ def db():
 TITLE = 'سكرتارية آفاق طويق'
 FORMER = 'حسابات تحاويل الشدريسي'
 PURPOSE = 'secretary_group'
+TEST_NOTICE = 'تم التحقق من قروب سكرتارية آفاق طويق. هذه رسالة اختبار من الوكيل لتأكيد وصول الرسائل.'
 HEADER = 'سكرتارية آفاق طويق — '
 AUTHORIZED = contextvars.ContextVar('secretary_group_authority', default=False)
 ID_RE = re.compile(r'^(?:waweb:)?(?:true|false)_(\d+(?:-\d+)?@g\.us)_[^_]+(?:_.*)?$')
@@ -48,7 +50,9 @@ def trusted_id(ids):
 def init(c):
     c.execute("""CREATE TABLE IF NOT EXISTS secretary_group_identity(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), jid TEXT NOT NULL,
-        verified_at TIMESTAMPTZ NOT NULL)""")
+        verified_at TIMESTAMPTZ NOT NULL, display_title TEXT NOT NULL DEFAULT 'سكرتارية آفاق طويق')""")
+    if not c.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='secretary_group_identity' AND column_name='display_title'").fetchone():
+        c.execute("ALTER TABLE secretary_group_identity ADD COLUMN IF NOT EXISTS display_title TEXT NOT NULL DEFAULT 'سكرتارية آفاق طويق'")
     c.execute("""CREATE TABLE IF NOT EXISTS secretary_group_outbox(
         id BIGSERIAL PRIMARY KEY, body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         state TEXT NOT NULL DEFAULT 'pending', task_id BIGINT)""")
@@ -58,12 +62,31 @@ def init(c):
         state TEXT NOT NULL DEFAULT 'pending', reply TEXT)""")
 
 
+def challenge_matches(jid, messages):
+    """Single-use proof of the intended group, not a WhatsApp login/OTP.
+    The owner receives the random phrase privately. Only an exact message in the
+    same authenticated group can satisfy the configured SHA-256 challenge.
+    It cannot replace a group identity already pinned or verified.
+    """
+    expected = os.getenv('SECRETARY_GROUP_BIND_SHA256', '').strip().lower()
+    if not re.fullmatch(r'[a-f0-9]{64}', expected):
+        return False
+    for item in messages:
+        if not isinstance(item, dict) or group_id(item.get('id')) != jid:
+            continue
+        body = str(item.get('text') or '').strip()
+        if body and hmac.compare_digest(hashlib.sha256(body.encode()).hexdigest(), expected):
+            return True
+    return False
+
+
 def observe(name, messages):
     """Bind the exact renamed group, using only the authenticated runner's read."""
     if not is_target(name):
         return None
     seen = trusted_id([m.get('id') for m in messages if isinstance(m, dict)])
     if not seen:
+        print('SECRETARY_GROUP_IDENTITY_UNVERIFIED', 'no_unique_group_id', 'messages', len(messages), flush=True)
         return None
     with db() as c:
         init(c)
@@ -80,11 +103,20 @@ def observe(name, messages):
                     WHERE account_id='waweb' AND group_name=%s ORDER BY id DESC LIMIT 1000""",
                     (FORMER,)).fetchall()
                 expected = trusted_id([r['message_id'] for r in rows if fold(r['group_name']) == fold(FORMER)])
+                # If the old chat has no usable group ID, accept the owner's proof
+                # from this exact group. Never replace a known or configured JID.
+                if expected is None and not any(group_id(r['message_id']) for r in rows):
+                    if challenge_matches(seen, messages):
+                        expected = seen
         if expected != seen:
-            print('SECRETARY_GROUP_IDENTITY_UNVERIFIED', flush=True)
+            print('SECRETARY_GROUP_IDENTITY_UNVERIFIED', 'different_group_id' if expected else 'missing_historical_identity_or_proof', flush=True)
             return None
-        c.execute("""INSERT INTO secretary_group_identity(singleton,jid,verified_at) VALUES(1,%s,NOW())
-            ON CONFLICT(singleton) DO UPDATE SET verified_at=NOW() WHERE secretary_group_identity.jid=EXCLUDED.jid""", (seen,))
+        c.execute("""INSERT INTO secretary_group_identity(singleton,jid,verified_at,display_title) VALUES(1,%s,NOW(),%s)
+            ON CONFLICT(singleton) DO UPDATE SET verified_at=NOW(),display_title=EXCLUDED.display_title
+            WHERE secretary_group_identity.jid=EXCLUDED.jid""", (seen, name))
+        if not row:
+            # Put a single non-sensitive test ahead of the accumulated notices.
+            c.execute('INSERT INTO secretary_group_outbox(body) VALUES(%s)', (TEST_NOTICE,))
     print('SECRETARY_GROUP_IDENTITY_VERIFIED', flush=True)
     return seen
 
@@ -131,10 +163,11 @@ def post(text='', **attachment):
         return None
     with db() as c:
         jid = current_jid(c)
-    if not jid:
+        row = c.execute('SELECT display_title FROM secretary_group_identity WHERE singleton=1 AND jid=%s', (jid,)).fetchone() if jid else None
+    if not jid or not row or not is_target(row['display_title']):
         return None
     from app import agent_runner
-    tid, _ = agent_runner.create_task('wa_group_post', {'group': TITLE, 'text': str(text)[:3800],
+    tid, _ = agent_runner.create_task('wa_group_post', {'group': row['display_title'], 'text': str(text)[:3800],
         'purpose': PURPOSE, 'expected_group_jid': jid, **attachment}, 'سكرتارية آفاق طويق')
     return tid
 
@@ -163,7 +196,7 @@ def flush(limit=5):
             if not current_jid(c):
                 break
             row = c.execute("""SELECT id,body FROM secretary_group_outbox WHERE state='pending'
-                ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
+                ORDER BY (body=%s) DESC,id LIMIT 1 FOR UPDATE SKIP LOCKED""", (TEST_NOTICE,)).fetchone()
             if not row:
                 break
             # Never blindly repeat a task if the process stops after the external queue accepts it.
