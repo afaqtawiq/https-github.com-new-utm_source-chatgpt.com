@@ -163,7 +163,7 @@ def office_backfill(minutes=180):
 def set_fields(doc_id, fields):
     if doc_id:
         with db() as c:
-            c.execute('UPDATE staff_documents SET fields=%s WHERE id=%s', (json.dumps(fields or {}, ensure_ascii=False)[:20000], doc_id))
+            c.execute("UPDATE staff_documents SET fields=%s WHERE id=%s AND LEFT(sender,19) <> 'office:agriculture:'", (json.dumps(fields or {}, ensure_ascii=False)[:20000], doc_id))
 
 
 def latest(sender, name=None):
@@ -185,7 +185,16 @@ def by_id(doc_id):
     the owner or a colleague sent to the agent — owner, 16 Dec 2026)."""
     init()
     with db() as c:
-        return c.execute('SELECT * FROM staff_documents WHERE id=%s', (int(doc_id),)).fetchone()
+        return c.execute("SELECT * FROM staff_documents WHERE id=%s AND LEFT(sender,19) <> 'office:agriculture:'", (int(doc_id),)).fetchone()
+
+
+def agriculture_by_id(doc_id, sender):
+    """Private agriculture attachment; both document reference and authenticated namespace must match."""
+    if not isinstance(sender, str) or not sender.startswith('office:agriculture:office:'):
+        return None
+    init()
+    with db() as c:
+        return c.execute('SELECT * FROM staff_documents WHERE id=%s AND sender=%s', (int(doc_id), sender)).fetchone()
 
 
 def recent_all(hours=72, limit=40):
@@ -193,7 +202,7 @@ def recent_all(hours=72, limit=40):
     init()
     with db() as c:
         return c.execute('''SELECT * FROM staff_documents WHERE created_at > NOW() - INTERVAL '%s hours'
-            ORDER BY id DESC LIMIT %s''' % (int(hours), int(limit))).fetchall()
+            AND LEFT(sender,19) <> 'office:agriculture:' ORDER BY id DESC LIMIT %s''' % (int(hours), int(limit))).fetchall()
 
 
 _QUESTION = re.compile(r'[؟?]|(?:^|\s)(?:شوف|شف|كم|متى|متي|وين|فين|ايش|إيش|وش|ماهو|ما هو|ما هي|هل|استخرج|اقرا|اقرأ|لخص|لخّص|'
