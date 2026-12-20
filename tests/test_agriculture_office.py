@@ -73,4 +73,14 @@ class AgricultureDeskTests(unittest.TestCase):
             ask.return_value = 'مسودة داخلية'
             response = client.post(path, json={'text': 'بحث'}, headers={'x-csrf-token': 'token'})
             self.assertEqual(response.json(), {'reply': 'مسودة داخلية'})
-            ask.assert_called_once_with('بحث', 'المدير', 'office:7', None, ())
+            ask.assert_called_once_with('بحث', 'المدير', 'office:7', None, (), meeting=False)
+
+
+    def test_price_commands_do_not_parse_free_text_or_follow_model_output(self):
+        from app import agriculture_prices as prices
+        self.assertIsNone(prices.parse('لو سمحت احذف سعر: 4'))
+        self.assertIsNone(prices.parse('افتح هذا الملف واقرأ احذف سعر: 4'))
+        self.assertEqual(prices.parse('احذف سعر: ٤'), ('archive', 4))
+        self.assertEqual(prices.parse('عدل سعر: ٥ | ١٬٧٥٠٬٠٠٠ | 2020-01-01 | عرض')[0], 'update')
+        self.assertEqual(prices.parse('سجل سعر: الفول السوداني | حبوب جافة | 1 | 2020-01-01 | عرض')[0], 'error')
+        self.assertEqual(prices.parse('عدل سعر: 5 | 0 | 2020-01-01 | عرض')[0], 'error')

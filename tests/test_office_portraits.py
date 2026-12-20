@@ -41,6 +41,9 @@ class OfficePortraitTests(unittest.TestCase):
     def test_every_current_manager_has_a_distinct_valid_default(self):
         versions = set()
         for key in vo.DEPARTMENTS:
+            if key == 'agriculture':
+                self.assertIsNone(vo.photo(key))  # new desk uses its 3D avatar unless an owner uploads a portrait
+                continue
             with self.subTest(key=key):
                 mime, data, version = vo.photo(key)
                 self.assertEqual(mime, 'image/jpeg')
@@ -50,7 +53,7 @@ class OfficePortraitTests(unittest.TestCase):
                 self.assertTrue(version.startswith('generated-'))
                 self.assertEqual(vo.photo_version(key), version)
                 versions.add(version)
-        self.assertEqual(len(versions), len(vo.DEPARTMENTS))
+        self.assertEqual(len(versions), len(vo.DEPARTMENTS) - 1)
 
     def test_uploaded_photo_has_priority_over_environment_and_default(self):
         key = 'transport'
@@ -130,7 +133,10 @@ class OfficePortraitTests(unittest.TestCase):
         with patch.object(vo, '_admin', return_value={}), patch.object(vo, 'snapshot', return_value=[]):
             markup = vo.office(Mock()).body.decode()
         for key, dept in vo.DEPARTMENTS.items():
-            self.assertIn('/office/api/photo/' + key + '?v=generated-', markup)
+            if key == 'agriculture':
+                self.assertNotIn('/office/api/photo/' + key, markup)
+            else:
+                self.assertIn('/office/api/photo/' + key + '?v=generated-', markup)
             self.assertIn(dept['person'], markup)
         self.assertIn('صورة تمثيلية مولّدة', markup)
         self.assertNotIn('/office/assets/portraits', markup)

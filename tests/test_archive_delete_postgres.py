@@ -29,7 +29,8 @@ def test_deleted_only_after_explicit_owner_approval(monkeypatch):
                 VALUES(%s,%s,'vat_certificate','شهادة ضريبة',%s,'application/pdf',%s,%s,NOW()) RETURNING id""",
                 (company, ck, f'version-{n}.pdf', data, hashlib.sha256(data).hexdigest())).fetchone()['id'])
     monkeypatch.setattr(vo, 'snapshot_text', lambda key: '')
-    assert all('archive_delete' in vo.scope(k)['tools'] for k in vo.DEPARTMENTS)
+    assert all('archive_delete' in vo.scope(k)['tools'] for k in vo.DEPARTMENTS if k != 'agriculture')
+    assert vo.scope('agriculture')['tools'] == set()  # Agriculture edits its own prices only.
     assert vo.route('سلمى احذفي الملف') == ('archive', 'احذفي الملف')
     role = ROLE.set({'name': 'مدير الاختبار', 'manager': True})
     office = ca.OFFICE.set(dict(vo.scope('archive'), channel='المنصة'))
@@ -71,3 +72,42 @@ def test_deleted_only_after_explicit_owner_approval(monkeypatch):
                 c.execute('DELETE FROM whatsapp_voice_pending WHERE token=%s', (code,))
             c.execute("DELETE FROM activity WHERE action='office_archive_delete' AND entity_id=ANY(%s)", (ids,))
             c.execute('DELETE FROM client_documents WHERE company_key=%s', (ck,))
+
+
+
+def test_agriculture_price_versions_are_owner_scoped_and_reversible(monkeypatch):
+    url = os.getenv('OFFICE_ARCHIVE_TEST_URL')
+    if not url:
+        pytest.skip('isolated OFFICE_ARCHIVE_TEST_URL required')
+    monkeypatch.setenv('DATABASE_URL', url)
+    from app.storage import db
+    from app import virtual_office as office
+    owner = 'office:' + uuid.uuid4().hex
+    other = 'office:' + uuid.uuid4().hex
+
+    def command(text, who=owner, **kwargs):
+        return office.ask('agriculture', text, 'Test admin', owner=who, **kwargs)
+
+    assert 'متاح للمدير' in command('اعرض أسعار الزراعة', manager=False)
+    assert 'بدون' in command('طريقة تحديث أسعار الزراعة')
+    added = command('سجل سعر: الفول السوداني | قرون جافة بقشرها | ١٬٧٥٠٬٠٠٠ | 2020-01-01 | عرض اختبار')
+    first = int(re.search(r'#(\d+)', added).group(1))
+    assert '1,750,000.00' in command('اعرض أسعار الزراعة')
+    assert 'غير موجود' in command(f'احذف سعر: {first}', other)
+    assert 'ما فيه' in command('اعرض أسعار الزراعة', other)
+    assert 'محادثة مروان' in command(f'احذف سعر: {first}', meeting=True)
+    assert 'محادثة مروان' in command(f'احذف سعر: {first}', attached=('fake.pdf', 'pdf'))
+    updated = command(f'عدل سعر: {first} | 1850000 | 2020-01-02 | عرض جديد')
+    second = int(re.search(r'#(\d+)', updated).group(1))
+    assert first != second and 'غير موجود' in command(f'احذف سعر: {first}')
+    assert '1,850,000.00' in command('اعرض أسعار الزراعة')
+    assert '1,750,000.00' in command('سجل تغييرات الأسعار')
+    removed = command(f'احذف سعر: {second}')
+    third = int(re.search(r'#(\d+)', removed).group(1))
+    assert 'ما فيه' in command('اعرض أسعار الزراعة')
+    assert 'مستبعد' in command('سجل تغييرات الأسعار')
+    assert 'حُفظ' in command(f'استرجع سعر: {third}')
+    assert '1,850,000.00' in command('اعرض أسعار الزراعة')
+    with db() as c:
+        assert c.execute('SELECT COUNT(*) n FROM agriculture_price_versions WHERE owner=%s', (owner,)).fetchone()['n'] == 4
+        c.execute('DELETE FROM agriculture_price_versions WHERE owner=%s', (owner,))

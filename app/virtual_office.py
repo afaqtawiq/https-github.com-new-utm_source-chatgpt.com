@@ -287,7 +287,9 @@ DEPARTMENTS = {
                  'تفصل بين الأرقام التقديرية والعروض المحلية المؤرخة، وتجهز إرشادًا يراجعه مهندس محلي قبل مشاركته.'),
         'actions': (('📊 ميزانية المحصولين', 'جهز ميزانية منفصلة لكل محصول من الأرقام والملفات المتوفرة وحدد ما ينقص.'),
                     ('🔎 بحث الموسم والأصناف', 'ابحث عن موسم الزراعة والأصناف للمحصولين في الولاية الشمالية، وميّز نتائج الأبحاث المحلية من الإرشاد العام.'),
-                    ('📝 بطاقة إرشاد للمزارعين', 'جهز مسودة بطاقة إرشاد قصيرة حسب المحصول والمرحلة. لا ترسلها لأحد.'))},
+                    ('📝 بطاقة إرشاد للمزارعين', 'جهز مسودة بطاقة إرشاد قصيرة حسب المحصول والمرحلة. لا ترسلها لأحد.'),
+                    ('💵 أسعار الزراعة', 'اعرض أسعار الزراعة'),
+                    ('✏️ تحديث الأسعار', 'طريقة تحديث أسعار الزراعة'))},
     'admin': {
         'person': 'هند', 'model': 'classy_female',
         'name': 'الإدارة والموظفين', 'manager': 'مدير الإدارة', 'icon': '🗂️',
@@ -1104,12 +1106,23 @@ MEETING_NOTE = ('[اجتماع الفريق: المالك يخاطب كل الم
                 'إن لم يخص الطلب قسمك فاكتب سطرًا واحدًا: «لا شيء يخص قسمي». لا تجهّز إرسالًا أو تسجيلًا إلا إذا ذُكر قسمك أو اسمك صراحة.]\n')
 
 
-def _agriculture_ask(text, author, owner, attached, source_ids):
+def _agriculture_ask(text, author, owner, attached, source_ids, *, meeting=False):
     import os
     if not owner or not owner.startswith('office:'):
         return 'مسؤول الإنتاج الزراعي متاح للمدير من صفحة المكتب فقط.'
     if CONFIRM.match(text or ''):
         return 'قسم الزراعة يحسب ويجهز المسودات فقط ولا ينفذ رموز الاعتماد.'
+    from app import agriculture_prices
+    command = agriculture_prices.parse(text)
+    if command:
+        if meeting or attached:
+            return 'اكتب أمر الأسعار مباشرة في محادثة مروان، من دون اجتماع أو مرفق.'
+        # Handle only a literal command from the authenticated office request.
+        # The model, research results, attachments, and colleagues cannot mutate the ledger.
+        if command[0] == 'help':
+            return agriculture_prices.GUIDE
+        with db() as c:
+            return agriculture_prices.execute(c, owner, command)
     key = os.getenv('ANTHROPIC_API_KEY', '')
     if not key:
         return 'خدمة الذكاء للمكتب غير متاحة الآن؛ لم يتم البحث أو إعداد الميزانية.'
@@ -1133,7 +1146,8 @@ def _agriculture_ask(text, author, owner, attached, source_ids):
               'واطلب الأرقام الناقصة أو وسم أي مثال بالافتراضي. لا تعتبر الأرقام في الدراسات أسعارًا جارية. '
               'فرّق بين طن القرن الجاف المقشور منه أو بقشره، وبين الذرة الشامية والذرة الرفيعة. '
               'إرشاد المزارعين مسودة قصيرة حسب مرحلة الحقل، يراجعها مهندس محلي؛ بدون توصية بمبيد أو جرعة قبل '
-              'التشخيص والتحقق المحلي. لا شراء ولا إرسال ولا اعتماد ولا تعديل حسابات؛ لا تعد بعمل تلقائي.')
+              'التشخيص والتحقق المحلي. لتغيير الأسعار وجّه المدير إلى زر تحديث الأسعار؛ لا تعد بتغيير سعر من رد النموذج. '
+              'لا شراء ولا إرسال ولا اعتماد ولا تعديل حسابات؛ لا تعد بعمل تلقائي.')
     channel = 'المنصة'
     # Use the authenticated owner ID as the history namespace, not the editable display name.
     history = conversation_history('agriculture', owner, channel)
@@ -1155,7 +1169,9 @@ def ask(key, text, author, manager=True, channel='المنصة', owner=None, att
     """Run one request through the department manager (used by the web page). Returns the reply.
     owner = whose uploaded files ask_document reads; attached = (filename, kind) of a file sent with this message."""
     if key == 'agriculture':
-        return _agriculture_ask(text, author, owner, attached, source_ids)
+        if not manager or channel != 'المنصة':
+            return 'مسؤول الإنتاج الزراعي متاح للمدير من صفحة المكتب فقط.'
+        return _agriculture_ask(text, author, owner, attached, source_ids, meeting=meeting)
     from app import command_agent, staff_documents
     from app.team import CONTEXT, ROLE
     past = conversation_history(key, author, 'اجتماع' if meeting else channel)
