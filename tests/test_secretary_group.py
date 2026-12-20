@@ -147,3 +147,19 @@ class SecretaryGroupTest(unittest.TestCase):
         general_read = claim.index("(kind='wa_group_read') DESC, id")
         self.assertLess(post, dedicated_read)
         self.assertLess(dedicated_read, general_read)
+
+    def test_diagnostics_never_exposes_identifiers_or_message_content(self):
+        import hashlib
+        phrase = 'synthetic private proof'
+        with patch.dict('os.environ', {'SECRETARY_GROUP_BIND_SHA256': hashlib.sha256(phrase.encode()).hexdigest()}):
+            result = sg.identity_diagnostics([
+                {'id': 'false_123456789@g.us_TOKEN123', 'text': phrase},
+                {'id': 'false_987654321@g.us_OTHER', 'text': 'private data'},
+            ])
+        self.assertEqual(result['strict_unique'], 2)
+        self.assertEqual(result['group_suffix_unique'], 2)
+        self.assertTrue(result['proof_seen'])
+        self.assertNotIn('123456789', str(result))
+        self.assertNotIn('TOKEN123', str(result))
+        self.assertNotIn(phrase, str(result))
+        self.assertNotIn('private data', str(result))

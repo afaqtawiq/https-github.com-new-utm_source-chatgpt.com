@@ -80,13 +80,41 @@ def challenge_matches(jid, messages):
     return False
 
 
+def identity_diagnostics(messages):
+    """Report structural evidence only; never log message contents or identifiers."""
+    items = [m for m in messages if isinstance(m, dict)]
+    ids = [str(m.get('id') or '') for m in items]
+    strict = {group_id(raw) for raw in ids} - {None}
+    all_jids = {jid for raw in ids for jid in re.findall(r'\d+(?:-\d+)?@g\.us', raw)}
+    expected = os.getenv('SECRETARY_GROUP_BIND_SHA256', '').strip().lower()
+    proof = bool(re.fullmatch(r'[a-f0-9]{64}', expected)) and any(
+        hmac.compare_digest(hashlib.sha256(str(m.get('text') or '').strip().encode()).hexdigest(), expected)
+        for m in items)
+    # Record stable service suffix and delimiter structure, not any digits or tokens.
+    shapes = set()
+    for raw in ids:
+        parts = raw.split('_')
+        def part_shape(part):
+            if part in ('true', 'false'):
+                return part
+            if part.startswith('waweb:') and part[6:] in ('true', 'false'):
+                return 'waweb:' + part[6:]
+            for suffix in ('@g.us', '@c.us', '@lid', '@s.whatsapp.net'):
+                if part.endswith(suffix):
+                    return ('numeric' if re.fullmatch(r'\d+(?:-\d+)?', part[:-len(suffix)]) else 'other') + suffix
+            return 'token' if part else 'empty'
+        shapes.add('_'.join(part_shape(part) for part in parts[:8]))
+    return {'rows': len(items), 'strict_unique': len(strict), 'group_suffix_unique': len(all_jids),
+            'proof_seen': proof, 'shapes': sorted(shapes)[:12]}
+
+
 def observe(name, messages):
     """Bind the exact renamed group, using only the authenticated runner's read."""
     if not is_target(name):
         return None
     seen = trusted_id([m.get('id') for m in messages if isinstance(m, dict)])
     if not seen:
-        print('SECRETARY_GROUP_IDENTITY_UNVERIFIED', 'no_unique_group_id', 'messages', len(messages), flush=True)
+        print('SECRETARY_GROUP_IDENTITY_UNVERIFIED', 'no_unique_group_id', identity_diagnostics(messages), flush=True)
         return None
     with db() as c:
         init(c)
