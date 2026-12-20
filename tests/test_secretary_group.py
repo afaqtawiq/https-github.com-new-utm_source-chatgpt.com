@@ -6,6 +6,20 @@ from app import secretary_group as sg
 
 
 class SecretaryGroupTest(unittest.TestCase):
+    def test_archive_old_notices_only_pending_and_queued(self):
+        from unittest.mock import MagicMock
+        with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1',
+                 'SECRETARY_GROUP_NEW_NOTICES_SINCE': '2026-12-20T10:19:03Z'}), patch.object(sg, 'init'):
+            conn = MagicMock()
+            sg.archive_old_notices(conn)
+            sql, params = conn.execute.call_args.args
+            self.assertIn("t.status='queued'", sql)
+            self.assertIn("state='pending'", sql)
+            self.assertIn("state='archived_old'", sql)
+            self.assertNotIn("DELETE", sql)
+            self.assertEqual(params[1], sg.TEST_NOTICE)
+            self.assertEqual(params[0], dt.datetime(2026,12,20,10,19,3,tzinfo=dt.timezone.utc))
+
     def test_exact_title_and_opt_in(self):
         with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1'}):
             self.assertTrue(sg.is_target('سكرتارية آفاق طويق'))
@@ -342,3 +356,40 @@ class SecretaryGroupTest(unittest.TestCase):
         with patch.object(mod.subprocess, 'Popen', return_value=child) as spawn:
             self.assertEqual(mod.supervise_windows_runner(), 0)
             spawn.assert_called_once()
+
+    def test_history_lookup_requires_original_message_and_same_recent_view(self):
+        import importlib.util
+        import sys, types
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        spec = importlib.util.spec_from_file_location('runner_history_test',
+                 Path(__file__).resolve().parents[1]/'desktop-runner/afaq_runner.py')
+        mod = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'requests': types.ModuleType('requests')}):
+            spec.loader.exec_module(mod)
+        task = object.__new__(mod.Task)
+        task.wait = MagicMock()
+        proof = {'id': 'challengeOriginal','text': 'owner proof','collapsed':False}
+        newest = {'id': 'newestActual','text': 'recent message','collapsed':False}
+        anchor = 'anchor:' + sg.sha(proof['id']) + ':' + sg.sha(proof['text'])
+        page = MagicMock()
+        page.locator.return_value.first.inner_text.return_value = sg.TITLE
+        page.evaluate.side_effect = [[newest], True, [proof], True, [newest]]
+        found, view = task.wa_find_history_anchor(page, sg.TITLE, anchor)
+        self.assertEqual(found, {'id': proof['id'], 'text': proof['text']})
+        self.assertEqual(view, task.wa_view_keys([newest]))
+        self.assertEqual(page.evaluate.call_args_list[1].args[1], 'older')
+        self.assertEqual(page.evaluate.call_args_list[3].args[1], 'bottom')
+        page.evaluate.side_effect = [[newest], True, [proof], True, [{'id':'different','text':'recent message'}]]
+        self.assertEqual(task.wa_find_history_anchor(page, sg.TITLE, anchor), (None, set()))
+        page.locator.return_value.first.inner_text.return_value = 'قروب آخر'
+        self.assertEqual(task.wa_find_history_anchor(page, sg.TITLE, anchor), (None, set()))
+
+    def test_historical_proof_does_not_admit_other_group_or_messages_before_proof(self):
+        proof = {'id':'exactProof','text':'owner proof'}
+        recent = {'id':'recent','text':'وكيل: الحالة'}
+        other = {'id':'other','text':'وكيل: قديم'}
+        anchor = 'anchor:' + sg.sha(proof['id']) + ':' + sg.sha(proof['text'])
+        self.assertTrue(sg.member_after_anchor(anchor, 'waweb:recent', recent['text'], [proof,recent]))
+        self.assertFalse(sg.member_after_anchor(anchor, 'waweb:other', other['text'], [other,proof,recent]))
+        self.assertFalse(sg.member_after_anchor(anchor, 'waweb:recent', recent['text'], [{**proof,'id':'copy'},recent]))

@@ -411,10 +411,13 @@ def create_task(kind, params, actor=''):
         if not params['purpose']:
             params.pop('purpose')
     if kind == 'wa_group_read':
+        anchor = str(params.get('expected_group_anchor') or '')
         collect = bool(params.get('collect'))
         unread = bool(params.get('unread'))
         voice = [str(g)[:60] for g in (params.get('voice_groups') or []) if str(g).strip()][:3]
         params = {'groups': [str(g)[:60] for g in (params.get('groups') or []) if str(g).strip()][:6]}
+        if anchor and actor == 'متابعة تلقائية سكرتارية' and re.fullmatch(r'anchor:[0-9a-f]{64}:[0-9a-f]{64}', anchor):
+            params['expected_group_anchor'] = anchor
         if voice:  # groups whose latest voice notes are downloaded with the read (أمجد answers voice with voice)
             params['voice_groups'] = voice
         if collect:  # a department asked for the group's files (group_files)
@@ -548,11 +551,17 @@ def claim(request: Request):
         c.execute("""UPDATE runner_tasks SET status='stopped',finished_at=%s,
             result_json='{"error":"مهمة سابر قديمة؛ يلزم طلب جديد"}'
             WHERE status='queued' AND kind LIKE 'saber%%' AND created_at<NOW()-INTERVAL '30 minutes'""", (utcnow(),))
+        # Owner chose only new secretariat notices; skip old unsent outbox tasks
+        # atomically before claiming anything, without touching ongoing tasks.
+        if os.getenv('SECRETARY_GROUP_NEW_NOTICES_SINCE'):
+            from app import secretary_group
+            secretary_group.archive_old_notices(c)
         task = c.execute("""UPDATE runner_tasks SET status='running',device_id=%s,started_at=%s,offline_alerted=FALSE WHERE id=(
             SELECT id FROM runner_tasks WHERE status='queued'
             AND (%s OR params_json NOT LIKE '%%"expected_group_jid"%%')
             AND (%s OR params_json NOT LIKE '%%"expected_group_anchor"%%')
             AND (%s OR params_json::jsonb->>'purpose' IS DISTINCT FROM 'secretary_group')
+            AND (%s OR params_json NOT LIKE '%%"expected_group_anchor"%%')
             ORDER BY (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
                      (kind LIKE 'saber%%') DESC,
@@ -560,7 +569,8 @@ def claim(request: Request):
                      (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
                          (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
                           (request.headers.get('X-Afaq-Secretary-Anchor') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
-                          (request.headers.get('X-Afaq-Secretary-Clean') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
+                          (request.headers.get('X-Afaq-Secretary-Clean') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
+                          (request.headers.get('X-Afaq-Secretary-History') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
     if not task:
         return {'task': None}
     params = json.loads(task['params_json'])

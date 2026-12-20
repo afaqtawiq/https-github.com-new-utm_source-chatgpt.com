@@ -59,11 +59,13 @@ def secretary_tick():
     with db() as c:
         busy = c.execute("""SELECT 1 FROM runner_tasks WHERE kind='wa_group_read'
             AND created_by=%s AND status IN ('queued','running') LIMIT 1""", (SECRETARY_READ_ACTOR,)).fetchone()
-    if busy:
-        return None
-    tid, error = agent_runner.create_task('wa_group_read', {
-        'groups': [secretary_group.TITLE, secretary_group.TITLE.replace('آفاق', 'افاق')]
-    }, SECRETARY_READ_ACTOR)
+        if busy:
+            return None
+        anchor = secretary_group.pinned_anchor(c)
+    params = {'groups': [secretary_group.TITLE, secretary_group.TITLE.replace('آفاق', 'افاق')]}
+    if anchor:
+        params['expected_group_anchor'] = anchor
+    tid, error = agent_runner.create_task('wa_group_read', params, SECRETARY_READ_ACTOR)
     print('SECRETARY_GROUP_READ_QUEUED' if tid else 'SECRETARY_GROUP_READ_QUEUE_FAILED', tid or str(error)[:80], flush=True)
     return tid
 

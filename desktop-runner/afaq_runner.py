@@ -124,7 +124,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -648,10 +648,10 @@ class Task:
             if header != group or seen != {expected}:
                 raise ValueError('لم يتم التحقق من هوية قروب السكرتارية على واتساب؛ لم تُرسل رسالة.')
         anchor = str(self.params.get('expected_group_anchor') or '')
+        anchor_view = set()
         if anchor:
-            header = page.locator('#main header').first.inner_text(timeout=5000).split('\n')[0].strip()
-            rows = page.evaluate(self.WA_ROWS_JS) or []
-            if header != group or not self.wa_anchor_matches(anchor, rows):
+            proof, anchor_view = self.wa_find_history_anchor(page, group, anchor)
+            if not proof or not anchor_view:
                 raise ValueError('رسالة ربط السكرتارية غير موجودة في القروب المفتوح؛ لم تُرسل رسالة.')
         secretary = bool(expected or anchor) and self.params.get('purpose') == 'secretary_group'
         if secretary:
@@ -681,7 +681,7 @@ class Task:
             if self.wa_normalize(box.inner_text(timeout=5000)) not in self.wa_expected(lines):
                 raise ValueError('نص خانة الكتابة لا يطابق رسالة السكرتارية؛ لم أضغط إرسال.')
             header = page.locator('#main header').first.inner_text(timeout=5000).split('\n')[0].strip()
-            if header != group or (anchor and not self.wa_anchor_matches(anchor, page.evaluate(self.WA_ROWS_JS) or [])):
+            if header != group or (anchor and not (anchor_view & self.wa_view_keys(page.evaluate(self.WA_ROWS_JS) or []))):
                 raise ValueError('تغير القروب قبل الإرسال؛ لم أضغط إرسال.')
         before = {r['id'] for r in page.evaluate(self.WA_ROWS_JS) or []}
         page.keyboard.press('Enter')
@@ -699,7 +699,16 @@ class Task:
                     page.evaluate(self.WA_ROWS_JS, [mid])
         else:
             # An expansion in the last poll may already have exposed the body.
-            if not self.wa_posted(lines, before, page.evaluate(self.WA_ROWS_JS) or []):
+            final_rows = page.evaluate(self.WA_ROWS_JS) or []
+            if not self.wa_posted(lines, before, final_rows):
+                if secretary:
+                    candidates = self.wa_new_outgoing(before, final_rows)
+                    expected = self.wa_expected(lines)
+                    exact = sum(self.wa_normalize(r.get('text')) in expected for r in final_rows
+                                if r.get('id') not in before)
+                    self.step('WA_CONFIRM_DIAG new_rows=%d outgoing=%d exact_text=%d collapsed=%d' % (
+                        sum(r.get('id') not in before for r in final_rows), len(candidates), exact,
+                        sum(bool(r.get('collapsed')) for r in candidates)), False)
                 raise ValueError('كتبت الرسالة لكن تعذّر تأكيد ظهورها في القروب؛ تحقّق قبل إعادة الإرسال.')
         self.step('✍️ كتبت رسالة المكتب في القروب')
         return True
@@ -790,6 +799,75 @@ class Task:
                     hashlib.sha256(str(r['id']).encode()).hexdigest() == match[1]]
         return (len(matching) == 1 and not matching[0].get('collapsed') and
                 hashlib.sha256(str(matching[0].get('text') or '').strip().encode()).hexdigest() == match[2])
+
+    WA_HISTORY_SCROLL_JS = r"""(direction) => {
+      const main = document.querySelector('#main');
+      if (!main) return false;
+      const row = [...main.querySelectorAll('[data-id]')].find(r => !r.closest('header,footer'));
+      if (!row) return false;
+      // Scroll the actual message-list ancestor, never the sidebar or another chat.
+      const candidates = [];
+      for (let e = row.parentElement; e && e !== main.parentElement; e = e.parentElement) {
+        const style = getComputedStyle(e);
+        if (e.scrollHeight > e.clientHeight + 2 && /auto|scroll/.test(style.overflowY)) candidates.push(e);
+      }
+      const sc = candidates[0];
+      if (!sc) return false;
+      if (direction === 'bottom') sc.scrollTop = sc.scrollHeight;
+      else sc.scrollTop -= Math.max(300, sc.clientHeight * .85);
+      return true;
+    }"""
+
+    @staticmethod
+    def wa_view_keys(rows):
+        # Exact ID and content of actual top-level message bubbles, not names or previews.
+        return {(str(r['id']), hashlib.sha256(str(r.get('text') or '').strip().encode()).hexdigest())
+                for r in rows if r.get('id') and str(r.get('text') or '').strip() and not r.get('collapsed')}
+
+    def wa_find_history_anchor(self, page, group, anchor):
+        """Locate the pinned proof by scrolling only within the already-open group.
+
+        Restore the newest view and check overlap with the original newest view;
+        never trust a different chat based on its name alone.
+        """
+        def header():
+            return page.locator('#main header').first.inner_text(timeout=5000).split('\n')[0].strip()
+        if header() != group:
+            return None, set()
+        rows = page.evaluate(self.WA_ROWS_JS) or []
+        initial = self.wa_view_keys(rows)
+        def proof_row(visible):
+            if not self.wa_anchor_matches(anchor, visible):
+                return None
+            id_hash = anchor.split(':')[1]
+            return next({'id':r['id'], 'text':r['text']} for r in visible
+                        if hashlib.sha256(str(r.get('id') or '').encode()).hexdigest() == id_hash)
+        found = proof_row(rows)
+        if found:
+            return found, initial
+        if not initial:
+            return None, set()
+        moved = False
+        try:
+            for _ in range(14):
+                if header() != group:
+                    return None, set()
+                if not page.evaluate(self.WA_HISTORY_SCROLL_JS, 'older'):
+                    break
+                moved = True
+                self.wait(page, 1.1)
+                found = proof_row(page.evaluate(self.WA_ROWS_JS) or [])
+                if found:
+                    break
+        finally:
+            if moved and header() == group:
+                page.evaluate(self.WA_HISTORY_SCROLL_JS, 'bottom')
+                self.wait(page, 1.0)
+        if not found or header() != group:
+            return None, set()
+        # The current chat must still display at least one exact original recent message.
+        latest = self.wa_view_keys(page.evaluate(self.WA_ROWS_JS) or [])
+        return (found, latest) if initial & latest else (None, set())
 
     def wa_secretary_rows(self, page, name, messages):
         # Only the target group; use actual text of top-level bubbles, not quoted previews.
@@ -987,6 +1065,17 @@ class Task:
                 continue
             msgs = page.evaluate(self.WA_READ_JS) or []
             msgs, verified_secretariat = self.wa_secretary_rows(page, name, msgs)
+            history_anchor = str(self.params.get('expected_group_anchor') or '')
+            proof = None
+            if verified_secretariat and history_anchor:
+                proof, current_view = self.wa_find_history_anchor(page, name, history_anchor)
+                if proof and current_view:
+                    # Re-read the current bottom after searching; include only the original proof
+                    # from history, not old conversation contents or other historical commands.
+                    msgs, verified_secretariat = self.wa_secretary_rows(page, name, page.evaluate(self.WA_READ_JS) or [])
+                    if not verified_secretariat or not (current_view & self.wa_view_keys(page.evaluate(self.WA_ROWS_JS) or [])):
+                        proof = None
+                        msgs, verified_secretariat = [], False
             # Owner, 14 Dec 2026: transfer receipts arrive as pictures — a picture of each recent image message goes
             # with the read so the server can read the receipt (amount, recipient, date).
             import base64
@@ -1004,7 +1093,10 @@ class Task:
                 self.wa_collect_files(page, name, msgs[-8:], limit=4)
             if any(v in name for v in (self.params.get('voice_groups') or [])):
                 self.wa_fetch_voices(page, name, msgs[-5:])
-            result.append({'group': name, 'messages': msgs[-60:], 'secretary_verified_rows': verified_secretariat})
+            picked = msgs[-60:]
+            if proof and not any(m.get('id') == proof['id'] for m in picked):
+                picked = [proof] + picked[-59:]
+            result.append({'group': name, 'messages': picked, 'secretary_verified_rows': verified_secretariat})
             try:  # clear a search typed for this group, so the next group is looked up in the full chat list
                 box = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
                 if box.count() and (box.inner_text(timeout=2000) if box.get_attribute('contenteditable') else box.input_value(timeout=2000)).strip():

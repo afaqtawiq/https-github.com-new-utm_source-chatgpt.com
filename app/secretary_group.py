@@ -5,6 +5,7 @@ opaque message IDs, bind the owner's unique proof message and recheck its
 identity and content before sending or accepting any group command.
 """
 import contextvars
+import datetime as dt
 import hashlib
 import hmac
 import os
@@ -216,6 +217,14 @@ def observe(name, messages):
     return seen
 
 
+def pinned_anchor(c):
+    """Read an already bound proof for a read-only history search even if stale."""
+    init(c)
+    row = c.execute('SELECT jid FROM secretary_group_identity WHERE singleton=1').fetchone()
+    jid = row['jid'] if row else None
+    return jid if isinstance(jid, str) and ANCHOR_RE.fullmatch(jid) else None
+
+
 def current_jid(c):
     init(c)
     row = c.execute("""SELECT jid FROM secretary_group_identity WHERE singleton=1
@@ -345,6 +354,38 @@ def accept_owner_confirmed_test(c, jid):
     return bool(row)
 
 
+def archive_old_notices(c):
+    """Keep pre-cutoff notices for audit; do not send or retry them.
+
+    A notice already being sent or of uncertain delivery is never canceled,
+    reset, or retried. Only still-pending notices and unclaimed queued
+    outbox tasks are eligible; the test/commands are not affected.
+    """
+    cutoff = os.getenv('SECRETARY_GROUP_NEW_NOTICES_SINCE', '').strip()
+    if not enabled() or not cutoff:
+        return
+    try:
+        since = dt.datetime.fromisoformat(cutoff.replace('Z', '+00:00'))
+        if since.tzinfo is None:
+            raise ValueError('timezone required')
+    except ValueError:
+        print('SECRETARY_GROUP_NOTICE_CUTOFF_INVALID', flush=True)
+        return
+    init(c)
+    c.execute("""WITH stopped AS (
+        UPDATE runner_tasks t SET status='stopped',finished_at=NOW(),
+            result_json='{"error":"تنبيه قديم؛ اختارت الإدارة الرسائل الجديدة فقط"}'
+        FROM secretary_group_outbox o
+        WHERE o.task_id=t.id AND o.created_at<%s AND o.body<>%s
+          AND o.state='queued' AND t.status='queued' AND t.kind='wa_group_post'
+          AND t.params_json::jsonb->>'purpose'='secretary_group'
+        RETURNING t.id
+    )
+    UPDATE secretary_group_outbox SET state='archived_old'
+    WHERE (state='pending' AND created_at<%s AND body<>%s)
+       OR task_id IN (SELECT id FROM stopped)""", (since, TEST_NOTICE, since, TEST_NOTICE))
+
+
 def flush(limit=5):
     from app import mgmt_group
     if not enabled() or not mgmt_group.runner_online():
@@ -352,6 +393,7 @@ def flush(limit=5):
     sent = 0
     for _ in range(limit):
         with db() as c:
+            archive_old_notices(c)
             jid = current_jid(c)
             if not jid:
                 break
