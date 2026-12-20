@@ -260,3 +260,20 @@ class SecretaryGroupTest(unittest.TestCase):
         self.assertFalse(mod.Task.wa_anchor_matches(anchor, [{**m,'text':'wrong proof'}]))
         self.assertFalse(mod.Task.wa_anchor_matches(anchor, [m,m]))
         self.assertFalse(mod.Task.wa_anchor_matches(anchor, [{**m,'collapsed':True}]))
+
+    def test_recovery_is_test_only_and_requires_terminal_preflight_failure(self):
+        from unittest.mock import MagicMock
+        c = MagicMock()
+        c.execute.return_value.fetchone.return_value = {'id': 101}
+        self.assertTrue(sg.recover_test_preflight(c))
+        sql, params = c.execute.call_args.args
+        self.assertIn("t.status='failed'", sql)
+        self.assertIn("o.preflight_retries=0", sql)
+        self.assertIn("NOT EXISTS", sql)
+        self.assertIn("s.ok OR s.text<>%s", sql)
+        self.assertIn("NOT (t.params_json::jsonb ? 'file_b64')", sql)
+        self.assertEqual(params[0], sg.TEST_NOTICE)
+        self.assertEqual(params[2], sg.HEADER + 'تنبيه الإدارة\n' + sg.TEST_NOTICE)
+        self.assertEqual(params[3:], (sg.PREFLIGHT_BROWSER_CLOSED, sg.PREFLIGHT_BROWSER_CLOSED))
+        c.execute.return_value.fetchone.return_value = None
+        self.assertFalse(sg.recover_test_preflight(c))
