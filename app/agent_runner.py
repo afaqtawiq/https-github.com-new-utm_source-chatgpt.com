@@ -549,9 +549,8 @@ def claim(request: Request):
             ORDER BY (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
                      (kind LIKE 'saber%%') DESC,
-                     (kind='wa_group_read') DESC,
                      (kind='wa_group_read' AND created_by='متابعة تلقائية سكرتارية') DESC,
-                     id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
+                     (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
                          (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
     if not task:
         return {'task': None}

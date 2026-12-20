@@ -137,3 +137,13 @@ class SecretaryGroupTest(unittest.TestCase):
             conn.execute.return_value.fetchone.return_value = {'one': 1}
             self.assertIsNone(wf.secretary_tick())
             self.assertEqual(runner.create_task.call_count, 1)
+
+    def test_runner_keeps_posts_and_reads_ahead_of_old_backlog(self):
+        from pathlib import Path
+        source = (Path(__file__).resolve().parents[1] / 'app/agent_runner.py').read_text()
+        claim = source.split('def claim(request: Request):', 1)[1].split('@router.get', 1)[0]
+        post = claim.index("ORDER BY (kind='wa_group_post') DESC")
+        dedicated_read = claim.index("(kind='wa_group_read' AND created_by='متابعة تلقائية سكرتارية') DESC")
+        general_read = claim.index("(kind='wa_group_read') DESC, id")
+        self.assertLess(post, dedicated_read)
+        self.assertLess(dedicated_read, general_read)
