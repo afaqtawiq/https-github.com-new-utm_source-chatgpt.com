@@ -99,6 +99,11 @@ def test_office_policy_preserves_dept_tools_and_shared_archive_permission(monkey
     available = {t['name'] for t in ca.TOOLS}
     for key, dept in vo.DEPARTMENTS.items():
         scope = vo.scope(key)
+        if key == 'agriculture':
+            # The agriculture desk uses an isolated handler, not shared office tools.
+            assert scope['tools'] == set()
+            assert dept['role'] in scope['system']
+            continue
         # only Noura (finance) may also prepare a message for the management group (16 Dec 2026)
         extra = {'archive_delete'} | ({'send_management_group'} if key == 'finance' else set())
         if key == 'saber':
