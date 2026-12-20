@@ -393,3 +393,26 @@ class SecretaryGroupTest(unittest.TestCase):
         self.assertTrue(sg.member_after_anchor(anchor, 'waweb:recent', recent['text'], [proof,recent]))
         self.assertFalse(sg.member_after_anchor(anchor, 'waweb:other', other['text'], [other,proof,recent]))
         self.assertFalse(sg.member_after_anchor(anchor, 'waweb:recent', recent['text'], [{**proof,'id':'copy'},recent]))
+
+
+    def test_amjad_policy_uses_current_authorized_statement_target(self):
+        # Keep agent-facing guidance aligned with the protected sender. No DB or WhatsApp actions.
+        import ast
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        tree = ast.parse((root / 'app/command_agent.py').read_text(encoding='utf-8'))
+        descriptions = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                        and isinstance(n.value, str) and n.value.startswith('أمجد — حسابات الشدريسي:')]
+        self.assertEqual(len(descriptions), 1)
+        self.assertIn('statement_target()', descriptions[0])
+        self.assertIn('سكرتارية آفاق طويق', descriptions[0])
+        self.assertIn('Never bypass identity verification', descriptions[0])
+        office = ast.parse((root / 'app/virtual_office.py').read_text(encoding='utf-8'))
+        scope = next(n for n in office.body if isinstance(n, ast.FunctionDef) and n.name == 'scope')
+        self.assertTrue(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                            and n.func.id == 'statement_target' for n in ast.walk(scope)))
+        roles = [n.value for n in ast.walk(office) if isinstance(n, ast.Constant)
+                 and isinstance(n.value, str) and n.value.startswith('أنت أمجد، محاسب')]
+        self.assertEqual(len(roles), 1)
+        self.assertIn('سكرتارية آفاق طويق', roles[0])
+        self.assertIn('لا تتجاوز التحقق', roles[0])
