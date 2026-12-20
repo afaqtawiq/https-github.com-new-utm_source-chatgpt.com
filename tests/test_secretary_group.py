@@ -305,3 +305,40 @@ class SecretaryGroupTest(unittest.TestCase):
         self.assertLess(method.index('نص خانة الكتابة لا يطابق'), method.index("page.keyboard.press('Enter')"))
         self.assertIn('X-Afaq-Secretary-Clean', runner)
         self.assertIn('X-Afaq-Secretary-Clean', (root/'app/agent_runner.py').read_text())
+
+    def test_windows_supervisor_waits_across_update_and_crash(self):
+        import importlib.util
+        import sys, types
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        spec = importlib.util.spec_from_file_location('runner_supervisor_test',
+                 Path(__file__).resolve().parents[1]/'desktop-runner/afaq_runner.py')
+        mod = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'requests': types.ModuleType('requests')}):
+            spec.loader.exec_module(mod)
+        a, b, c = MagicMock(), MagicMock(), MagicMock()
+        a.wait.return_value, b.wait.return_value, c.wait.return_value = mod.RESTART_AFTER_UPDATE, 1, 0
+        with patch.object(mod.subprocess, 'Popen', side_effect=[a, b, c]) as spawn, patch.object(mod.time, 'sleep') as sleep:
+            self.assertEqual(mod.supervise_windows_runner(), 0)
+            self.assertEqual(spawn.call_count, 3)
+            self.assertTrue(all(x.kwargs['env'][mod.SUPERVISED] == '1' for x in spawn.call_args_list))
+            sleep.assert_called_once_with(10)
+            a.wait.assert_called_once()
+            b.wait.assert_called_once()
+            c.wait.assert_called_once()
+
+    def test_windows_supervisor_does_not_restart_intentional_stop(self):
+        import importlib.util
+        import sys, types
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        spec = importlib.util.spec_from_file_location('runner_supervisor_stop_test',
+                 Path(__file__).resolve().parents[1]/'desktop-runner/afaq_runner.py')
+        mod = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'requests': types.ModuleType('requests')}):
+            spec.loader.exec_module(mod)
+        child = MagicMock()
+        child.wait.return_value = 0xC000013A
+        with patch.object(mod.subprocess, 'Popen', return_value=child) as spawn:
+            self.assertEqual(mod.supervise_windows_runner(), 0)
+            spawn.assert_called_once()
