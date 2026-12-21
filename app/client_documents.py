@@ -13,10 +13,19 @@ import datetime as dt
 import json
 import io
 import re
+import unicodedata
 
 from app.storage import db, utcnow
 
 TYPES = (
+    # Owner 19 Dec 2026: «كل شغلها غلط … أكثر من 4 ساعات عشان نرفع مستندات مدى التطوير». A FASAH authorization («تفويض مخلص
+    # جمركي») is checked before the broker licence, and the shipment documents the team sends (bill of lading, invoice,
+    # customs declaration, payment receipt) have their own types instead of being refused as unknown.
+    ('fasah_authorization', 'تفويض فسح', r'تفويض|توكيل|authori[sz]'),
+    ('bill_of_lading', 'بوليصة شحن', r'بوليص|bill\s*of\s*lading|waybill|\bB/L\b'),
+    ('payment_receipt', 'إيصال سداد', r'سداد|إيصال|ايصال|receipt|payment\s*advice'),
+    ('customs_declaration', 'بيان جمركي', r'بيان\s*(ال)?جمرك|customs\s*declaration'),
+    ('commercial_invoice', 'فاتورة', r'فاتور|invoice'),
     ('customs_license', 'رخصة التخليص الجمركي', r'رخص\S*\s*(ال)?تخليص|مخلص|customs\s*(broker|licen)'),
     ('transport_license', 'رخصة النقل', r'رخص\S*\s*(ال)?نقل|نقل\s*بري|transport\s*licen'),
     ('commercial_registration', 'السجل التجاري', r'سجل\s*تجار|السجل|commercial\s*reg|\bCR\b'),
@@ -24,7 +33,6 @@ TYPES = (
     ('zakat_certificate', 'شهادة الزكاة', r'زكا'),
     ('national_address', 'العنوان الوطني', r'عنوان\s*وطني|العنوان|national\s*address'),
     ('chamber_certificate', 'شهادة الغرفة التجارية', r'غرف'),
-    ('fasah_authorization', 'تفويض فسح', r'تفويض|توكيل|authori[sz]'),
     ('authorization_letter', 'خطاب تفويض', r'خطاب'),
     ('id_copy', 'هوية/إقامة المفوض', r'هوي|اقام|إقام|جواز|\bid\b'),
     ('municipal_license', 'رخصة البلدية', r'بلدي'),
@@ -408,18 +416,38 @@ def _date(value):
     return dt.date.fromisoformat(value).isoformat()
 
 
+def _json_object(raw):
+    """The model's answer may wrap the JSON in Markdown or a sentence (19 Dec 2026: JSONDecodeError on a real upload)."""
+    text = str(raw or '').strip()
+    try:
+        return json.loads(text)
+    except ValueError:
+        start, end = text.find('{'), text.rfind('}')
+        if start < 0 or end <= start:
+            raise
+        return json.loads(text[start:end + 1])
+
+
+def _heading_fits(heading, kind):
+    """The heading names this type: by the general classifier, or by this type's own words."""
+    if type_of(heading) == kind:
+        return True
+    pattern = next((p for k, _, p in TYPES if k == kind), None)
+    return bool(pattern and re.search(pattern, str(heading), re.I))
+
+
 def _parse_facts(raw):
-    obj = json.loads(raw)
+    obj = _json_object(raw)
     if not isinstance(obj,dict) or obj.get('readable') is not True:
         raise ValueError('unreadable')
     company,kind,heading = (obj.get(k) for k in ('company','kind','heading'))
     if not isinstance(company,str) or not 2 <= len(company.strip()) <= 120 or not key_of(company) or key_of(company) in {'غير مذكور','غير معروف','غير واضح','unknown','none','null','لا يوجد'}:
         raise ValueError('missing company')
-    if not isinstance(kind,str) or kind not in LABEL or not isinstance(heading,str) or type_of(heading) != kind:
+    if not isinstance(kind,str) or kind not in LABEL or not isinstance(heading,str) or not _heading_fits(heading, kind):
         raise ValueError('unclear document heading')
     if obj.get('multiple_documents') is not False or not obj.get('company_evidence'):
         raise ValueError('ambiguous document')
-    if key_of(company) not in key_of(str(obj['company_evidence'])):
+    if _evidence_key(company) not in _evidence_key(str(obj['company_evidence'])) and key_of(company) not in key_of(str(obj['company_evidence'])):
         raise ValueError('missing company evidence')
     num = obj.get('number')
     if num is not None and (not isinstance(num,str) or len(num)>120):
@@ -456,7 +484,9 @@ def _source_text(row):
 
 
 def _evidence_key(value):
-    # Arabic PDF renderers may insert bidi control characters, spaces and diacritics.
+    # Arabic PDF renderers may insert bidi control characters, spaces and diacritics, and pdftotext returns Arabic
+    # presentation forms (ﻣﺆﺳﺴﺔ) that NFKC turns back into ordinary letters (19 Dec 2026: every Arabic PDF was refused).
+    value = unicodedata.normalize('NFKC', str(value))
     return ''.join(re.findall(r'[\w]',re.sub(r'[ًٌٍَُِّْـ]','',str(value)).translate(str.maketrans('ىةأإآ','يهااا')).casefold()))
 
 
@@ -468,7 +498,12 @@ def _check_source(facts, text):
         return
     for field in ('company','heading'):
         value = _evidence_key(facts[field])
-        if len(value) < 3 or value not in source:
+        # Visual-order PDFs give Arabic reversed; the company's distinctive word is enough evidence for the name.
+        words = [w for w in (_evidence_key(x) for x in str(facts[field]).split()) if len(w) >= 3]
+        if field == 'company':
+            words = [w for w in words if w not in {_evidence_key(x) for x in ('شركة', 'مؤسسة', 'للتجارة', 'المحدودة', 'company', 'est')}] or words
+        found = value in source or value[::-1] in source or (words and any(w in source or w[::-1] in source for w in words))
+        if len(value) < 3 or not found:
             raise ValueError('source evidence mismatch')
 
 
