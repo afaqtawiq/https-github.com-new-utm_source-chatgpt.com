@@ -54,7 +54,7 @@ def _blocks(data, mime):
             img = img.resize((int(w * scale), int(h * scale)))
             w, h = img.size
         if h <= 1400:
-            return [staff_documents._image_block(data, mime)]
+            return staff_documents._image_block(data, mime)
         out, top, step = [{'type': 'text', 'text': 'الصورة مقسومة لشرائح من الأعلى للأسفل بينها تداخل؛ الصف المكرر بين شريحتين اكتبه مرة وحدة.'}], 0, 1100
         while top < h:
             part = img.crop((0, top, w, min(h, top + 1200)))
@@ -64,7 +64,7 @@ def _blocks(data, mime):
             top += step
         return out
     except Exception:
-        return [staff_documents._image_block(data, mime)]
+        return staff_documents._image_block(data, mime)
 
 
 async def extract(data, mime):
