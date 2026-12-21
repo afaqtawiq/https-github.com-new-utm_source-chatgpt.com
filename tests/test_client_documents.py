@@ -161,3 +161,15 @@ def test_wrong_company_in_source_is_still_refused():
     facts = cd._parse_facts(result('شركة مدى التطوير للتجارة', 'commercial_registration'))
     with pytest.raises(ValueError):
         cd._check_source(facts, 'السجل التجاري ' * 5 + 'شركة سلة الرحائب للتجارة ' * 3)
+
+
+def test_saber_shipment_certificate_is_not_a_broker_licence():
+    import json
+    from app import client_documents as cd
+    raw = json.dumps({'readable': True, 'multiple_documents': False, 'company': 'مؤسسة مدى التطوير الحديث للتجارة',
+                      'company_evidence': 'مؤسسة مدى التطوير الحديث للتجارة', 'kind': 'customs_license',
+                      'heading': 'رخصة تخليص', 'number': 'CN-26-2689498', 'issued': '2026-12-14', 'expiry': '2027-03-14'},
+                     ensure_ascii=False)
+    assert cd._parse_facts(raw)['kind'] == 'saber_certificate'
+    assert cd.type_of('شهادة مطابقة الإرسالية') == 'saber_certificate'
+    assert cd.type_of('رخصة مخلص جمركي') == 'customs_license'

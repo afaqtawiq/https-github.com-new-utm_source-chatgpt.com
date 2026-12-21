@@ -26,6 +26,9 @@ TYPES = (
     ('payment_receipt', 'إيصال سداد', r'سداد|إيصال|ايصال|receipt|payment\s*advice'),
     ('customs_declaration', 'بيان جمركي', r'بيان\s*(ال)?جمرك|customs\s*declaration'),
     ('commercial_invoice', 'فاتورة', r'فاتور|invoice'),
+    # Owner 21 Dec 2026: «رخصة تخليص جمركي في مستندات مدى التطوير؟ مستورد عندو رخصة تخليص ايش هذا» — a SABER shipment
+    # certificate (number like CN-26-2689498: origin country, year, serial) is not a broker licence.
+    ('saber_certificate', 'شهادة مطابقة سابر للإرسالية', r'سابر|saber|مطابق|conformity|shipment\s*certificate'),
     ('customs_license', 'رخصة التخليص الجمركي', r'رخص\S*\s*(ال)?تخليص|مخلص|customs\s*(broker|licen)'),
     ('transport_license', 'رخصة النقل', r'رخص\S*\s*(ال)?نقل|نقل\s*بري|transport\s*licen'),
     ('commercial_registration', 'السجل التجاري', r'سجل\s*تجار|السجل|commercial\s*reg|\bCR\b'),
@@ -37,7 +40,7 @@ TYPES = (
     ('id_copy', 'هوية/إقامة المفوض', r'هوي|اقام|إقام|جواز|\bid\b'),
     ('municipal_license', 'رخصة البلدية', r'بلدي'),
     ('import_license', 'رخصة/سجل مستورد', r'مستورد|استيراد|import'),
-    ('saber_account', 'حساب سابر', r'سابر|saber'),
+    ('saber_account', 'حساب سابر', r'حساب\s*سابر|saber\s*account'),
     ('contract', 'عقد', r'عقد|contract'),
     ('sfda_license', 'رخصة الغذاء والدواء', r'غذاء|غذائي|sfda|food'),
     ('bank_letter', 'خطاب بنكي/آيبان', r'بنك|ايبان|آيبان|iban'),
@@ -61,6 +64,12 @@ def init():
             data BYTEA NOT NULL, sha256 TEXT NOT NULL, received_at TIMESTAMPTZ NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending', reason TEXT NOT NULL DEFAULT '',
             archive_id BIGINT)''')
+        c.execute("""UPDATE client_documents SET doc_type='saber_certificate',
+            title=REPLACE(title,'رخصة التخليص الجمركي','شهادة مطابقة سابر للإرسالية')
+            WHERE doc_type='customs_license' AND (title||' '||note||' '||filename) ~ %s""", (SABER_NO.pattern,))
+
+
+SABER_NO = re.compile(r'[A-Z]{2}-[0-9]{2}-[0-9]{7}')
 
 
 def key_of(company):
@@ -452,6 +461,8 @@ def _parse_facts(raw):
     num = obj.get('number')
     if num is not None and (not isinstance(num,str) or len(num)>120):
         raise ValueError('invalid number')
+    if kind in ('customs_license', 'saber_account') and num and SABER_NO.fullmatch(num.strip()):
+        kind = 'saber_certificate'
     issued, expiry = _date(obj.get('issued')), _date(obj.get('expiry'))
     if issued and expiry and issued>expiry:
         raise ValueError('inconsistent dates')
