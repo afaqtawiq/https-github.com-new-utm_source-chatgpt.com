@@ -92,19 +92,90 @@ def word_text(data):
     return re.sub(r'\n{3,}', '\n\n', _html.unescape(text)).strip()
 
 
+def _jpeg_block(img):
+    out = io.BytesIO()
+    img.convert('RGB').save(out, 'JPEG', quality=85)
+    return {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': base64.b64encode(out.getvalue()).decode()}}
+
+
+def _tiles(img, width=1400, height=1500, overlap=120, limit=8):
+    """Owner, 21 Dec 2026: «سلطان لا يستطيع قراءة ملف الصور». A phone screenshot or a scanned page joined into one tall image
+    was shrunk whole to 1600 px — a 1080×6000 screenshot became 288 px wide and unreadable. Keep the width readable and cut
+    the height into overlapping pieces instead."""
+    if img.width > width:
+        img = img.resize((width, max(1, round(img.height * width / img.width))))
+    if img.height <= height * 1.15:
+        return [img]
+    parts, top = [], 0
+    while top < img.height and len(parts) < limit:
+        parts.append(img.crop((0, top, img.width, min(img.height, top + height))))
+        top += height - overlap
+    return parts
+
+
 def _image_block(data, mime):
-    """Keep images within the model's limits (long side ≤ 1600 px, JPEG)."""
+    """One image as model blocks: a normal photo stays one picture (long side ≤ 1600 px); a tall or wide one is cut into
+    readable pieces. Returns a LIST of blocks."""
     try:
         from PIL import Image
         img = Image.open(io.BytesIO(data))
+        img.load()
+        tall = img.height > 1.6 * img.width and img.height > 1600
+        if tall:
+            return [_jpeg_block(t) for t in _tiles(img)]
         if max(img.size) > 1600 or len(data) > 3_500_000:
             img.thumbnail((1600, 1600))
-            out = io.BytesIO()
-            img.convert('RGB').save(out, 'JPEG', quality=85)
-            data, mime = out.getvalue(), 'image/jpeg'
+            return [_jpeg_block(img)]
     except Exception:
         pass
-    return {'type': 'image', 'source': {'type': 'base64', 'media_type': mime, 'data': base64.b64encode(data).decode()}}
+    return [{'type': 'image', 'source': {'type': 'base64', 'media_type': mime, 'data': base64.b64encode(data).decode()}}]
+
+
+def pdf_page_images(data, max_pages=6, limit=12):
+    """Pages of a PDF rendered (pdftoppm) and cut like a tall image, so a scanned or photo-only page is read at full size."""
+    import subprocess
+    import tempfile
+    if not data.startswith(b'%PDF') or len(data) > 15 * 1024 * 1024:
+        return []
+    blocks = []
+    try:
+        from PIL import Image
+        with tempfile.TemporaryDirectory(prefix='afaq-pdfimg-') as tmp:
+            path = os.path.join(tmp, 'd.pdf')
+            with open(path, 'wb') as fh:
+                fh.write(data)
+            subprocess.run(['pdftoppm', '-r', '150', '-l', str(max_pages), '-jpeg', path, os.path.join(tmp, 'p')],
+                           capture_output=True, timeout=60, check=False)
+            for name in sorted(n for n in os.listdir(tmp) if n.startswith('p') and n.endswith('.jpg')):
+                with Image.open(os.path.join(tmp, name)) as img:
+                    img.load()
+                    blocks += [_jpeg_block(t) for t in _tiles(img)]
+                if len(blocks) >= limit:
+                    break
+    except Exception as exc:
+        print('PDF_PAGE_IMAGES', type(exc).__name__, str(exc)[:120], flush=True)
+        return []
+    return blocks[:limit]
+
+
+def _scanned(data):
+    """True when the PDF's content is (partly) pictures: almost no text layer, or embedded images (a scan, a photo of a
+    national address card or a FASAH screenshot pasted into the chamber letter)."""
+    import subprocess
+    import tempfile
+    try:
+        from app.saber_certificate import pdf_pages
+        if len(''.join(pdf_pages(data, max_pages=6))) < 80:
+            return True
+        with tempfile.TemporaryDirectory(prefix='afaq-pdfimg-') as tmp:
+            path = os.path.join(tmp, 'd.pdf')
+            with open(path, 'wb') as fh:
+                fh.write(data)
+            out = subprocess.run(['pdfimages', '-list', '-l', '6', path], capture_output=True, timeout=20, check=False)
+        rows = [r.split() for r in out.stdout.decode('utf-8', 'replace').splitlines()[2:]]
+        return any(len(r) > 4 and r[3].isdigit() and r[4].isdigit() and int(r[3]) * int(r[4]) > 200_000 for r in rows)
+    except Exception:
+        return False
 
 
 def filename_of(payload, index):
@@ -217,11 +288,16 @@ def _content(row):
     data = bytes(row['data'])
     kind, mime = kind_of(row.get('filename'), data)
     if kind == 'image':
-        return [_image_block(data, mime)]
+        return _image_block(data, mime)
     if kind == 'word':
         return [{'type': 'text', 'text': 'نص ملف الوورد:\n' + word_text(data)[:150000]}]
     from app.statement_import import content_for
-    return content_for(data, row['mime'])
+    blocks = content_for(data, row['mime'])
+    if data.startswith(b'%PDF') and _scanned(data):
+        pages = pdf_page_images(data)
+        if pages:
+            blocks += [{'type': 'text', 'text': 'صور صفحات نفس الملف بدقة كاملة (مقطعة للقراءة) — اقرأ كل جزء منها:'}] + pages
+    return blocks
 
 
 def companions(row, minutes=10, limit=2):
