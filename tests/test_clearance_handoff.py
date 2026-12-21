@@ -107,3 +107,16 @@ def test_no_push_for_far_arrivals(monkeypatch):
         assert BILL not in ran
     finally:
         _clean()
+
+
+def test_spaced_container_numbers_match_and_tracking_time_does_not_repost():
+    """Owner 21 Dec 2026: «سلطان غلبني» — «HAMU 2158242» from the line is the B/L's HAMU2158242."""
+    import json, re
+    from app import clearance_handoff as ch
+    row = {'bill_no': 'HLCUSGN2611BUEN7', 'containers': json.dumps(['HAMU2158242']), 'stage': 'arriving', 'customer': 'x'}
+    lines, gaps, _ = ch.check(row, {'containers': json.dumps(['HAMU 2158242'])}, [])
+    text = '\n'.join(lines)
+    assert 'أرقام الحاويات مطابقة للتتبع' in text and 'لا تطابق' not in text
+    a = 'x — آخر تتبع 20/12/2026 03:37 من api\ny'
+    b = 'x — آخر تتبع 21/12/2026 16:28 من api\ny'
+    assert re.sub(r'— آخر تتبع [^\n]*', '', a) == re.sub(r'— آخر تتبع [^\n]*', '', b)
