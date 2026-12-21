@@ -45,4 +45,4 @@ def test_line_reply_bodies_and_what_the_line_asked():
 def test_sultan_has_line_replies():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     vo = open(os.path.join(root, 'app', 'virtual_office.py'), encoding='utf-8').read()
-    assert "'freight_quote_request', 'line_replies')" in vo and 'شغّل line_replies' in vo
+    assert "'line_replies', 'line_email'" in vo and 'شغّل line_replies' in vo
