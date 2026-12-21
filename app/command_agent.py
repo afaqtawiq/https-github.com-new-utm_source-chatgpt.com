@@ -170,6 +170,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'which': {'type': 'string', 'enum': ['import', 'export']}}}},
     {'name': 'runner_task', 'description': 'Manager only. Create a task for the WORK COMPUTER browser: download_test (first trial), read_page (url), download_file (url), fill_form (url + fields [{label,value}] + optional submit_label; submitting waits for the manager approval), fasah_declarations (which import/export, party = importer/exporter name filter e.g. «سلة», since YYYY-MM-DD, pages 1-20 — read-only list; new unbilled سلة الرحائب declarations are then prepared for billing with a confirmation code), fasah_details (number — read one declaration invoice and fees), inspect_form (describe the FASAH screen the manager already opened, e.g. «بيان جديد»: fields, types, drop-down options, buttons — read-only, no typing or clicking; use for «اقرأ شاشة البيان الجديد في فسح» «افحص خانات البيان»). Allowed sites only; never passwords/OTP.',
      'input_schema': {'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['download_test', 'read_page', 'download_file', 'fill_form', 'fasah_declarations', 'fasah_details', 'inspect_form']}, 'url': {'type': 'string'}, 'which': {'type': 'string'}, 'party': {'type': 'string'}, 'since': {'type': 'string'}, 'pages': {'type': 'string'}, 'number': {'type': 'string'}, 'fields': {'type': 'array', 'items': {'type': 'object', 'properties': {'label': {'type': 'string'}, 'value': {'type': 'string'}}}}, 'submit_label': {'type': 'string'}}, 'required': ['kind']}},
+    {'name': 'line_replies', 'description': 'WHAT THE SHIPPING LINE ACTUALLY ANSWERED on one B/L or container: reads the bodies of the line\'s emails in the official inbox (without quoted history or auto-acknowledgements) and lists what the line asked us for (original B/L, NCD, authorization, CR, tax certificate…). Run it BEFORE any new email to a line about a B/L, and whenever the owner asks about a D/O, telex or line follow-up.',
+     'input_schema': {'type': 'object', 'properties': {'bill': {'type': 'string'}}, 'required': ['bill']}},
     {'name': 'shipping_agents_directory', 'description': 'Sultan: the Jeddah SHIPPING AGENTS DIRECTORY registered in the system (39+ lines/agents: CMA CGM, MSC, Maersk, Hapag-Lloyd, COSCO, ONE, Evergreen, OOCL, PIL…) with every contact purpose, email and phone. query = agent name or email part (empty = all names). Use it FIRST whenever someone asks for shipping agents, their emails or contacts — never say there is no agents list.',
      'input_schema': {'type': 'object', 'properties': {'query': {'type': 'string'}}}},
     {'name': 'freight_quote_request', 'description': 'Sultan: PREPARE an ocean-freight RATE REQUEST email (Arabic + English) to shipping agents from the registered directory, in one batch (max 15), sent from the official mailbox only after the manager confirms with «نفذ». pol = port of loading, pod = port of discharge, size = 20/40/40HC/45, count = number of containers, commodity, ready = cargo ready date, agents = names separated by commas, or «الكل» / empty for all agents with an email — then it ALSO searches the web for the lines/agents that serve this exact route (e.g. Jeddah → Berbera), adds the ones with a published email to the directory, and puts them first. Never ask the manager for agent names or emails: call this tool directly with the route. Use for «راسل شركات الشحن واطلب عروض أسعار» «اطلب أسعار شحن من شنغهاي لجدة». action=status lists the requests already sent.',
@@ -2051,6 +2053,25 @@ def tool_ask_colleague(c, a):
     finally:
         COLLEAGUE_DEPTH.reset(depth)
     return f"رد {virtual_office.DEPARTMENTS[key].get('person')}:\n{reply}"
+
+
+def tool_line_replies(c, a):
+    from app import line_replies, shipment_files
+    from app.storage import db
+    q = re.sub(r'[^A-Za-z0-9]', '', str(a.get('bill') or '')).upper()
+    if len(q) < 8:
+        return 'اذكر رقم البوليصة أو الحاوية.'
+    boxes = []
+    try:
+        shipment_files.init()
+        with db() as c2:
+            row = c2.execute("SELECT bill_no, containers FROM shipment_files WHERE upper(bill_no)=%s OR upper(replace(containers,' ','')) LIKE %s LIMIT 1",
+                             (q, '%' + q + '%')).fetchone()
+        if row:
+            q, boxes = row['bill_no'], json.loads(row['containers'] or '[]')
+    except Exception:
+        pass
+    return line_replies.text(q, boxes)
 
 
 def tool_send_email(c, a):
