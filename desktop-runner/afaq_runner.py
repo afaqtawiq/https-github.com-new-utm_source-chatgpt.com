@@ -1914,10 +1914,12 @@ class Task:
   if (!vm) return 'novm';
   const ds = [...document.querySelectorAll('[role=dialog]')].filter(d => d.getClientRects().length); const top = ds[ds.length - 1]; const it = vm.$data.itemTemp;
   const labIn = re => { const lab = [...top.querySelectorAll('label')].find(l => re.test(l.innerText)); if (!lab) return null; let p = lab.parentElement; for (let i = 0; i < 3 && p; i++) { if (p.querySelector('input,.vs__dropdown-toggle')) return p; p = p.parentElement; } return null; };
+  const btn = t => [...top.querySelectorAll('button')].find(x => x.innerText.trim() === t);
+  let otext = 'no-saber';
+  if (cfg.saber) {  // SABER-exempt goods (e.g. charcoal, owner 21 Dec 2026) skip the SABER link entirely
   const g = labIn(/رقم شهادة سابر/); const inp = g && g.querySelector('input');
   if (inp && inp.value !== cfg.saber) { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(inp, cfg.saber); inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); }
   await S(300);
-  const btn = t => [...top.querySelectorAll('button')].find(x => x.innerText.trim() === t);
   if (btn('حفظ الرقم')) btn('حفظ الرقم').click(); await S(1000);
   if (btn('إسترجاع معلومات الشحنة')) btn('إسترجاع معلومات الشحنة').click();
   let opts = []; for (let i = 0; i < 20; i++) { await S(500); const sg = labIn(/رقم صنف سابر/); const tg = sg && sg.querySelector('.vs__dropdown-toggle'); if (tg) { tg.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); await S(250); opts = [...sg.querySelectorAll('.vs__dropdown-option')]; if (opts.length) break; } }
@@ -1927,8 +1929,9 @@ class Task:
   const fits = o => o && o.innerText.trim().endsWith(' - ' + me.q);
   let idx = fits(opts[adj]) ? adj : (fits(opts[raw]) ? raw : -1);
   if (idx < 0) return 'qtymismatch ' + (opts[adj] ? opts[adj].innerText.trim() : '?') + ' vs ' + me.q;
-  const o = opts[idx]; const otext = o.innerText.trim();
+  const o = opts[idx]; otext = o.innerText.trim();
   o.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); o.click(); await S(700);
+  }
   if (cfg.storage) it.warehouseLocationInfo = { locationURL: cfg.storage };
   if (cfg.desc) it.goodsDesc = cfg.desc;
   const cbs = [...top.querySelectorAll('input[type=checkbox]')]; for (const c of cbs.slice(-2)) { if (!c.checked) c.click(); } await S(300);

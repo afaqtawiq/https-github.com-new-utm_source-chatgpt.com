@@ -86,3 +86,18 @@ def test_faisal_reads_team_documents_before_saying_they_did_not_arrive():
     role = virtual_office.DEPARTMENTS['clearance']['role']
     assert 'team_documents' in role and 'doc_id' in role
     assert 'team_documents' in virtual_office.DEPARTMENTS['clearance']['tools']
+
+
+def test_charcoal_needs_no_saber_items_from_invoice():
+    """Owner 21 Dec 2026: «فيصل الى يومنا ما يعرف ان الفحم مستثنى من سابر»."""
+    from app import fasah_declaration as fd, saber_exemptions as se
+    for text in ('فحم نشارة خشب مضغوط', 'Sawdust briquette charcoal', '440290000000', 'فحم شيشة'):
+        assert se.match(text), text
+    assert not se.match('فحم حجري')
+    a = {'goods': 'Sawdust briquette charcoal', 'hs': '44029000', 'quantity': '2,850', 'goods_value': '20,092.50',
+         'gross': '28500', 'packages': '2850', 'origin': 'فيتنام'}
+    items, err = fd.exempt_item(a, 'فحم نشارة خشب مضغوط')
+    assert not err and items[0]['h'] == '440290000000' and items[0]['q'] == 2850 and items[0]['v'] == 20092.5 and items[0]['g'] == 28500
+    items, err = fd.exempt_item({'goods': 'charcoal'}, 'فحم')
+    assert 'مستثناة من سابر' in err and 'goods_value' in err
+    assert fd.exempt_item({'goods': 'LED lamps'}, 'لمبات') is None
