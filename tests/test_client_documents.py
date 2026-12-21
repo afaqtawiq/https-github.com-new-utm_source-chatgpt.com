@@ -142,3 +142,22 @@ def test_links_preserved():
     finally:
         with db() as conn:
             conn.execute('DELETE FROM saved_links WHERE url=%s',(url,))
+
+
+def test_real_uploads_of_19_december_are_readable():
+    # «أكثر من 4 ساعات عشان نرفع مستندات مدى التطوير» — every real upload failed with ValueError / JSONDecodeError.
+    raw = '```json\n' + result('مؤسسة سلة الرحائب للتجارة', 'fasah_authorization', heading='تفويض مخلص جمركي') + '\n```'
+    facts = cd._parse_facts(raw)
+    assert facts['kind'] == 'fasah_authorization'
+    # pdftotext gives Arabic presentation forms; the same name must count as evidence.
+    cd._check_source(facts, 'ﺗﻔﻮﻳﺾ ﻣﺨﻠﺺ ﺟﻤﺮﻛﻲ ' * 3 + 'ﻣﺆﺳﺴﺔ ﺳﻠﺔ ﺍﻟﺮﺣﺎﺋﺐ ﻟﻠﺘﺠﺎﺭﺓ ' * 3)
+    for title, kind in (('بوليصة الشحن', 'bill_of_lading'), ('سداد البيان الجمركي', 'payment_receipt'),
+                        ('البيان الجمركي', 'customs_declaration'), ('فاتورة الوكيل', 'commercial_invoice'),
+                        ('تفويض مخلص جمركي', 'fasah_authorization'), ('رخصة تخليص جمركي', 'customs_license')):
+        assert cd.type_of(title) == kind
+
+
+def test_wrong_company_in_source_is_still_refused():
+    facts = cd._parse_facts(result('شركة مدى التطوير للتجارة', 'commercial_registration'))
+    with pytest.raises(ValueError):
+        cd._check_source(facts, 'السجل التجاري ' * 5 + 'شركة سلة الرحائب للتجارة ' * 3)
