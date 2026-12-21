@@ -97,6 +97,30 @@ def plan(a):
                         'exporter': exporter[:120]}}, None
 
 
+def _number(value):
+    text = str(value or '').translate(str.maketrans('٠١٢٣٤٥٦٧٨٩٫٬', '0123456789.,')).replace(',', '')
+    m = re.search(r'\d+(?:\.\d+)?', text)
+    return float(m.group(0)) if m else 0.0
+
+
+def exempt_item(a, desc):
+    """None when the goods need SABER. Else (items, error): the single invoice item of office-exempt goods
+    (owner, 21 Dec 2026: charcoal is cleared without SABER — the items come from the invoice)."""
+    from app import saber_exemptions
+    hs = re.sub(r'\D', '', str(a.get('hs') or ''))
+    if not saber_exemptions.match(' '.join([desc, str(a.get('goods') or ''), hs])):
+        return None
+    qty, value, gross = _number(a.get('quantity') or a.get('packages')), _number(a.get('goods_value')), _number(a.get('gross'))
+    origin = str(a.get('origin') or '').strip()
+    missing = [label for label, v in (('البند hs (12 رقم)', len(hs) >= 6), ('الكمية quantity', qty), ('قيمة البضاعة goods_value', value),
+                                      ('الوزن القائم gross', gross), ('بلد المنشأ origin', origin), ('الوصف description', desc)) if not v]
+    if missing:
+        return [], 'البضاعة مستثناة من سابر — الأصناف من الفاتورة، لكن ناقص: ' + '، '.join(missing)
+    hs = hs.ljust(12, '0')[:12]
+    return [{'o': origin[:40], 'h': hs, 'd': desc, 'q': int(qty), 'v': value, 'g': gross,
+             'c': int(_number(a.get('packages')) or qty), 'i': 0, 'model': ''}], ''
+
+
 def start(a, actor=''):
     """Faisal's tool: entry sheet → items from SABER → documents → one work-computer task. Returns the message."""
     from app import agent_runner
@@ -107,19 +131,27 @@ def start(a, actor=''):
     lines = [f'🧾 ورقة الإدخال: جمرك {params["customs"]} | {params["importer"]}'
              + (f' | تفويض {params["auth"]}' if params['auth'] else ' | التفويض: الأحدث')
              + f' | فاتورة {inv["number"]} {inv["type"]} {inv["total"]} {inv["currency"]} | المصدّر: {inv["exporter"]}']
-    # items from the SABER certificate
-    fname, data = _doc(a.get('saber_doc'))
-    if not data:
-        fname, data = fasah_items.find_certificate(a.get('saber_name') or '')
-    if not data:
-        return lines[0] + '\nما لقيت شهادة إرسالية سابر (PDF) في آخر 3 أيام — أرسلها على واتساب الوكيل أو ارفعها ثم أعد الطلب.'
     desc = re.sub(UNSAFE, '', str(a.get('description') or ''))[:300]
-    items, notes = fasah_items.build(data, desc, a.get('gross'), a.get('packages'))
-    if not items:
-        return lines[0] + '\nما قدرت أطلع أصناف من شهادة سابر: ' + ' '.join(notes)
-    cert_no = sc.parse(sc.pdf_pages(data, max_pages=3, max_mb=40)).get('number') or ''
-    lines.append(fasah_items.summary(items, cert_no))
-    lines += ['⚠️ ' + n for n in notes]
+    exempt = exempt_item(a, desc)
+    if exempt:  # office-approved SABER exception (e.g. charcoal): one item from the invoice, no SABER at all
+        items, err = exempt
+        if err:
+            return lines[0] + '\n' + err
+        cert_no = ''
+        lines.append(f"📦 «{items[0]['d']}» مستثنى من سابر (قرار المكتب) — صنف من الفاتورة: البند {items[0]['h']}، الكمية "
+                     f"{items[0]['q']:,}، القيمة {items[0]['v']:,.2f}، الوزن القائم {items[0]['g']:,} كجم، المنشأ {items[0]['o']}")
+    else:
+        fname, data = _doc(a.get('saber_doc'))
+        if not data:
+            fname, data = fasah_items.find_certificate(a.get('saber_name') or '')
+        if not data:
+            return lines[0] + '\nما لقيت شهادة إرسالية سابر (PDF) في آخر 3 أيام — أرسلها على واتساب الوكيل أو ارفعها ثم أعد الطلب.'
+        items, notes = fasah_items.build(data, desc, a.get('gross'), a.get('packages'))
+        if not items:
+            return lines[0] + '\nما قدرت أطلع أصناف من شهادة سابر: ' + ' '.join(notes)
+        cert_no = sc.parse(sc.pdf_pages(data, max_pages=3, max_mb=40)).get('number') or ''
+        lines.append(fasah_items.summary(items, cert_no))
+        lines += ['⚠️ ' + n for n in notes]
     storage = str(a.get('storage') or 'جدة').strip()
     params.update({'items': items, 'saber': cert_no, 'desc': desc,
                    'storage': fasah_items.STORAGE.get(storage, storage if storage.startswith('https://www.google.com/maps/') else fasah_items.STORAGE['جدة'])})
