@@ -10,6 +10,7 @@ Internal only: nothing is sent to anyone.
 import datetime as dt
 import hashlib
 import json
+import re
 import threading
 
 from app.storage import db, utcnow
@@ -99,7 +100,10 @@ def check(row, track=None, free=None, now=None):
         put(False, 'الوصول: غير معروف', 'سلطان', 'تتبع البوليصة وتحديد موعد الوصول')
 
     tracked = [x.get('number') if isinstance(x, dict) else x for x in json.loads(t.get('containers') or '[]')] if t else []
-    tracked = [str(x).upper() for x in tracked if x]
+    # Owner 21 Dec 2026 («سلطان غلبني»): the line writes «HAMU 2158242», the B/L «HAMU2158242» — the same box.
+    norm = lambda x: re.sub(r'[^A-Z0-9]', '', str(x).upper())
+    tracked = [norm(x) for x in tracked if x]
+    boxes = [norm(b) for b in boxes if b]
     put(bool(boxes), f"الحاويات ({len(boxes)}): " + ('، '.join(boxes) if boxes else 'غير مسجلة'), 'سلطان', 'أرقام الحاويات من البوليصة')
     if boxes and tracked:
         missing, extra = [b for b in boxes if b not in tracked], [b for b in tracked if b not in boxes]
@@ -167,7 +171,9 @@ def build(row, made_by='سلطان', now=None):
 def save(row, text, ready, gaps, made_by='سلطان'):
     """Keep the card; returns True when it is new or changed (same content is not repeated)."""
     init()
-    digest = hashlib.sha256(text.encode()).hexdigest()
+    # the tracking time («آخر تتبع …») changes on every check; the same card must not be re-posted for it
+    stable = re.sub(r'— آخر تتبع [^\n]*', '', text)
+    digest = hashlib.sha256(stable.encode()).hexdigest()
     with db() as c:
         last = c.execute('SELECT digest FROM clearance_handoffs WHERE bill_no=%s ORDER BY id DESC LIMIT 1', (row['bill_no'],)).fetchone()
         if last and last['digest'] == digest:
