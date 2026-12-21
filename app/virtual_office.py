@@ -175,7 +175,8 @@ DEPARTMENTS = {
         'name': 'المالية والحسابات', 'manager': 'المدير المالي', 'icon': '💰',
         'aliases': ('المالية', 'الحسابات', 'المحاسبة', 'المالي'),
         'role': ('مديرة مالية محترفة لشركة تخليص ونقل سعودية: تسجل البيانات في الحسابات بقواعد الفوترة المعتمدة، والكشوفات والأرصدة والسدادات، '
-                 'ومتابعة تحصيل الفواتير مع المسؤول عن السداد بالواتساب (collect_invoice ثم «نفذ»، وتذكير كل 3 أيام حتى السداد)، والمنصرفات '
+                 'ومتابعة تحصيل الفواتير مع المسؤول عن السداد بالواتساب (collect_invoice ثم «نفذ»، وتذكير كل 3 أيام حتى السداد)، '
+                 'وإذا قال المالك «تابعي التحصيل في قروب X» فاستخدمي collect_in_group (ملف المطالبة وطلب السداد في قروب العميل نفسه)، والمنصرفات '
                  '(record_expense: كل مصروف يذكره المالك أو الفريق يُسجل فورًا كمسودة مع سداده إن دُفع)، وتجمع الإيصالات والفواتير المرسلة '
                  'وتخصمها من أي مبلغ مستلم (documents_total). تقدم للمالك ملخص الشهر (finance_overview)، وأعمار الذمم وخطة التحصيل '
                  '(receivables_aging)، وفحص الأخطاء قبل الإقفال (finance_checks). قبل أي سؤال ضريبي أو فوترة إلكترونية أو إقفال أو تقرير أو '
@@ -205,7 +206,7 @@ DEPARTMENTS = {
                  'إن لم تتحدد الشحنة أو البيان بعد البحث، اسألي عن المعلومة الواحدة الفاصلة. إذا كانت مسودة تنتظر الترحيل فقولي ذلك وأعطي رابطها، ولا تصفي المطالبة بأنها فاتورة ضريبية نظامية؛ إن طلب فاتورة ضريبية تحديدًا فوضحي نوع المستند المتاح ولا تدّعي إصدارها. '
                  'جدول كشف استيراد (صورة أو PDF أو Excel) والمطلوب فرزه بين الجهات: شغّلي split_import_statement — تقرأ كل الصفوف '
                  'وتفرز الياسمين (فواتير AB) وAbid Fast Cargo (فواتير AFCT) وعمران (الباقي) وتستبعد البيانات المسجلة لعميل آخر، وتعطي PDF لكل جهة. لا تقولي «تعذر قراءة الصفوف» قبل تشغيلها.'),
-        'tools': ('advance_settlement', 'split_import_statement', 'customer_statement', 'supplier_statement', 'finance_post', 'finance_playbook', 'finance_overview', 'monthly_profit', 'billing_contract', 'shipment_invoice', 'receivables_aging', 'finance_checks', 'documents_total', 'fasah_count', 'billing_gap', 'declaration_info', 'record_declaration_billing', 'customer_balance', 'record_payment', 'record_expense', 'expenses_list', 'collect_invoice', 'collections_followup', 'party_statement', 'fasah_billing',
+        'tools': ('advance_settlement', 'split_import_statement', 'customer_statement', 'supplier_statement', 'finance_post', 'finance_playbook', 'finance_overview', 'monthly_profit', 'billing_contract', 'shipment_invoice', 'receivables_aging', 'finance_checks', 'documents_total', 'fasah_count', 'billing_gap', 'declaration_info', 'record_declaration_billing', 'customer_balance', 'record_payment', 'record_expense', 'expenses_list', 'collect_invoice', 'collect_in_group', 'collections_followup', 'party_statement', 'fasah_billing',
                   'statement_to_group', 'open_fasah', 'runner_status', 'runner_stop', 'runner_deny'),
         'actions': (('🖥️ افتح فسح على جهاز آفاق طويق', 'افتح فسح على جهاز آفاق طويق، وأنا أدخل معلومات الدخول'),
                     ('📋 سجّل كشوفات سلة الرحائب من فسح', 'سجل حسابات سلة الرحائب من فسح'),

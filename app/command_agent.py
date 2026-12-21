@@ -93,6 +93,9 @@ TOOLS = [
     {'name': 'collect_invoice', 'description': 'Follow up collection of an ISSUED invoice on WhatsApp with the person responsible for paying it: registers the invoice (number, customer, amount incl. VAT, date, payer phone and name) and prepares the reminder message (approved template text) with a «نفذ» code. Also use it for the next reminder of an already registered invoice (only invoice_no needed). Read the invoice file with ask_document first if attached.',
      'input_schema': {'type': 'object', 'properties': {'invoice_no': {'type': 'string'}, 'customer': {'type': 'string'}, 'amount': {'type': 'string'},
         'invoice_date': {'type': 'string'}, 'phone': {'type': 'string'}, 'contact_name': {'type': 'string'}, 'notes': {'type': 'string'}}, 'required': ['invoice_no']}},
+    {'name': 'collect_in_group', 'description': 'Follow up collection of a claim/invoice INSIDE the client\'s WhatsApp group (e.g. «تابعي تحصيل المطالبة في قروب Abid»): finds the group, attaches the claim PDF the team sent (by doc_id, else the newest file whose name has the number), and prepares the payment request with a «نفذ» code; later calls (only invoice_no) prepare the next reminder in the same group. amount = the claim total as written in the file (read it with ask_document). Never say the group is not reachable before calling it.',
+     'input_schema': {'type': 'object', 'properties': {'invoice_no': {'type': 'string'}, 'customer': {'type': 'string'}, 'group': {'type': 'string'},
+        'amount': {'type': 'string'}, 'doc_id': {'type': 'integer'}, 'invoice_date': {'type': 'string'}, 'notes': {'type': 'string'}}, 'required': ['invoice_no']}},
     {'name': 'collections_followup', 'description': 'Invoices under collection follow-up (amount, age, reminders sent), or mark one as paid with paid_invoice.',
      'input_schema': {'type': 'object', 'properties': {'paid_invoice': {'type': 'string'}}}},
     {'name': 'record_payment', 'description': 'Record money RECEIVED from a customer as a finance draft receipt (owner posts it later). e.g. «استلمنا 50000 من الياسمين حوالة 123». date YYYY-MM-DD optional; ref = transfer/cheque reference.',
@@ -717,9 +720,57 @@ def tool_collect_invoice(c, a):
             return str(exc)
     if row['status'] != 'open':
         return f"الفاتورة {row['invoice_no']} مغلقة كمسددة."
+    if row.get('channel') == 'group':
+        return tool_collect_in_group(c, {'invoice_no': row['invoice_no']})
     token = _pending(c, {'tool': 'collection_reminder', 'invoice_no': row['invoice_no']})
     return (f"جاهز تذكير تحصيل الفاتورة {row['invoice_no']} — {row['customer']} ({float(row['amount']):,.2f} ريال) "
             f"إلى {row.get('contact_name') or 'المسؤول عن السداد'} (+{row['phone']}):\n«{ic.message(row)}»\nللإرسال اكتب: نفذ {token}")
+
+
+def tool_collect_in_group(c, a):
+    """Owner (21 Dec 2026): «تابعي لي تحصيل المطالبة دي في قروب abid» — claim PDF + payment request posted in the
+    client's own WhatsApp group after «نفذ», then a reminder every 3 days until paid."""
+    from app import customer_groups, invoice_collection as ic, staff_documents, statement_groups, statement_import
+    from app.transport_desk import run_async
+    number = re.sub(r'[^\w-]', '', str(a.get('invoice_no') or ''))
+    if not number:
+        return 'اذكري رقم المطالبة.'
+    row = ic.get(number)
+    if row and row['status'] != 'open':
+        return f"المطالبة {number} مغلقة كمسددة."
+    if not row or row.get('channel') != 'group' or a.get('group') or a.get('amount'):
+        hint = _clean(a.get('group'), 80)
+        customer = _clean(a.get('customer'), 200) or (row or {}).get('customer') or hint
+        party = statement_import.party_from(customer) or statement_import.party_from(hint)
+        try:
+            found = run_async(statement_groups.groups, timeout=60) or []
+        except Exception as exc:
+            return f'تعذر قراءة قروبات واتساب الآن ({type(exc).__name__})؛ لم يُجهز شيء.'
+        target = (statement_groups.match(found, party, hint) if party else None) or customer_groups.find(hint or customer, found)
+        if not target:
+            names = '، '.join(f'«{n}»' for _, n in found[:10] if n)
+            return (f'لم أجد قروب واتساب واحدًا واضحًا لـ«{hint or customer}» في محادثات رقم الوكيل، فلم أجهز المتابعة.'
+                    + (f'\nالقروبات الظاهرة: {names}.' if names else '')
+                    + '\nشرط واتساب: رقم الوكيل عضو في القروب وكتب أحد الأعضاء فيه رسالة بعد إضافته.')
+        doc = None
+        if a.get('doc_id'):
+            try:
+                doc = staff_documents.by_id(int(a.get('doc_id')))
+            except (TypeError, ValueError):
+                doc = None
+        if not doc:
+            doc = next((d for d in staff_documents.recent_all(hours=240, limit=80) if number in str(d.get('filename') or '')), None)
+        try:
+            row = ic.add_group(number, party or customer, a.get('amount') or (row or {}).get('amount'), target[0], target[1],
+                               bytes(doc['data']) if doc else None, (doc or {}).get('filename') or '', a.get('invoice_date'),
+                               a.get('notes', ''))
+        except ValueError as exc:
+            return str(exc)
+    token = _pending(c, {'tool': 'collection_reminder', 'invoice_no': row['invoice_no']})
+    attach = (f"مع ملف «{row.get('doc_name')}»" if not row['reminders'] and row.get('doc') else
+              'نص فقط' + ('' if row['reminders'] else ' (لم أجد ملف المطالبة — ارفعيه أو أعطي doc_id)'))
+    return (f"جاهز طلب سداد المطالبة {row['invoice_no']} — {row['customer']} ({float(row['amount']):,.2f} ريال) "
+            f"في قروب «{row.get('group_name')}» {attach}:\n«{ic.group_text(row)}»\nللإرسال اكتب: نفذ {token}")
 
 
 def tool_collections_followup(c, a):
