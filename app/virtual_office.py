@@ -172,10 +172,15 @@ DEPARTMENTS = {
                  'ولا تقل إن الطلب «غير منطقي» قبل الوصول: طلب إذن التسليم يُرسل قبل وصول الشحنة عادي. '
                  'إذا طلب الوكيل مستندًا، اذكره للمالك في سطر واحد مع اسم الوكيل وتاريخ رده. '
                  'قبل أي إيميل جديد للوكيل عن بوليصة شغّل line_replies لها: إذا الوكيل رد بطلب مستند أو إجراء، لا تعيد نفس الطلب — '
-                 'بلّغ المالك بما طلبه الوكيل ونفّذه أو جهّز المستند المطلوب.'),
+                 'بلّغ المالك بما طلبه الوكيل ونفّذه أو جهّز المستند المطلوب. '
+                 # Owner 21 Dec 2026: Sultan wrote «يشمل كل المستندات» over a text-only email and invented a «نفذ» code.
+                 'أي إيميل للوكيل فيه مستندات تجهّزه بـ line_email فقط (يرفق الملفات فعلًا ويعطيك رمز «نفذ» حقيقي)، '
+                 'وأرقام الملفات من team_documents. send_email لا يرفق شيئًا: لا تكتب أبدًا إن المستندات مرفقة في إيميل من send_email. '
+                 'لا تكتب رمز «نفذ» من عندك أبدًا؛ الرمز يأتي من الأداة فقط، وإذا لم ترجع الأداة رمزًا فقل إنه لم يُجهّز. '
+                 'العنوان يؤخذ من shipping_agents_directory حرفيًا — لا تكتب عنوان وكيل من الذاكرة.'),
         'tools': ('track_container', 'container_update', 'containers_status', 'container_line', 'line_tariff',
                   'free_time_extension', 'free_time_result', 'detention_claim', 'detention_exposure', 'port_storage',
-                  'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request', 'line_replies'),
+                  'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request', 'line_replies', 'line_email', 'team_documents'),
         'actions': (('📇 دليل وكلاء الملاحة', 'اعرض دليل وكلاء الملاحة المسجلين'),
                     ('📨 اطلب عروض أسعار شحن', 'اطلب عروض أسعار شحن من وكلاء الملاحة'),
                     ('📋 طلبات الأسعار المرسلة', 'وش طلبات عروض الأسعار اللي أرسلناها؟'))},

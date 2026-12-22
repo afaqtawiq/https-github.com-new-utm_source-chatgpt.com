@@ -172,6 +172,9 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['download_test', 'read_page', 'download_file', 'fill_form', 'fasah_declarations', 'fasah_details', 'inspect_form']}, 'url': {'type': 'string'}, 'which': {'type': 'string'}, 'party': {'type': 'string'}, 'since': {'type': 'string'}, 'pages': {'type': 'string'}, 'number': {'type': 'string'}, 'fields': {'type': 'array', 'items': {'type': 'object', 'properties': {'label': {'type': 'string'}, 'value': {'type': 'string'}}}}, 'submit_label': {'type': 'string'}}, 'required': ['kind']}},
     {'name': 'line_replies', 'description': 'WHAT THE SHIPPING LINE ACTUALLY ANSWERED on one B/L or container: reads the bodies of the line\'s emails in the official inbox (without quoted history or auto-acknowledgements) and lists what the line asked us for (original B/L, NCD, authorization, CR, tax certificate…). Run it BEFORE any new email to a line about a B/L, and whenever the owner asks about a D/O, telex or line follow-up.',
      'input_schema': {'type': 'object', 'properties': {'bill': {'type': 'string'}}, 'required': ['bill']}},
+    {'name': 'line_email', 'description': 'EMAIL TO A SHIPPING LINE WITH FILES ATTACHED (D/O request, documents, follow-up). to = the line address EXACTLY as in shipping_agents_directory; doc_ids = ids of the team documents to attach (from team_documents / the files the owner sent); shipment_docs=true also attaches the documents kept in the shipment file of bill. Returns the attachment list and the REAL «نفذ» code. Use it instead of send_email whenever the email mentions attachments — send_email cannot attach anything.',
+     'input_schema': {'type': 'object', 'properties': {'to': {'type': 'string'}, 'bill': {'type': 'string'}, 'subject': {'type': 'string'}, 'body': {'type': 'string'},
+        'doc_ids': {'type': 'array', 'items': {'type': 'integer'}}, 'shipment_docs': {'type': 'boolean'}}, 'required': ['to', 'subject', 'body']}},
     {'name': 'shipping_agents_directory', 'description': 'Sultan: the Jeddah SHIPPING AGENTS DIRECTORY registered in the system (39+ lines/agents: CMA CGM, MSC, Maersk, Hapag-Lloyd, COSCO, ONE, Evergreen, OOCL, PIL…) with every contact purpose, email and phone. query = agent name or email part (empty = all names). Use it FIRST whenever someone asks for shipping agents, their emails or contacts — never say there is no agents list.',
      'input_schema': {'type': 'object', 'properties': {'query': {'type': 'string'}}}},
     {'name': 'freight_quote_request', 'description': 'Sultan: PREPARE an ocean-freight RATE REQUEST email (Arabic + English) to shipping agents from the registered directory, in one batch (max 15), sent from the official mailbox only after the manager confirms with «نفذ». pol = port of loading, pod = port of discharge, size = 20/40/40HC/45, count = number of containers, commodity, ready = cargo ready date, agents = names separated by commas, or «الكل» / empty for all agents with an email — then it ALSO searches the web for the lines/agents that serve this exact route (e.g. Jeddah → Berbera), adds the ones with a published email to the directory, and puts them first. Never ask the manager for agent names or emails: call this tool directly with the route. Use for «راسل شركات الشحن واطلب عروض أسعار» «اطلب أسعار شحن من شنغهاي لجدة». action=status lists the requests already sent.',
@@ -354,7 +357,7 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'colleague': {'type': 'string'}, 'request': {'type': 'string'}}, 'required': ['colleague', 'request']}},
     {'name': 'set_employee_title', 'description': 'Set the job title of a registered HUMAN team member (by name or phone), e.g. «المسمى لناصر: مخلص المنافذ البحرية والجوية». Manager only; internal record, no message is sent.',
      'input_schema': {'type': 'object', 'properties': {'who': {'type': 'string'}, 'title': {'type': 'string'}}, 'required': ['who', 'title']}},
-    {'name': 'send_email', 'description': 'Prepare an email from the official mailbox. It is sent only after the manager confirms with the code.',
+    {'name': 'send_email', 'description': 'Prepare an email from the official mailbox. It is sent only after the manager confirms with the code. NO ATTACHMENTS: plain text only — for any email with files to a shipping line use line_email.',
      'input_schema': {'type': 'object', 'properties': {'to': {'type': 'string'}, 'subject': {'type': 'string'}, 'body': {'type': 'string'}}, 'required': ['to', 'subject', 'body']}},
 ]
 
@@ -2074,6 +2077,11 @@ def tool_line_replies(c, a):
     return line_replies.text(q, boxes)
 
 
+def tool_line_email(c, a):
+    from app import line_email
+    return line_email.prepare(a, lambda action: _pending(c, action))
+
+
 def tool_send_email(c, a):
     from app.marketing_content import email_address
     to = email_address(a.get('to'))
@@ -2102,7 +2110,7 @@ def tool_dana_research(c, a):
 
 HANDLERS = {t['name']: globals()['tool_' + t['name']] for t in TOOLS}
 INTERNAL_WRITE = {'add_driver', 'add_shipment', 'add_customer', 'update_declaration', 'approve_prospects'}
-EXTERNAL = {'shipment_step', 'send_whatsapp', 'send_email', 'add_employee', 'remove_employee', 'agent_email_send', 'mail_reply'}
+EXTERNAL = {'shipment_step', 'send_whatsapp', 'send_email', 'line_email', 'add_employee', 'remove_employee', 'agent_email_send', 'mail_reply'}
 
 
 def execute_confirmed(c, payload):
@@ -2292,6 +2300,13 @@ def _execute_action(c, action, member):
             return 'البريد الرسمي غير متصل؛ لم يُرسل شيء.'
         return freight_quotes.execute(c, action, member.get('name') or '',
                                       lambda to, subject, body: spacemail.send(user['user_id'], to, subject, body))
+    if action.get('tool') == 'line_email':
+        from app import line_email, spacemail
+        user = c.execute('''SELECT s.user_id FROM spacemail_connections s JOIN users u ON u.id=s.user_id
+            WHERE s.enabled AND s.address=%s AND u.role='admin' ORDER BY s.user_id LIMIT 1''', (spacemail.ADDRESS,)).fetchone()
+        if not user:
+            return 'البريد الرسمي غير متصل؛ لم يُرسل شيء.'
+        return line_email.execute(c, action, user['user_id'])
     if action.get('tool') == 'send_email':
         from app import spacemail
         user = c.execute('''SELECT s.user_id FROM spacemail_connections s JOIN users u ON u.id=s.user_id

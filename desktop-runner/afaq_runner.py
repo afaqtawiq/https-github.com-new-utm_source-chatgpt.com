@@ -632,10 +632,7 @@ class Task:
             raise ValueError('واتساب ويب غير مسجّل الدخول على جهاز العمل: امسح رمز QR من جوال رقم الوكيل في نافذة كروم الخاصة بالبرنامج.')
         # 14 Dec 2026: open the chat by its NAME (a message preview carrying the group's name opened the wrong chat).
         if not self.wa_open_chat(page, group):
-            search = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
-            search.click(timeout=8000)
-            page.keyboard.press('Control+A')
-            page.keyboard.insert_text(group)
+            self.wa_type_search(page, group)
             self.wait(page, 2.5)
             if not self.wa_open_chat(page, group):
                 raise ValueError('ما لقيت قروب «' + group + '» في واتساب ويب.')
@@ -657,9 +654,10 @@ class Task:
         if secretary:
             # Do not send, overwrite, or erase an operator's existing WhatsApp draft.
             composer = page.locator('#main footer div[contenteditable="true"]').last
-            if (self.wa_normalize(composer.inner_text(timeout=5000))
-                    or composer.locator('img,video,audio,[data-icon="document"]').count()):
-                raise ValueError('مسودة موجودة في قروب السكرتارية؛ لم تُرسل أو تُحذف. أفرغ خانة الكتابة أولًا.')
+            draft = self.wa_draft_text(composer.inner_text(timeout=5000), composer.evaluate(self.WA_PLACEHOLDER_JS))
+            if draft or composer.locator('img,video,audio,[data-icon="document"]').count():
+                raise ValueError('مسودة موجودة في قروب السكرتارية؛ لم تُرسل أو تُحذف. أفرغ خانة الكتابة أولًا.'
+                                 + (f' (النص الموجود: «{draft[:40]}»)' if draft else ''))
         if doc:  # owner, 16 Dec 2026: أمجد sends the statement as a PDF only — no text
             self.wa_send_file(page, doc, str(self.params.get('file_name') or 'statement.pdf'))
             self.step('📎 أرسلت ملف الكشف PDF في القروب')
@@ -892,6 +890,40 @@ class Task:
                 picked.append({**m, 'text': by_id[mid]['text']})
         return picked, True
 
+    WA_SEARCH = '#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]'
+    # The focused element must be the chat-list search box itself, never inside the open chat (#main) or its footer.
+    WA_SEARCH_FOCUS_JS = """e => { const a = document.activeElement;
+        return !!a && (a === e || e.contains(a)) && !a.closest('#main') && !a.closest('footer'); }"""
+
+    def wa_type_search(self, page, text):
+        """22 Dec 2026: the group name was being typed into the open chat's message box (secretariat group) whenever the
+        search box did not take the focus. Type only after proving the focus is in the chat-list search box."""
+        box = page.locator(self.WA_SEARCH).first
+        box.click(timeout=8000)
+        if not box.evaluate(self.WA_SEARCH_FOCUS_JS):
+            page.keyboard.press('Escape')
+            raise ValueError('خانة البحث في واتساب ويب ما أخذت التركيز؛ ما كتبت شيئًا حتى لا يُكتب في محادثة مفتوحة.')
+        page.keyboard.press('Control+A')
+        page.keyboard.insert_text(text)
+
+    # 22 Dec 2026: an empty WhatsApp composer can render its own placeholder inside the editable box; that is not a draft.
+    WA_PLACEHOLDER_JS = """e => [e.getAttribute('aria-placeholder'), e.getAttribute('data-placeholder'), e.getAttribute('aria-label'),
+        e.getAttribute('title'), ...[...e.querySelectorAll('[data-placeholder],[aria-placeholder]')].map(x => x.getAttribute('data-placeholder') || x.getAttribute('aria-placeholder')),
+        ...[...(e.parentElement ? e.parentElement.children : [])].filter(x => x !== e && !x.isContentEditable).map(x => x.innerText)].filter(Boolean)"""
+    WA_PLACEHOLDERS = ('اكتب رسالة', 'اكتب رسالة…', 'كتابة رسالة', 'type a message', 'type a message…', 'message')
+
+    @classmethod
+    def wa_draft_text(cls, text, placeholders=()):
+        """The operator's real draft in the composer, or '' when it is empty or shows only a placeholder."""
+        value = cls.wa_normalize(text)
+        if not value:
+            return ''
+        folded = value.casefold()
+        known = {cls.wa_normalize(p).casefold() for p in (placeholders or ()) if cls.wa_normalize(p)}
+        if folded in known or folded in cls.WA_PLACEHOLDERS:
+            return ''
+        return value
+
     @staticmethod
     def wa_normalize(text):
         # Keep punctuation, numbers, emoji (including skin tones and ZWJ).
@@ -1049,11 +1081,8 @@ class Task:
                     break
             if not name:
                 try:
-                    search = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
-                    search.click(timeout=8000)
                     for v in variants:  # 15 Dec 2026: «مدى» typed, the group is «مدي» — search each spelling
-                        page.keyboard.press('Control+A')
-                        page.keyboard.insert_text(v)
+                        self.wa_type_search(page, v)
                         self.wait(page, 2.5)
                         name = next((n for n in (self.wa_open_chat(page, w) for w in variants) if n), '')
                         if name:
@@ -1098,11 +1127,12 @@ class Task:
                 picked = [proof] + picked[-59:]
             result.append({'group': name, 'messages': picked, 'secretary_verified_rows': verified_secretariat})
             try:  # clear a search typed for this group, so the next group is looked up in the full chat list
-                box = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
+                box = page.locator(self.WA_SEARCH).first
                 if box.count() and (box.inner_text(timeout=2000) if box.get_attribute('contenteditable') else box.input_value(timeout=2000)).strip():
                     box.click(timeout=3000)
-                    page.keyboard.press('Control+A')
-                    page.keyboard.press('Backspace')
+                    if box.evaluate(self.WA_SEARCH_FOCUS_JS):  # never select-all/erase in a chat's message box
+                        page.keyboard.press('Control+A')
+                        page.keyboard.press('Backspace')
                     self.wait(page, 1)
             except Exception:
                 pass
