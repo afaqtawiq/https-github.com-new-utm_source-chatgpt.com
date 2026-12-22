@@ -735,7 +735,11 @@ class Task:
         };
         // Direction must be positive evidence, not the absence of message-in.
         // A contradictory WhatsApp data-id prefix is also a reason to reject.
-        const outgoing = !!id.trim() && has('message-out') && !has('message-in') && !id.startsWith('false_');
+        // 22 Dec 2026: newer WhatsApp Web dropped the message-out class, so every secretary post was reported
+        // unconfirmed (WA_CONFIRM_DIAG outgoing=0 exact_text=1). The data-id's own fromMe flag (true_) is
+        // positive evidence too, the same one WA_OUT_IDS_JS already accepts.
+        const outgoing = !!id.trim() && (has('message-out') || id.startsWith('true_')) && !has('message-in') &&
+          !id.startsWith('false_');
         const moreMarker = '[data-testid="read-more"], [data-testid="read-more-button"], .read-more';
         const more = [...row.querySelectorAll('button, [role="button"], ' + moreMarker)]
           .filter(el => owned(el) && !el.closest('a[href]') && (el.matches(moreMarker) ||
