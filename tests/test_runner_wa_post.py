@@ -221,6 +221,24 @@ class BrowserDOMTests(unittest.TestCase):
           '<div data-id="sent" class="message-out"><span class="selectable-text"><img alt="👍"></span><span>22:02</span></div>')""")
         self.assertTrue(Task.wa_posted(['👍'], {r['id'] for r in rows}, self.page.evaluate(Task.WA_ROWS_JS)))
 
+    def test_real_dom_fromme_id_confirms_without_message_out_class(self):
+        # 22 Dec 2026 (tasks 4295-4297): the post appeared with the exact text but WhatsApp Web no longer sets
+        # message-out, so it was reported unconfirmed. The true_ (fromMe) data-id is positive evidence.
+        self.page.set_content("""
+          <main id="main">
+            <div data-id="unknown"><span class="selectable-text">تم</span></div>
+            <div class="message-in"><div data-id="true_120@g.us_IN_966@c.us"><span class="selectable-text">تم</span></div></div>
+          </main>
+        """)
+        before = {r['id'] for r in self.page.evaluate(Task.WA_ROWS_JS)}
+        self.assertFalse(Task.wa_posted(['تم'], set(), self.page.evaluate(Task.WA_ROWS_JS)))
+        self.page.locator('main').evaluate("""main => main.insertAdjacentHTML('beforeend',
+          '<div data-id="false_120@g.us_X_966@c.us"><span class="selectable-text">تم</span></div>')""")
+        self.assertFalse(Task.wa_posted(['تم'], before, self.page.evaluate(Task.WA_ROWS_JS)))
+        self.page.locator('main').evaluate("""main => main.insertAdjacentHTML('beforeend',
+          '<div data-id="true_120@g.us_SENT_966@c.us"><span class="selectable-text">تم</span></div>')""")
+        self.assertTrue(Task.wa_posted(['تم'], before, self.page.evaluate(Task.WA_ROWS_JS)))
+
     def _attach_page(self, menu, sends=True):
         """A chat whose attach menu and send button work like WhatsApp Web: a sent file shows as an outgoing row."""
         self.page.set_content("""<main id="main"><div data-id="true_old" class="message-out">x</div>
