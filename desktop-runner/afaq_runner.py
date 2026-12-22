@@ -1593,6 +1593,14 @@ class Task:
           || !!r.closest('.message-out'); })
       .map(r => r.getAttribute('data-id'))"""
 
+    WA_NEW_FILE_JS = """([before, stem]) => {
+      const seen = new Set(before || []);
+      return [...document.querySelectorAll('#main [data-id]')].some(r => {
+        const id = r.getAttribute('data-id') || '';
+        if (!id || seen.has(id) || id.startsWith('false_') || r.closest('footer') || r.closest('.message-in')
+            || r.querySelector('.message-in')) return false;
+        return (r.innerText || '').includes(stem); }); }"""
+
     def wa_send_file(self, page, b64, name):
         """Send a document (the statement PDF) in the open chat, with no caption — nothing else is clicked.
         16 Dec 2026: WhatsApp Web no longer keeps a document input in the page; «مستند» in the attach menu opens the
@@ -1611,9 +1619,13 @@ class Task:
             if not self.wa_attach_document(page, str(path)):
                 raise ValueError('ما لقيت خانة إرفاق المستند في واتساب ويب')
             self.wait(page, 3)
-            send = page.locator('[data-icon="send"], [data-icon="wds-ic-send-filled"], [aria-label="إرسال"], '
-                                '[aria-label="Send"]').last
-            send.click(timeout=10000)
+            # 22 Dec 2026: `.last` matched a hidden send icon and the click timed out; click the visible one only.
+            sends = page.locator('[data-icon="send"], [data-icon="wds-ic-send-filled"], [aria-label="إرسال"], '
+                                 '[aria-label="Send"]')
+            visible = [sends.nth(i) for i in range(sends.count()) if sends.nth(i).is_visible()]
+            if not visible:
+                raise ValueError('ما ظهر زر الإرسال في معاينة الملف؛ ما أُرسل الكشف.')
+            visible[-1].click(timeout=10000)
             sent = True
         finally:
             if not sent:  # an attach menu or preview left open made the next group reads fail
@@ -1623,9 +1635,13 @@ class Task:
                         page.wait_for_timeout(400)
                     except Exception:
                         break
+        stem = path.stem
         for _ in range(15):
             self.wait(page, 2)
             if set(page.evaluate(self.WA_OUT_IDS_JS) or []) - before:
+                return True
+            # The outgoing class is gone in newer WhatsApp Web: a NEW bubble that is not incoming and shows this file's name.
+            if page.evaluate(self.WA_NEW_FILE_JS, [list(before), stem]):
                 return True
         raise ValueError('أرفقت ملف الكشف لكن ما ظهر في القروب')
 
