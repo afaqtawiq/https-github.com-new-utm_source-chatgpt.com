@@ -327,3 +327,26 @@ class BrowserDOMTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class WaDraftPlaceholderTest(unittest.TestCase):
+    """22 Dec 2026: an empty composer showing WhatsApp's placeholder blocked every secretariat post."""
+
+    def setUp(self):
+        import importlib.util, pathlib
+        path = pathlib.Path(__file__).resolve().parents[1] / 'desktop-runner' / 'afaq_runner.py'
+        spec = importlib.util.spec_from_file_location('afaq_runner_ph', path)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.R = next(v for v in vars(self.mod).values() if isinstance(v, type) and hasattr(v, 'wa_draft_text'))
+
+    def test_placeholder_is_not_a_draft(self):
+        self.assertEqual(self.R.wa_draft_text('اكتب رسالة'), '')
+        self.assertEqual(self.R.wa_draft_text('Type a message'), '')
+        self.assertEqual(self.R.wa_draft_text('\u200f  \n'), '')
+        self.assertEqual(self.R.wa_draft_text('Type a message to سكرتارية', ['Type a message to سكرتارية']), '')
+
+    def test_real_draft_is_kept(self):
+        self.assertEqual(self.R.wa_draft_text('طيب ايسلطان'), 'طيب ايسلطان')
+        self.assertEqual(self.R.wa_draft_text('message me later'), 'message me later')
+        self.assertEqual(self.R.wa_draft_text('اكتب رسالة للعميل', ['اكتب رسالة']), 'اكتب رسالة للعميل')
