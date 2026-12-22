@@ -657,9 +657,10 @@ class Task:
         if secretary:
             # Do not send, overwrite, or erase an operator's existing WhatsApp draft.
             composer = page.locator('#main footer div[contenteditable="true"]').last
-            if (self.wa_normalize(composer.inner_text(timeout=5000))
-                    or composer.locator('img,video,audio,[data-icon="document"]').count()):
-                raise ValueError('مسودة موجودة في قروب السكرتارية؛ لم تُرسل أو تُحذف. أفرغ خانة الكتابة أولًا.')
+            draft = self.wa_draft_text(composer.inner_text(timeout=5000), composer.evaluate(self.WA_PLACEHOLDER_JS))
+            if draft or composer.locator('img,video,audio,[data-icon="document"]').count():
+                raise ValueError('مسودة موجودة في قروب السكرتارية؛ لم تُرسل أو تُحذف. أفرغ خانة الكتابة أولًا.'
+                                 + (f' (النص الموجود: «{draft[:40]}»)' if draft else ''))
         if doc:  # owner, 16 Dec 2026: أمجد sends the statement as a PDF only — no text
             self.wa_send_file(page, doc, str(self.params.get('file_name') or 'statement.pdf'))
             self.step('📎 أرسلت ملف الكشف PDF في القروب')
@@ -891,6 +892,24 @@ class Task:
             if mid in by_id and mid not in duplicates:
                 picked.append({**m, 'text': by_id[mid]['text']})
         return picked, True
+
+    # 22 Dec 2026: an empty WhatsApp composer can render its own placeholder inside the editable box; that is not a draft.
+    WA_PLACEHOLDER_JS = """e => [e.getAttribute('aria-placeholder'), e.getAttribute('data-placeholder'), e.getAttribute('aria-label'),
+        e.getAttribute('title'), ...[...e.querySelectorAll('[data-placeholder],[aria-placeholder]')].map(x => x.getAttribute('data-placeholder') || x.getAttribute('aria-placeholder')),
+        ...[...(e.parentElement ? e.parentElement.children : [])].filter(x => x !== e && !x.isContentEditable).map(x => x.innerText)].filter(Boolean)"""
+    WA_PLACEHOLDERS = ('اكتب رسالة', 'اكتب رسالة…', 'كتابة رسالة', 'type a message', 'type a message…', 'message')
+
+    @classmethod
+    def wa_draft_text(cls, text, placeholders=()):
+        """The operator's real draft in the composer, or '' when it is empty or shows only a placeholder."""
+        value = cls.wa_normalize(text)
+        if not value:
+            return ''
+        folded = value.casefold()
+        known = {cls.wa_normalize(p).casefold() for p in (placeholders or ()) if cls.wa_normalize(p)}
+        if folded in known or folded in cls.WA_PLACEHOLDERS:
+            return ''
+        return value
 
     @staticmethod
     def wa_normalize(text):
