@@ -196,6 +196,11 @@ jobs:
       - run: python tests/virtual_office_acceptance.py
         env:
           AFAAQ_TEST_DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/afaaq_test
+      - name: Marwan Shadra group and existing agriculture desk (isolated)
+        run: python -m pytest tests/test_shadra_group.py tests/test_agriculture_office.py -q
+        env:
+          SHADRA_GROUP_TEST_URL: postgresql://postgres:local-ci-only@localhost:5432/afaaq_test
+          DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/afaaq_test
       - run: python tests/fasah_containers_acceptance.py
         env:
           AFAAQ_TEST_DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/afaaq_test

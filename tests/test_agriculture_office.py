@@ -48,7 +48,7 @@ class AgricultureDeskTests(unittest.TestCase):
 
     def test_virtual_office_registration_without_whatsapp_or_shared_tools(self):
         self.assertEqual(office.DEPARTMENTS['agriculture']['person'], 'مروان')
-        self.assertEqual(office.snapshot('agriculture'), [('المحاصيل المستهدفة', 2)])
+        self.assertEqual(office.snapshot('agriculture'), [('المحاصيل المستهدفة', 2), ('أنشطة المجموعة', 5)])
         self.assertIsNone(office.route('مروان: جهز الميزانية'))
         self.assertIsNone(office.department_for('الإنتاج الزراعي'))
         self.assertEqual(office.scope('agriculture')['tools'], set())
