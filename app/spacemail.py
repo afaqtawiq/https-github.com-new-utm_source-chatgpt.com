@@ -23,6 +23,7 @@ from app.fine_permissions import has_permission
 from app.mfa_stepup import recent_stepup
 from app.live_activity import observe
 from app.mail_delivery import MailRecipientRejected, MailConnectionFailed
+from app.mail_sent_copy import save_to_sent
 
 router = APIRouter()
 from app.official_mailbox import ADDRESS, DOMAIN, PREVIOUS
@@ -136,7 +137,8 @@ def send(uid, recipient, subject, body, attachment=None, *, in_reply_to=None, re
         main, sub = media_type.split('/', 1) if '/' in media_type else ('application', 'octet-stream')
         msg.add_attachment(bytes(content), maintype=main, subtype=sub, filename=filename)
     try:
-        client = smtp_login(password(uid))
+        secret = password(uid)
+        client = smtp_login(secret)
     except Exception:
         raise MailConnectionFailed() from None
     try:
@@ -159,6 +161,7 @@ def send(uid, recipient, subject, body, attachment=None, *, in_reply_to=None, re
     finally:
         with suppress(Exception):
             client.close()
+    save_to_sent(HOST, ADDRESS, secret, msg)
     # Internal secretary tickets have their own restricted audit table. Never attach
     # their text or destination to customer shipment activity or colleague mail routing.
     if not internal_notice:
