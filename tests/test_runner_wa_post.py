@@ -350,3 +350,45 @@ class WaDraftPlaceholderTest(unittest.TestCase):
         self.assertEqual(self.R.wa_draft_text('طيب ايسلطان'), 'طيب ايسلطان')
         self.assertEqual(self.R.wa_draft_text('message me later'), 'message me later')
         self.assertEqual(self.R.wa_draft_text('اكتب رسالة للعميل', ['اكتب رسالة']), 'اكتب رسالة للعميل')
+
+
+class WaSearchFocusTest(unittest.TestCase):
+    """22 Dec 2026: a group name typed while the open chat's composer had the focus landed in the secretariat draft."""
+
+    class Kb:
+        def __init__(self):
+            self.typed = []
+        def press(self, k):
+            self.typed.append(('press', k))
+        def insert_text(self, t):
+            self.typed.append(('text', t))
+
+    class Box:
+        def __init__(self, focused):
+            self.focused = focused
+            self.first = self
+        def click(self, timeout=0):
+            pass
+        def evaluate(self, js):
+            return self.focused
+
+    class Page:
+        def __init__(self, focused):
+            self.keyboard = WaSearchFocusTest.Kb()
+            self.box = WaSearchFocusTest.Box(focused)
+        def locator(self, sel):
+            return self.box
+
+    def setUp(self):
+        self.R = next(v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, 'wa_type_search'))
+
+    def test_types_only_when_search_has_focus(self):
+        page = self.Page(True)
+        self.R.wa_type_search(self.R.__new__(self.R), page, 'سكرتارية آفاق طويق')
+        self.assertIn(('text', 'سكرتارية آفاق طويق'), page.keyboard.typed)
+
+    def test_never_types_into_open_chat(self):
+        page = self.Page(False)
+        with self.assertRaises(ValueError):
+            self.R.wa_type_search(self.R.__new__(self.R), page, 'آفاق طويق الإدارة والمحاسبة')
+        self.assertEqual(page.keyboard.typed, [('press', 'Escape')])

@@ -632,10 +632,7 @@ class Task:
             raise ValueError('واتساب ويب غير مسجّل الدخول على جهاز العمل: امسح رمز QR من جوال رقم الوكيل في نافذة كروم الخاصة بالبرنامج.')
         # 14 Dec 2026: open the chat by its NAME (a message preview carrying the group's name opened the wrong chat).
         if not self.wa_open_chat(page, group):
-            search = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
-            search.click(timeout=8000)
-            page.keyboard.press('Control+A')
-            page.keyboard.insert_text(group)
+            self.wa_type_search(page, group)
             self.wait(page, 2.5)
             if not self.wa_open_chat(page, group):
                 raise ValueError('ما لقيت قروب «' + group + '» في واتساب ويب.')
@@ -893,6 +890,22 @@ class Task:
                 picked.append({**m, 'text': by_id[mid]['text']})
         return picked, True
 
+    WA_SEARCH = '#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]'
+    # The focused element must be the chat-list search box itself, never inside the open chat (#main) or its footer.
+    WA_SEARCH_FOCUS_JS = """e => { const a = document.activeElement;
+        return !!a && (a === e || e.contains(a)) && !a.closest('#main') && !a.closest('footer'); }"""
+
+    def wa_type_search(self, page, text):
+        """22 Dec 2026: the group name was being typed into the open chat's message box (secretariat group) whenever the
+        search box did not take the focus. Type only after proving the focus is in the chat-list search box."""
+        box = page.locator(self.WA_SEARCH).first
+        box.click(timeout=8000)
+        if not box.evaluate(self.WA_SEARCH_FOCUS_JS):
+            page.keyboard.press('Escape')
+            raise ValueError('خانة البحث في واتساب ويب ما أخذت التركيز؛ ما كتبت شيئًا حتى لا يُكتب في محادثة مفتوحة.')
+        page.keyboard.press('Control+A')
+        page.keyboard.insert_text(text)
+
     # 22 Dec 2026: an empty WhatsApp composer can render its own placeholder inside the editable box; that is not a draft.
     WA_PLACEHOLDER_JS = """e => [e.getAttribute('aria-placeholder'), e.getAttribute('data-placeholder'), e.getAttribute('aria-label'),
         e.getAttribute('title'), ...[...e.querySelectorAll('[data-placeholder],[aria-placeholder]')].map(x => x.getAttribute('data-placeholder') || x.getAttribute('aria-placeholder')),
@@ -1068,11 +1081,8 @@ class Task:
                     break
             if not name:
                 try:
-                    search = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
-                    search.click(timeout=8000)
                     for v in variants:  # 15 Dec 2026: «مدى» typed, the group is «مدي» — search each spelling
-                        page.keyboard.press('Control+A')
-                        page.keyboard.insert_text(v)
+                        self.wa_type_search(page, v)
                         self.wait(page, 2.5)
                         name = next((n for n in (self.wa_open_chat(page, w) for w in variants) if n), '')
                         if name:
@@ -1117,11 +1127,12 @@ class Task:
                 picked = [proof] + picked[-59:]
             result.append({'group': name, 'messages': picked, 'secretary_verified_rows': verified_secretariat})
             try:  # clear a search typed for this group, so the next group is looked up in the full chat list
-                box = page.locator('#side div[contenteditable="true"], #side input[type="text"], #side input[role="textbox"]').first
+                box = page.locator(self.WA_SEARCH).first
                 if box.count() and (box.inner_text(timeout=2000) if box.get_attribute('contenteditable') else box.input_value(timeout=2000)).strip():
                     box.click(timeout=3000)
-                    page.keyboard.press('Control+A')
-                    page.keyboard.press('Backspace')
+                    if box.evaluate(self.WA_SEARCH_FOCUS_JS):  # never select-all/erase in a chat's message box
+                        page.keyboard.press('Control+A')
+                        page.keyboard.press('Backspace')
                     self.wait(page, 1)
             except Exception:
                 pass
