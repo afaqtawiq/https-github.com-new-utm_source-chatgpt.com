@@ -134,6 +134,10 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'container': {'type': 'string'}, 'amount': {'type': 'string'}, 'days': {'type': 'string'}, 'returned_on': {'type': 'string'}}, 'required': ['container', 'amount']}},
     {'name': 'statement_to_group', 'description': 'Send a party monthly account statement as a PDF to that party WhatsApp GROUP (e.g. قروب الياسمين). Finds the group among the agent number WhatsApp conversations, prepares the statement and returns a «نفذ» code; it is sent only after the manager confirms. party = الياسمين / عمران / سلة الرحائب; month YYYY-MM (default current); group = part of the group name if the manager names it. e.g. «أرسل كشف الياسمين لقروب الياسمين», «ارسلي كشف عمران للقروب».',
      'input_schema': {'type': 'object', 'properties': {'party': {'type': 'string'}, 'month': {'type': 'string'}, 'group': {'type': 'string'}}, 'required': ['party']}},
+    {'name': 'claude_request', 'description': 'هند — مديرة المكتب: ترفع لكلود طلبات التعديل من موظفي آفاق طويق (أداة ناقصة، صلاحية، خطأ متكرر، مهمة يعجز عنها القسم). '
+     'action = create (title, details, department, employee, urgency عادي|عاجل) | list (الطلبات وحالتها ونتائجها). كلود يقرأ القائمة وينفذ، وأي تعديل على الوكيل يصل المالك PR.',
+     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string'}, 'title': {'type': 'string'}, 'details': {'type': 'string'},
+                      'department': {'type': 'string'}, 'employee': {'type': 'string'}, 'urgency': {'type': 'string'}}}},
     {'name': 'port_mail', 'description': 'سلطان — بريد الموانئ والمحطات: lists emails from DP World Jeddah, Red Sea Gateway (RSGT), Mawani and other terminals (port invoices, payment confirmations, gate pass, storage, free time / extensions) that reached the official mailbox — they arrive at afaqtawiq@gmail.com and are forwarded to info@afaqtawiqs.net. days (default 14), query (a B/L, container, invoice number or word), limit. Verification-code emails are never shown. Open one with mail_open.',
      'input_schema': {'type': 'object', 'properties': {'days': {'type': 'string'}, 'query': {'type': 'string'}, 'limit': {'type': 'string'}}}},
     {'name': 'shadrisi_travel', 'description': 'أمجد — مدير مجموعة الشدريسي: «وكالة الشدريسي للسفر والسياحة» runs here (owner 23 Dec 2026: the Shawahid agent is stopped; all agency work is in the Afaq agent under أمجد). action = report (default: open/confirmed bookings, month revenue and profit, customer receivables, supplier payables, travellers in 14 days, alerts, latest bookings) | booking (record a new booking — manager only: customer, phone optional, service = flight|hotel|package|umrah|visa|family_visit|transport|insurance|tour|events or its Arabic name, destination, depart_date, return_date, travellers, price and cost in SAR, paid optional (a payment at booking), supplier, due_date, status (default confirmed when a price is given, else inquiry); e.g. «سجل حجز تذكرة طيران لسامي إلى الخرطوم 30 ديسمبر بسعر 3000 وتكلفة 2700 ودفع 1000») | update (manager only: ref = SHD-YYYY-NNNN or its number, then status/price/cost/depart_date/return_date/due_date/supplier/destination) | payment (manager only: ref, amount in SAR, method cash|transfer|card|mada|stcpay, date) | customer (manager only: customer, phone, city, passport_expiry — never a passport or ID number) | customers (each customer with bookings and remaining) | marketing (the agency two daily posters on Facebook/Instagram, moved here from the Shawahid agent on 23 Dec 2026: schedule, whether publishing is enabled, latest results). Never invent a booking, payment or number; report only what the tool returns. Messages to customers are not sent from here.',
@@ -1563,6 +1567,15 @@ def tool_statement_to_group(c, a):
         return 'إرسال الكشوفات للقروبات للمدير فقط.'
     return statement_groups.prepare(a.get('party') or '', a.get('month') or '', _clean(a.get('group'), 80),
                                     lambda action: _pending(c, action))
+
+
+def tool_claude_request(c, a):
+    from app import claude_requests as cr
+    if (a.get('action') or 'list') != 'create':
+        return cr.text()
+    rid = cr.create(a.get('title'), a.get('details'), a.get('department'), a.get('employee'), a.get('urgency') or 'عادي',
+                    _member().get('name') or 'هند')
+    return f'✅ رُفع الطلب #{rid} لكلود. سيقرؤه وينفذه ويكتب النتيجة هنا؛ أي تعديل على الوكيل يصل المالك PR قبل الدمج.' if rid else 'اكتبي عنوان الطلب.'
 
 
 def tool_port_mail(c, a):

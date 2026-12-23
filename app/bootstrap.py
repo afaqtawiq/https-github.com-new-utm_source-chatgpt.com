@@ -239,6 +239,9 @@ init_daily_poster()
 app.include_router(daily_poster_router)
 register_daily_poster_worker(app)
 # Independent English morning edition; activation does not change the Arabic worker.
+from app import claude_requests
+claude_requests.init()
+app.include_router(claude_requests.router)
 from app import shadrisi_marketing
 shadrisi_marketing.init()
 app.include_router(shadrisi_marketing.router)
