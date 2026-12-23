@@ -237,7 +237,10 @@ def send(invoice_no):
 
     def run():
         try:
-            box['result'] = asyncio.run(z.send(row['phone'], message(row)))
+            # Owner 23 Dec 2026: «نفذ 72D422» was refused («الرد الآلي موقوف لهذه المحادثة»). A reminder sent after the
+            # verified manager's «نفذ» is a reviewed send, not an automatic reply: a takeover pause does not block it.
+            with z.manual_dispatch():
+                box['result'] = asyncio.run(z.send(row['phone'], message(row)))
         except Exception as error:
             box['error'] = error
     worker = threading.Thread(target=copy_context().run, args=(run,))
