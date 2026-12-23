@@ -7,7 +7,8 @@ import pytest
 db_only = pytest.mark.skipif('afaaq_test' not in os.getenv('DATABASE_URL', ''), reason='needs local afaaq_test')
 
 SCRIPT = r'''
-import datetime as dt
+import datetime as dt, os
+os.environ['OFFICE_MANAGER_REVIEW'] = '0'
 from app import group_watch as gw, group_dispatch as gd, virtual_office as vo, owner_briefing as ob
 from app.storage import db, utcnow
 gw.init(); gd.init()
