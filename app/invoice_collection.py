@@ -127,11 +127,78 @@ def add_group(invoice_no, customer, amount, conversation, group_name, doc=None, 
                           conversation, str(group_name or '')[:120], doc, str(doc_name or '')[:120])).fetchone()
 
 
+WEB = 'web:'  # group_conv prefix: a client group reached only through WhatsApp Web on the work computer
+
+
+def web_groups(days=3):
+    """Group names the work computer's WhatsApp Web actually opened and read in the last days (runner steps)."""
+    with db() as c:
+        rows = c.execute("""SELECT DISTINCT text FROM runner_steps WHERE ok AND created_at > now() - (%s || ' days')::interval
+                            AND text LIKE %s""", (str(days), '%قرأت%قروب «%')).fetchall()
+    names = []
+    for r in rows:
+        m = re.search(r'قروب «([^»]{2,60})»', r['text'] or '')
+        if m and m.group(1) not in names:
+            names.append(m.group(1))
+    return names
+
+
+def match_web_group(hint, names):
+    """One WhatsApp Web group whose name contains every word of the hint (owner: «قروب abid» = «Abid fast / Afaq twiq»)."""
+    words = [w for w in re.findall(r'[\w\u0600-\u06FF]+', str(hint or '').lower()) if len(w) >= 3]
+    if not words:
+        return None
+    hits = [n for n in names if all(w in n.lower() for w in words)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _send_web(row, text, first):
+    """Queue the post on the work computer's WhatsApp Web: the claim PDF first (first time), then the text."""
+    import base64
+    from app import agent_runner
+    group = row['group_conv'][len(WEB):]
+    purpose = ('collect:' + row['invoice_no'])[:20]
+    ids = []
+    if first:
+        tid, err = agent_runner.create_task('wa_group_post', {'group': group, 'text': '', 'purpose': purpose,
+                                                             'file_b64': base64.b64encode(bytes(row['doc'])).decode(),
+                                                             'file_name': row.get('doc_name') or f"claim-{row['invoice_no']}.pdf"},
+                                            'نورة — تحصيل')
+        if not tid:
+            return f"⚠️ لم يُجهز إرسال ملف المطالبة في قروب «{group}»: {err}"
+        ids.append(tid)
+    tid, err = agent_runner.create_task('wa_group_post', {'group': group, 'text': text, 'purpose': purpose}, 'نورة — تحصيل')
+    if not tid:
+        return f"⚠️ لم يُجهز إرسال طلب السداد في قروب «{group}»: {err}"
+    ids.append(tid)
+    with db() as c:
+        c.execute('UPDATE invoice_collections SET reminders=reminders+1,last_sent_at=%s WHERE id=%s', (utcnow(), row['id']))
+    print('COLLECTION_GROUP_QUEUED_WEB', row['invoice_no'], ids, flush=True)
+    return (f"📤 أُرسل {'ملف المطالبة وطلب السداد' if first else 'تذكير السداد'} لـ{row['invoice_no']} "
+            f"({float(row['amount']):,.2f} ريال) لقروب «{group}» عبر واتساب ويب على جهاز العمل (مهام {', '.join(map(str, ids))}). "
+            f"إن تعذر النشر يصلك تنبيه. أتابعها وأذكّرك بعد {REMIND_DAYS} أيام إن لم تُسدد.")
+
+
+def web_post_failed(invoice_no):
+    """WhatsApp Web could not post: undo the counted reminder and tell the owner — never resend privately."""
+    with db() as c:
+        c.execute('UPDATE invoice_collections SET reminders=GREATEST(reminders-1,0) WHERE invoice_no=%s', (invoice_no,))
+    try:
+        from app.owner_briefing import deliver
+        from app.transport_desk import run_async
+        run_async(lambda: deliver(f'⚠️ نورة: لم يُنشر طلب سداد المطالبة {invoice_no} في قروب العميل من واتساب ويب '
+                                  '(جهاز العمل/واتساب ويب). لم يُرسل شيء للعميل؛ أعد الطلب بعد التأكد من واتساب ويب.'), timeout=60)
+    except Exception as exc:
+        print('COLLECTION_WEB_FAILED', invoice_no, type(exc).__name__, str(exc)[:120], flush=True)
+
+
 def _send_group(row):
     from app import customer_groups, statement_groups
     from app.transport_desk import run_async
     text = group_text(row)
     first = not row.get('reminders') and row.get('doc')
+    if str(row.get('group_conv') or '').startswith(WEB):
+        return _send_web(row, text, first)
     try:
         if first:
             run_async(lambda: statement_groups.send_pdf(row['group_conv'], bytes(row['doc']), row.get('doc_name') or
