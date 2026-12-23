@@ -134,6 +134,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'container': {'type': 'string'}, 'amount': {'type': 'string'}, 'days': {'type': 'string'}, 'returned_on': {'type': 'string'}}, 'required': ['container', 'amount']}},
     {'name': 'statement_to_group', 'description': 'Send a party monthly account statement as a PDF to that party WhatsApp GROUP (e.g. قروب الياسمين). Finds the group among the agent number WhatsApp conversations, prepares the statement and returns a «نفذ» code; it is sent only after the manager confirms. party = الياسمين / عمران / سلة الرحائب; month YYYY-MM (default current); group = part of the group name if the manager names it. e.g. «أرسل كشف الياسمين لقروب الياسمين», «ارسلي كشف عمران للقروب».',
      'input_schema': {'type': 'object', 'properties': {'party': {'type': 'string'}, 'month': {'type': 'string'}, 'group': {'type': 'string'}}, 'required': ['party']}},
+    {'name': 'port_mail', 'description': 'سلطان — بريد الموانئ والمحطات: lists emails from DP World Jeddah, Red Sea Gateway (RSGT), Mawani and other terminals (port invoices, payment confirmations, gate pass, storage, free time / extensions) that reached the official mailbox — they arrive at afaqtawiq@gmail.com and are forwarded to info@afaqtawiqs.net. days (default 14), query (a B/L, container, invoice number or word), limit. Verification-code emails are never shown. Open one with mail_open.',
+     'input_schema': {'type': 'object', 'properties': {'days': {'type': 'string'}, 'query': {'type': 'string'}, 'limit': {'type': 'string'}}}},
     {'name': 'shadrisi_travel', 'description': 'أمجد — مدير مجموعة الشدريسي: «وكالة الشدريسي للسفر والسياحة» runs here (owner 23 Dec 2026: the Shawahid agent is stopped; all agency work is in the Afaq agent under أمجد). action = report (default: open/confirmed bookings, month revenue and profit, customer receivables, supplier payables, travellers in 14 days, alerts, latest bookings) | booking (record a new booking — manager only: customer, phone optional, service = flight|hotel|package|umrah|visa|family_visit|transport|insurance|tour|events or its Arabic name, destination, depart_date, return_date, travellers, price and cost in SAR, paid optional (a payment at booking), supplier, due_date, status (default confirmed when a price is given, else inquiry); e.g. «سجل حجز تذكرة طيران لسامي إلى الخرطوم 30 ديسمبر بسعر 3000 وتكلفة 2700 ودفع 1000») | update (manager only: ref = SHD-YYYY-NNNN or its number, then status/price/cost/depart_date/return_date/due_date/supplier/destination) | payment (manager only: ref, amount in SAR, method cash|transfer|card|mada|stcpay, date) | customer (manager only: customer, phone, city, passport_expiry — never a passport or ID number) | customers (each customer with bookings and remaining) | marketing (the agency two daily posters on Facebook/Instagram, moved here from the Shawahid agent on 23 Dec 2026: schedule, whether publishing is enabled, latest results). Never invent a booking, payment or number; report only what the tool returns. Messages to customers are not sent from here.',
      'input_schema': {'type': 'object', 'properties': {
          'action': {'type': 'string', 'enum': ['report', 'booking', 'update', 'payment', 'customer', 'customers', 'marketing']},
@@ -1561,6 +1563,15 @@ def tool_statement_to_group(c, a):
         return 'إرسال الكشوفات للقروبات للمدير فقط.'
     return statement_groups.prepare(a.get('party') or '', a.get('month') or '', _clean(a.get('group'), 80),
                                     lambda action: _pending(c, action))
+
+
+def tool_port_mail(c, a):
+    from app import port_mail
+    try:
+        days, limit = int(a.get('days') or 14), int(a.get('limit') or 15)
+    except (TypeError, ValueError):
+        days, limit = 14, 15
+    return port_mail.inbox(c, days, _clean(a.get('query'), 60), limit)
 
 
 def tool_shadrisi_travel(c, a):
