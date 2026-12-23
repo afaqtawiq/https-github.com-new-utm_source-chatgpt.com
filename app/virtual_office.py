@@ -1226,6 +1226,19 @@ def _agriculture_ask(text, author, owner, attached, source_ids, *, meeting=False
     return reply
 
 
+ARABIC_DIGITS = str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')
+# Owner 23 Dec 2026: «نورة ذكر الفاتورة رقم ٣٦١٣» got a clarifying question instead of the reminder.
+REMIND = re.compile(r'(?<![\w\u0600-\u06FF])(ذكر|ذكري|ذكّر|ذكّري|ذكرى)\s+(?:العميل\s+)?(?:ب)?(?:ال)?(فاتورة|مطالبة)', re.U)
+
+
+def normalize_request(text):
+    """Arabic-Indic digits → ASCII, and «ذكر الفاتورة N» spelled out as a collection reminder request."""
+    t = str(text or '').translate(ARABIC_DIGITS)
+    if REMIND.search(t):
+        t += '\n[المقصود: تذكير تحصيل — جهّز collection_reminder للفاتورة المذكورة برمز «نفذ» مباشرة، بدون أسئلة.]'
+    return t
+
+
 def ask(key, text, author, manager=True, channel='المنصة', owner=None, attached=None, meeting=False, chat=None, source_ids=()):
     """Run one request through the department manager (used by the web page). Returns the reply.
     owner = whose uploaded files ask_document reads; attached = (filename, kind) of a file sent with this message."""
@@ -1236,7 +1249,7 @@ def ask(key, text, author, manager=True, channel='المنصة', owner=None, att
     from app import command_agent, staff_documents
     from app.team import CONTEXT, ROLE
     past = conversation_history(key, author, 'اجتماع' if meeting else channel)
-    prompt = text or ('اقرأ الملف ولخص لي أهم ما فيه.' if attached else '')
+    prompt = normalize_request(text) or ('اقرأ الملف ولخص لي أهم ما فيه.' if attached else '')
     if meeting:
         prompt = MEETING_NOTE + prompt
     if key == 'archive' and source_ids:
