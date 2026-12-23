@@ -195,7 +195,7 @@ def briefing_text(today=None):
 
 DIGEST_QUIET = 90      # seconds without a new update before the manager sends the bundle
 DIGEST_MAX_WAIT = 300  # never hold an update longer than this
-MANAGER = 'المدير العام'
+MANAGER = 'هند — مديرة المكتب'  # owner 23 Dec 2026: هند owns all WhatsApp work and reports back
 
 
 def _outbox(c):

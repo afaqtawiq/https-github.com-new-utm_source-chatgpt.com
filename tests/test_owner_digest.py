@@ -25,7 +25,7 @@ async def main():
     await ob.deliver('عاجل', urgent=True)
 asyncio.run(main())
 assert len(sent) == 2, sent
-assert sent[0].startswith('📋 المدير العام — 2 تحديثات') and '×2' in sent[0] and 'نفذ 514424' in sent[0], sent[0]
+assert sent[0].startswith('📋 هند — مديرة المكتب — 2 تحديثات') and '×2' in sent[0] and 'نفذ 514424' in sent[0], sent[0]
 assert sent[1] == 'عاجل'
 print('OK')
 '''

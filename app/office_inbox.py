@@ -166,7 +166,7 @@ def dispatch(burst):
                        + '\n\nوكيل آفاق رد على العميل تلقائيًا. المطلوب منك الشغل الداخلي الحين: ' + group_dispatch.ASK[k]
                        + '\nجهّز الرد التالي للعميل؛ أي رسالة له تُجهّز برمز «نفذ» للمالك ولا تُرسل بدون موافقته.')
         try:
-            reply = virtual_office.ask(k, request, 'المدير العام (واتساب العملاء)', manager=True,
+            reply = virtual_office.ask(k, request, 'هند مديرة المكتب (واتساب العملاء)', manager=True,
                                        channel='واتساب الفريق' if team else 'واتساب عميل', chat=virtual_office.owner_chat())
         except Exception as exc:
             reply = 'تعذر الحصول على رد الموظف الآن (' + type(exc).__name__ + ').'
@@ -177,7 +177,9 @@ def dispatch(burst):
                   (utcnow(), ','.join(keys), '\n\n'.join(notes)[:4000], [m['id'] for m in burst]))
     head = (f'📥 {files} مستند من فريق آفاق' if team
             else f'📥 عميل {who}: «{text[:300] or "مرفقات"}»' + (f' (+{files} مرفق)' if files else ''))
-    return head + '\n' + '\n\n'.join(notes), needs
+    from app import office_manager
+    report = office_manager.supervise(head + '\n' + '\n\n'.join(notes))
+    return '👩‍💼 ' + office_manager.NAME + '\n' + report, True  # owner 23 Dec 2026: هند always comes back with the result
 
 
 def run_round():
