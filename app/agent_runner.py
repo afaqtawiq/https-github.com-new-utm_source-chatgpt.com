@@ -818,6 +818,9 @@ async def finish(tid: int, request: Request):
             print('SECRETARY_GROUP_POST_UNCONFIRMED', tid, status, flush=True)
         elif p.get('purpose') in ('shadrisi_rate', 'amjad'):  # أمجد's rate question / group answer: nothing to fall back to
             pass
+        elif str(p.get('purpose') or '').startswith('collect:'):  # نورة's payment request: owner alert, never a private resend
+            from app import invoice_collection
+            threading.Thread(target=invoice_collection.web_post_failed, args=(p['purpose'][8:],), daemon=True).start()
         elif p.get('purpose') == 'shadrisi':  # أمجد's statement: a short alert to the owner, not the PDF
             from app import shadrisi_exchange
             threading.Thread(target=shadrisi_exchange.post_failed, daemon=True).start()

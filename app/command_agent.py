@@ -768,6 +768,11 @@ def tool_collect_in_group(c, a):
             return f'تعذر قراءة قروبات واتساب الآن ({type(exc).__name__})؛ لم يُجهز شيء.'
         target = (statement_groups.match(found, party, hint) if party else None) or customer_groups.find(hint or customer, found)
         if not target:
+            # The client group may be open only in WhatsApp Web on the work computer (e.g. «Abid fast / Afaq twiq»).
+            web = ic.match_web_group(hint or customer, ic.web_groups())
+            if web:
+                target = (ic.WEB + web, web)
+        if not target:
             names = '، '.join(f'«{n}»' for _, n in found[:10] if n)
             return (f'لم أجد قروب واتساب واحدًا واضحًا لـ«{hint or customer}» في محادثات رقم الوكيل، فلم أجهز المتابعة.'
                     + (f'\nالقروبات الظاهرة: {names}.' if names else '')
