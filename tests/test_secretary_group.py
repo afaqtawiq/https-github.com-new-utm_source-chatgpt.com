@@ -416,3 +416,76 @@ class SecretaryGroupTest(unittest.TestCase):
         self.assertEqual(len(roles), 1)
         self.assertIn('سكرتارية آفاق طويق', roles[0])
         self.assertIn('لا تتجاوز التحقق', roles[0])
+
+
+class DeferredFileTest(unittest.TestCase):
+    """Request #1 (23 Dec 2026): an approved statement waits for re-verification instead of failing."""
+
+    def _ctx(self, c):
+        from unittest.mock import MagicMock
+        ctx = MagicMock()
+        ctx.__enter__.return_value = c
+        return ctx
+
+    def test_defer_file_stores_pdf_and_requests_a_read(self):
+        from unittest.mock import MagicMock
+        c = MagicMock()
+        calls = []
+        def execute(sql, params=()):
+            calls.append((sql, params))
+            r = MagicMock()
+            r.fetchone.return_value = None if sql.lstrip().startswith('UPDATE') else {'id': 9}
+            return r
+        c.execute.side_effect = execute
+        from app import wa_follow
+        with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1'}), patch.object(sg, 'db', return_value=self._ctx(c)), \
+                patch.object(sg, 'init'), patch.object(wa_follow, 'secretary_tick') as tick:
+            self.assertEqual(sg.defer_file('كشف الشدريسي 2026-12.pdf', 'QUJD'), 9)
+            tick.assert_called_once()
+        insert = [p for s, p in calls if s.startswith('INSERT INTO secretary_group_outbox')]
+        self.assertEqual(len(insert), 1)
+        self.assertEqual(sg.attachment_of({'attachment_json': insert[0][1]}),
+                         {'file_name': 'كشف الشدريسي 2026-12.pdf', 'file_b64': 'QUJD'})
+
+    def test_defer_file_disabled_does_nothing(self):
+        with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '0'}), patch.object(sg, 'db') as db:
+            self.assertIsNone(sg.defer_file('x.pdf', 'QUJD'))
+            db.assert_not_called()
+
+    def test_attachment_of_rejects_bad_payloads(self):
+        self.assertIsNone(sg.attachment_of({'attachment_json': None}))
+        self.assertIsNone(sg.attachment_of({'attachment_json': 'not json'}))
+        self.assertIsNone(sg.attachment_of({'attachment_json': '{"file_name": "a.pdf"}'}))
+
+    def test_flush_posts_deferred_pdf_only_through_verified_post(self):
+        import json
+        from unittest.mock import MagicMock
+        from app import mgmt_group
+        c = MagicMock()
+        served = {'n': 0}
+        def execute(sql, params=()):
+            r = MagicMock()
+            if 'FROM secretary_group_outbox WHERE state' in sql:
+                served['n'] += 1
+                r.fetchone.return_value = {'id': 4, 'body': 'ملف: كشف.pdf',
+                    'attachment_json': json.dumps({'file_name': 'كشف.pdf', 'file_b64': 'QUJD'})} if served['n'] == 1 else None
+            else:
+                r.fetchone.return_value = None
+            return r
+        c.execute.side_effect = execute
+        with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1'}), patch.object(sg, 'db', return_value=self._ctx(c)), \
+                patch.object(mgmt_group, 'runner_online', return_value=True), patch.object(sg, 'archive_old_notices'), \
+                patch.object(sg, 'current_jid', return_value='120363123456789@g.us'), \
+                patch.object(sg, 'accept_owner_confirmed_test'), patch.object(sg, 'recover_test_preflight'), \
+                patch.object(sg, 'post', return_value=55) as post:
+            self.assertEqual(sg.flush(), 1)
+        post.assert_called_once_with('', file_name='كشف.pdf', file_b64='QUJD')
+
+    def test_flush_waits_while_group_unverified(self):
+        from unittest.mock import MagicMock
+        from app import mgmt_group
+        with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1'}), patch.object(sg, 'db', return_value=self._ctx(MagicMock())), \
+                patch.object(mgmt_group, 'runner_online', return_value=True), patch.object(sg, 'archive_old_notices'), \
+                patch.object(sg, 'current_jid', return_value=None), patch.object(sg, 'post') as post:
+            self.assertEqual(sg.flush(), 0)
+        post.assert_not_called()
