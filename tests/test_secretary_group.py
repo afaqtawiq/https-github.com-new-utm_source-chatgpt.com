@@ -421,6 +421,16 @@ class SecretaryGroupTest(unittest.TestCase):
 class DeferredFileTest(unittest.TestCase):
     """Request #1 (23 Dec 2026): an approved statement waits for re-verification instead of failing."""
 
+    @staticmethod
+    def _module(name, **attrs):
+        """Stand-in for a sibling module that needs the shared database at import time."""
+        import sys
+        import types
+        import app
+        from unittest.mock import MagicMock
+        fake = types.SimpleNamespace(**{k: MagicMock(**v) if isinstance(v, dict) else v for k, v in attrs.items()})
+        return patch.dict(sys.modules, {'app.' + name: fake}), patch.object(app, name, fake, create=True), fake
+
     def _ctx(self, c):
         from unittest.mock import MagicMock
         ctx = MagicMock()
@@ -437,11 +447,11 @@ class DeferredFileTest(unittest.TestCase):
             r.fetchone.return_value = None if sql.lstrip().startswith('UPDATE') else {'id': 9}
             return r
         c.execute.side_effect = execute
-        from app import wa_follow
+        mods, attr, follow = self._module('wa_follow', secretary_tick={})
         with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1'}), patch.object(sg, 'db', return_value=self._ctx(c)), \
-                patch.object(sg, 'init'), patch.object(wa_follow, 'secretary_tick') as tick:
+                patch.object(sg, 'init'), mods, attr:
             self.assertEqual(sg.defer_file('كشف الشدريسي 2026-12.pdf', 'QUJD'), 9)
-            tick.assert_called_once()
+            follow.secretary_tick.assert_called_once()
         insert = [p for s, p in calls if s.startswith('INSERT INTO secretary_group_outbox')]
         self.assertEqual(len(insert), 1)
         self.assertEqual(sg.attachment_of({'attachment_json': insert[0][1]}),
@@ -460,7 +470,7 @@ class DeferredFileTest(unittest.TestCase):
     def test_flush_posts_deferred_pdf_only_through_verified_post(self):
         import json
         from unittest.mock import MagicMock
-        from app import mgmt_group
+        mods, attr, _ = self._module('mgmt_group', runner_online={'return_value': True})
         c = MagicMock()
         served = {'n': 0}
         def execute(sql, params=()):
@@ -474,7 +484,7 @@ class DeferredFileTest(unittest.TestCase):
             return r
         c.execute.side_effect = execute
         with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1'}), patch.object(sg, 'db', return_value=self._ctx(c)), \
-                patch.object(mgmt_group, 'runner_online', return_value=True), patch.object(sg, 'archive_old_notices'), \
+                mods, attr, patch.object(sg, 'archive_old_notices'), \
                 patch.object(sg, 'current_jid', return_value='120363123456789@g.us'), \
                 patch.object(sg, 'accept_owner_confirmed_test'), patch.object(sg, 'recover_test_preflight'), \
                 patch.object(sg, 'post', return_value=55) as post:
@@ -483,9 +493,9 @@ class DeferredFileTest(unittest.TestCase):
 
     def test_flush_waits_while_group_unverified(self):
         from unittest.mock import MagicMock
-        from app import mgmt_group
+        mods, attr, _ = self._module('mgmt_group', runner_online={'return_value': True})
         with patch.dict('os.environ', {'SECRETARY_GROUP_ENABLED': '1'}), patch.object(sg, 'db', return_value=self._ctx(MagicMock())), \
-                patch.object(mgmt_group, 'runner_online', return_value=True), patch.object(sg, 'archive_old_notices'), \
+                mods, attr, patch.object(sg, 'archive_old_notices'), \
                 patch.object(sg, 'current_jid', return_value=None), patch.object(sg, 'post') as post:
             self.assertEqual(sg.flush(), 0)
         post.assert_not_called()
