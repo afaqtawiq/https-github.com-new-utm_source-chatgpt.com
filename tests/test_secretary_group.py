@@ -412,7 +412,7 @@ class SecretaryGroupTest(unittest.TestCase):
         self.assertTrue(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                             and n.func.id == 'statement_target' for n in ast.walk(scope)))
         roles = [n.value for n in ast.walk(office) if isinstance(n, ast.Constant)
-                 and isinstance(n.value, str) and n.value.startswith('أنت أمجد، محاسب')]
+                 and isinstance(n.value, str) and n.value.startswith('أنت أمجد، مدير مجموعة الشدريسي')]
         self.assertEqual(len(roles), 1)
         self.assertIn('سكرتارية آفاق طويق', roles[0])
         self.assertIn('لا تتجاوز التحقق', roles[0])
