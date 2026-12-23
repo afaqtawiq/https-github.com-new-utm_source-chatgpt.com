@@ -8,6 +8,7 @@ import datetime as dt
 import html
 import json
 from concurrent.futures import ThreadPoolExecutor
+from email import policy
 from email.message import EmailMessage
 from email.utils import formatdate
 import os
@@ -404,13 +405,23 @@ def run():
 
         # At most one SMTP attempt; accepted is not the same as delivery confirmed.
         smtp = MagicMock(); smtp.send_message.return_value = {}
+        sent_imap = MagicMock()
+        sent_imap.list.return_value = ('OK', [b'(\\HasNoChildren \\Sent) "." "Sent"'])
+        sent_imap.append.return_value = ('OK', [b''])
         with patch.object(mail, 'smtp_login', return_value=smtp), \
+             patch.object(mail.imaplib, 'IMAP4_SSL', return_value=sent_imap) as sent_connection, \
              patch.object(outbound, 'verify_public_request', side_effect=AssertionError('Intro incorrectly treated as buyer request')):
             with ThreadPoolExecutor(max_workers=4) as pool:
                 statuses = list(pool.map(lambda _: client.post(base+'/send', data=csrf).status_code, range(4)))
         assert statuses.count(303) == 1 and statuses.count(409) == 3, statuses
         assert smtp.send_message.call_count == 1
         wire = smtp.send_message.call_args.args[0]
+        sent_connection.assert_called_once()
+        sent_imap.login.assert_called_once()
+        sent_imap.append.assert_called_once()
+        folder, flags, _, archived = sent_imap.append.call_args.args
+        assert folder == '"Sent"' and flags == '(\\Seen)' and archived == wire.as_bytes(policy=policy.SMTP)
+        sent_imap.logout.assert_called_once()
         assert wire['From'] == mail.ADDRESS and wire['To'] == first['recipient']
         assert wire.get_content().strip() == approved['body']
         assert wire['In-Reply-To'] is None and 'NEVER TRANSMIT' not in wire.as_string()

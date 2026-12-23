@@ -1,6 +1,7 @@
 """Official mailbox linkage with real local PG and fake IMAP/SMTP. No live mail."""
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
+from email import policy
 from email.message import EmailMessage
 from email.utils import formatdate
 import os
@@ -118,13 +119,24 @@ def run():
         assert stranger.post(base+'/update',data={'csrf':token}).status_code==403
         assert stranger.post(path,data={'csrf':token}).status_code in (403,404)
     smtp=MagicMock();smtp.send_message.return_value={}
-    with patch.object(mail,'smtp_login',return_value=smtp),patch.object(outbound,'verify_public_request',side_effect=AssertionError('Reply made public request')):
+    sent_imap = MagicMock()
+    sent_imap.list.return_value = ('OK', [b'(\\HasNoChildren \\Sent) "." "Sent"'])
+    sent_imap.append.return_value = ('OK', [b''])
+    with patch.object(mail,'smtp_login',return_value=smtp), \
+         patch.object(mail.imaplib,'IMAP4_SSL',return_value=sent_imap) as sent_connection, \
+         patch.object(outbound,'verify_public_request',side_effect=AssertionError('Reply made public request')):
         with ThreadPoolExecutor(max_workers=4) as pool:
             codes=list(pool.map(lambda _:client.post(base+'/send',data=csrf).status_code,range(4)))
     assert codes.count(303)==1 and codes.count(409)==3,codes
     assert smtp.send_message.call_count==1
     assert one('SELECT * FROM stepup_auth WHERE session_id=?',(session['id'],))==stale_stepup
     wire=smtp.send_message.call_args.args[0]
+    sent_connection.assert_called_once()
+    sent_imap.login.assert_called_once()
+    sent_imap.append.assert_called_once()
+    folder, flags, _, archived = sent_imap.append.call_args.args
+    assert folder == '"Sent"' and flags == '(\\Seen)' and archived == wire.as_bytes(policy=policy.SMTP)
+    sent_imap.logout.assert_called_once()
     assert wire['From']==mail.ADDRESS and wire['To']=='buyer@example.invalid'
     assert wire['In-Reply-To']=='<reply@example.invalid>'
     assert wire['References']=='<sent@shodai.cc> <reply@example.invalid>'
