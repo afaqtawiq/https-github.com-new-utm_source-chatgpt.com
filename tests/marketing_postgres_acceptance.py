@@ -5,7 +5,8 @@ import secrets
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit, urlencode, quote
-from unittest.mock import patch
+from email import policy
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0,str(Path(__file__).parents[1]))
 url=os.environ['AFAAQ_TEST_DATABASE_URL']
@@ -90,9 +91,20 @@ class SMTP:
     def send_message(self,msg):self.message=msg;return {}
     def close(self):pass
 smtp=SMTP()
-with patch.object(spacemail,'password',return_value='fixture'),patch.object(spacemail,'smtp_login',return_value=smtp):
+sent_imap = MagicMock()
+sent_imap.list.return_value = ('OK', [b'(\\HasNoChildren \\Sent) "." "Sent"'])
+sent_imap.append.return_value = ('OK', [b''])
+with patch.object(spacemail,'password',return_value='fixture'), \
+     patch.object(spacemail,'smtp_login',return_value=smtp), \
+     patch.object(spacemail.imaplib,'IMAP4_SSL',return_value=sent_imap) as sent_connection:
     mid=spacemail.send(session['user_id'],'fixture@example.com','Subject','Plain',('brochure.pdf','application/pdf',m.PDF.read_bytes()),html_body='<b>Brochure</b>')
 assert mid and smtp.message['From']==EMAIL
+sent_connection.assert_called_once()
+sent_imap.login.assert_called_once()
+sent_imap.append.assert_called_once()
+folder, flags, _, archived = sent_imap.append.call_args.args
+assert folder == '"Sent"' and flags == '(\\Seen)' and archived == smtp.message.as_bytes(policy=policy.SMTP)
+sent_imap.logout.assert_called_once()
 assert smtp.message.get_body(preferencelist=('html',)).get_content().strip()=='<b>Brochure</b>'
 assert next(smtp.message.iter_attachments()).get_content().startswith(b'%PDF')
 # Recurring approval is MFA protected; daily runs use durable, unique day keys.
