@@ -29,6 +29,9 @@ def init():
             label TEXT NOT NULL, amount TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '', added_by TEXT NOT NULL DEFAULT '',
             created_at TIMESTAMPTZ NOT NULL)''')
         c.execute('ALTER TABLE job_files ADD COLUMN IF NOT EXISTS due_date DATE')
+        # Owner, 24 Dec 2026: «ارفق كل المستندات في الفاتورة ودمجها معها وخلي نورة تحتفظ بالفاتورة وكل المستندات»
+        c.execute('''CREATE TABLE IF NOT EXISTS job_attachments(id BIGSERIAL PRIMARY KEY, job_id BIGINT NOT NULL,
+            name TEXT NOT NULL, data BYTEA NOT NULL, added_by TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL)''')
 
 
 def money(value):
@@ -102,7 +105,72 @@ def closed_pdf(job_id):
         if not job:
             return None
         items = _items(c, job['id'])
-    return pdf(dict(job), items)
+        docs = attachments(c, job['id'])
+    return merged(pdf(dict(job), items), docs)
+
+
+MAX_ATTACHMENT = 15 * 1024 * 1024
+
+
+def attachments(c, job_id):
+    return [dict(r) for r in c.execute('SELECT id,name,data FROM job_attachments WHERE job_id=%s ORDER BY id', (job_id,)).fetchall()]
+
+
+def attach(job_id, name, data, actor=''):
+    """Keep a supporting PDF (declaration, payment receipts, agent/port invoices) with the shipment invoice; it is
+    appended after the invoice pages in the PDF the customer receives."""
+    init()
+    data = bytes(data or b'')
+    if not data.startswith(b'%PDF'):
+        raise ValueError('المرفق لازم يكون PDF.')
+    if len(data) > MAX_ATTACHMENT:
+        raise ValueError('المرفق أكبر من 15 ميجابايت.')
+    from pypdf import PdfReader
+    try:
+        pages = len(PdfReader(BytesIO(data)).pages)
+    except Exception:
+        raise ValueError('ملف PDF تالف.') from None
+    name = re.sub(r'[\x00-\x1f/\\]', '', str(name or 'مستند.pdf'))[:160]
+    with db() as c:
+        job = c.execute("SELECT id,customer,status FROM job_files WHERE id=%s", (int(job_id),)).fetchone()
+        if not job or job['status'] == 'cancelled':
+            raise ValueError('فاتورة الشحنة غير موجودة.')
+        dup = c.execute('SELECT id FROM job_attachments WHERE job_id=%s AND name=%s AND length(data)=%s', (job['id'], name, len(data))).fetchone()
+        if not dup:
+            c.execute('INSERT INTO job_attachments(job_id,name,data,added_by,created_at) VALUES(%s,%s,%s,%s,%s)',
+                      (job['id'], name, data, actor, utcnow()))
+        n = c.execute('SELECT COUNT(*) n FROM job_attachments WHERE job_id=%s', (job['id'],)).fetchone()['n']
+    return f"📎 أُرفق «{name}» ({pages} صفحة) بفاتورة #{job['id']} — {job['customer']}. عدد المرفقات: {n}."
+
+
+def merged(invoice_pdf, docs):
+    """Invoice first, then every supporting document in the order it was attached."""
+    if not docs:
+        return invoice_pdf
+    from pypdf import PdfReader, PdfWriter
+    w = PdfWriter()
+    w.append(PdfReader(BytesIO(invoice_pdf)))
+    for d in docs:
+        try:
+            w.append(PdfReader(BytesIO(bytes(d['data']))))
+        except Exception as exc:
+            print('JOB_ATTACHMENT_MERGE', d.get('id'), type(exc).__name__, flush=True)
+    out = BytesIO()
+    w.write(out)
+    return out.getvalue()
+
+
+def due_today_text(day=None):
+    """Morning reminder for the owner on an invoice's payment due date (owner, 24 Dec 2026: «تعمل تذكير بالدفع في التاريخ المحدد»)."""
+    init()
+    day = day or dt.datetime.now(dt.timezone(dt.timedelta(hours=3))).date()
+    with db() as c:
+        rows = c.execute("""SELECT j.* FROM job_files j LEFT JOIN finance_documents d ON d.id=j.finance_id
+            WHERE j.status='closed' AND j.due_date=%s AND (d.id IS NULL OR d.status IN ('draft','reviewed','posted')) ORDER BY j.id""", (day,)).fetchall()
+    if not rows:
+        return ''
+    return ('⏰ نورة: اليوم موعد سداد فواتير الشحن التالية — اكتب لنورة «تابعي تحصيل الفاتورة AFT-<رقم> في قروب العميل» لتجهيز التذكير:\n'
+            + '\n'.join(f"• AFT-{int(r['id']):05d} — {r['customer']}: {Decimal(r['total'] or 0):,.2f} ريال (الاستحقاق {due_text(r['due_date'])})" for r in rows))
 
 
 def _which(rows):
@@ -132,6 +200,15 @@ def _lines(job, items):
         out.append('لا توجد بنود بعد.')
     out.append(f"المدفوع نيابة: {t['disbursements']:,.2f} | خدماتنا: {t['services']:,.2f} | ضريبة 15% على الخدمات: {t['vat']:,.2f}")
     out.append(f"الإجمالي حتى الآن: {t['total']:,.2f} ريال")
+    if job.get('due_date'):
+        out.append('تاريخ استحقاق الدفع: ' + due_text(job['due_date']) + ' (تذكير صباح ذلك اليوم)')
+    try:
+        with db() as c:
+            names = [r['name'] for r in c.execute('SELECT name FROM job_attachments WHERE job_id=%s ORDER BY id', (job['id'],)).fetchall()]
+    except Exception:
+        names = []
+    if names:
+        out.append(f'المرفقات المدموجة مع الفاتورة ({len(names)}): ' + '، '.join(names))
     return '\n'.join(out)
 
 
@@ -637,7 +714,8 @@ def execute_send(action):
         if not job:
             return 'المطالبة غير موجودة.'
         items = _items(c, job['id'])
-    content = pdf(job, items)
+        docs = attachments(c, job['id'])
+    content = merged(pdf(job, items), docs)
     caption = f"مطالبة شحنة {job['customer']}" + (f" — {job['ref']}" if job['ref'] else '') + f" — الإجمالي {Decimal(job['total'] or '0'):,.2f} ريال"
-    out = customer_groups.deliver_pdf([job['customer']], content, f"Afaq-Twiq-Payment-Request-AFT-{int(job['id']):05d}.pdf", caption, str(job['id']), 'المطالبة')
+    out = customer_groups.deliver_pdf([job['customer']], content, f"Afaq-Twiq-Tax-Invoice-AFT-{int(job['id']):05d}.pdf", caption, str(job['id']), 'المطالبة')
     return '\n'.join(out).replace('فيصل أرسل', 'نورة أرسلت') or 'لم يُرسل شيء.'
