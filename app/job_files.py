@@ -347,6 +347,16 @@ def pdf(job, items):
     from app import finance_claim_pdf as base
     base._fonts()
     font, bold = base._FONT, base._BOLD
+    title_face = bold
+    try:  # owner, 24 Dec 2026: «غير نوع الخط جيب لك خط رايع» — Tajawal text, Cairo headings (brand fonts)
+        from reportlab.pdfbase.ttfonts import TTFont
+        fonts_dir = __import__('pathlib').Path(__file__).resolve().parent / 'assets' / 'fonts'
+        for name, file in (('AfaqTajawal', 'Tajawal-Regular.ttf'), ('AfaqTajawalBold', 'Tajawal-Bold.ttf'), ('AfaqCairoBold', 'Cairo-Bold-PF.ttf')):
+            if name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(name, str(fonts_dir / file)))
+        font, bold, title_face = 'AfaqTajawal', 'AfaqTajawalBold', 'AfaqCairoBold'
+    except Exception:
+        pass
 
     def ar(text):
         return get_display(arabic_reshaper.reshape(str(text if text is not None else '')))
@@ -386,7 +396,7 @@ def pdf(job, items):
         if LOGO.is_file():
             p.drawImage(ImageReader(str(LOGO)), m, H - 104, width=78, height=84, preserveAspectRatio=True, mask='auto')
         p.setFillColor(petrol)
-        p.setFont(bold, 16)
+        p.setFont(title_face, 17)
         p.drawRightString(W - m, H - 44, ar(COMPANY['ar']))
         p.setFillColor(gold)
         p.setFont(bold, 8.5)
@@ -425,7 +435,7 @@ def pdf(job, items):
     # title and meta
     y = H - 158
     p.setFillColor(ink)
-    p.setFont(bold, 24)
+    p.setFont(title_face, 26)
     p.drawRightString(W - m, y, ar('فاتورة ضريبية'))
     p.setFillColor(gold)
     p.setFont(bold, 9)
@@ -459,7 +469,7 @@ def pdf(job, items):
     p.drawString(m + 14, y - 10, ar('رقم الشحنة / البوليصة'))
     p.setFillColor(ink)
     cust = ar(job['customer'])
-    p.setFont(bold, fit(cust, bold, 13, (W - 2 * m) / 2 - 20))
+    p.setFont(title_face, fit(cust, title_face, 13.5, (W - 2 * m) / 2 - 20))
     p.drawRightString(W - m - 14, y - 32, cust)
     buyer_vat = re.search(r'(?<!\d)3\d{13}3(?!\d)', str(job.get('note') or ''))
     if buyer_vat:  # B2B tax invoice: the buyer's VAT number (Mada certificate, 24 Dec 2026)
@@ -567,10 +577,10 @@ def pdf(job, items):
     p.setFillColor(petrol)
     p.roundRect(m, yy - 34, sw, 36, 4, stroke=0, fill=1)
     p.setFillColor(colors.white)
-    p.setFont(bold, 10)
+    p.setFont(title_face, 10.5)
     p.drawRightString(m + sw - 12, yy - 21, ar('الإجمالي المستحق'))
     p.setFillColor(gold)
-    p.setFont(bold, 14)
+    p.setFont(title_face, 15)
     p.drawString(m + 12, yy - 22, f"SAR {t['total']:,.2f}")
 
     iban = str(profile.get('bank_iban') or '').strip()
