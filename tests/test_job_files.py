@@ -145,3 +145,19 @@ def test_office_invoice_pdf_requires_admin_and_only_reads(monkeypatch):
         assert False
     except HTTPException as e:
         assert e.status_code == 403
+
+
+def test_zatca_qr_tlv_has_seller_vat_time_total_and_vat():
+    import base64
+    import datetime as dt
+    from decimal import Decimal
+    from app import job_files
+    when = dt.datetime(2026, 12, 24, 6, 30, tzinfo=dt.timezone(dt.timedelta(hours=3)))
+    raw = base64.b64decode(job_files.zatca_qr(job_files.COMPANY['ar'], job_files.COMPANY_VAT, when, Decimal('5460.75'), Decimal('225')))
+    fields, i = {}, 0
+    while i < len(raw):
+        tag, size = raw[i], raw[i + 1]
+        fields[tag] = raw[i + 2:i + 2 + size].decode('utf-8')
+        i += 2 + size
+    assert fields == {1: 'مؤسسة آفاق طويق للتخليص الجمركي', 2: '300277163600003', 3: '2026-12-24T03:30:00Z',
+                      4: '5460.75', 5: '225.00'}
