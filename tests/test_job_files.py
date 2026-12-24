@@ -161,3 +161,32 @@ def test_zatca_qr_tlv_has_seller_vat_time_total_and_vat():
         i += 2 + size
     assert fields == {1: 'مؤسسة آفاق طويق للتخليص الجمركي', 2: '300277163600003', 3: '2026-12-24T03:30:00Z',
                       4: '5460.75', 5: '225.00'}
+
+
+def test_manager_exception_bills_one_flat_rate_shipment(monkeypatch):
+    """Owner (24 Dec 2026): مدى التطوير is flat-rate, but this one shipment is invoiced 200/container + 15% VAT."""
+    from app import billing_rules, finance_service, command_agent
+    from app.team import ROLE
+    j.init()
+    with j.db() as c:
+        c.execute('DELETE FROM job_items'); c.execute('DELETE FROM job_files')
+    assert j.open_job('مدى التطوير', '1268670', '', 'نورة').startswith('⛔')
+    token = ROLE.set({'name': 'نورة', 'manager': False})
+    try:
+        out = command_agent.tool_shipment_invoice(None, {'action': 'open', 'customer': 'مدى التطوير', 'ref': '1268670', 'exception': True})
+    finally:
+        ROLE.reset(token)
+    assert out.startswith('⛔')
+    token = ROLE.set({'name': 'المدير', 'manager': True})
+    try:
+        out = command_agent.tool_shipment_invoice(None, {'action': 'open', 'customer': 'مدى التطوير', 'ref': '1268670', 'exception': True})
+    finally:
+        ROLE.reset(token)
+    assert 'فتحت فاتورة' in out
+    j.add('مدى التطوير', [{'label': 'تخليص جمركي 5 حاويات × 200', 'amount': '1000', 'kind': 'service'}], 'نورة')
+    forms = []
+    monkeypatch.setattr(billing_rules, 'owner_id', lambda c: 1)
+    monkeypatch.setattr(billing_rules, 'party_id', lambda c, name, actor: 2)
+    monkeypatch.setattr(finance_service, 'create_document', lambda form, actor: forms.append(form) or 7)
+    out = j.close('مدى التطوير', 1, lambda action: 'MD1234')
+    assert 'نفذ MD1234' in out and forms[0]['amount'] == '1150.00'

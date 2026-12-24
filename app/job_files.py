@@ -154,14 +154,21 @@ def contract_customer(name):
     return ''
 
 
-def open_job(customer, ref='', note='', actor=''):
+EXCEPTION = 'استثناء المدير'
+
+
+def open_job(customer, ref='', note='', actor='', exception=False):
+    """exception: the MANAGER explicitly bills a contract/flat-rate customer this one shipment by invoice (owner 24 Dec 2026:
+    مدى التطوير «التخليص الحاوية 200 ريال الضريبة 15%» for one declaration while its flat rate stays as it is)."""
     init()
     customer = ' '.join(str(customer or '').split())[:120]
     if not customer:
         return 'اذكري اسم العميل لفتح الفاتورة.'
     party = contract_customer(customer)
-    if party:
+    if party and not exception:
         return f'⛔ {party} {CONTRACT_HINT}'
+    if party:
+        note = (EXCEPTION + ': فاتورة شحنة بدل قاعدة العقد لهذه الشحنة فقط. ' + str(note or '')).strip()
     with db() as c:
         if ref:
             existing = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL AND lower(trim(customer))=lower(trim(%s)) AND ref=%s ORDER BY id DESC LIMIT 1", (customer, str(ref)[:80])).fetchone()
@@ -237,7 +244,7 @@ def close(hint, actor_id, make_code):
         if not job:
             return _closed_or_which(c, hint, rows)
         party = contract_customer(job['customer'])
-        if party:
+        if party and not str(job.get('note') or '').startswith(EXCEPTION):
             return f'⛔ {party} {CONTRACT_HINT} لم تُقفل الفاتورة ولم يُنشأ قيد.'
         if job['ref']:
             existing = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL AND lower(trim(customer))=lower(trim(%s)) AND ref=%s ORDER BY id DESC LIMIT 1", (job['customer'], job['ref'])).fetchone()
