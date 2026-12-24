@@ -312,6 +312,10 @@ def register_worker(app):
                     text = await run_in_threadpool(due_text)
                     if text:
                         await deliver(text)
+                    from app import job_files
+                    due = await run_in_threadpool(job_files.due_today_text)
+                    if due:
+                        await deliver(due)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

@@ -731,6 +731,30 @@ def office_invoice_pdf(job_id: int, request: Request):
         'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer'})
 
 
+@router.post('/office/api/invoices/{job_id}/attach')
+async def office_invoice_attach(job_id: int, request: Request):
+    """Manager: keep supporting PDFs with a shipment invoice; they are merged after the invoice pages."""
+    import secrets as _secrets
+    from starlette.concurrency import run_in_threadpool
+    from starlette.datastructures import UploadFile
+    from app import job_files
+    session = _admin(request)
+    if not _secrets.compare_digest(request.headers.get('x-csrf-token', ''), session.get('csrf') or '-'):
+        raise HTTPException(403, 'أعد فتح الصفحة ثم حاول مجددًا.')
+    if int(request.headers.get('content-length') or 0) > job_files.MAX_ATTACHMENT + 200_000:
+        raise HTTPException(413, 'الملف أكبر من المسموح.')
+    form = await request.form()
+    item = form.get('file')
+    if not isinstance(item, UploadFile):
+        raise HTTPException(400, 'اختر ملفًا.')
+    data = await item.read(job_files.MAX_ATTACHMENT + 1)
+    try:
+        reply = await run_in_threadpool(job_files.attach, job_id, item.filename, data, session.get('name') or session.get('email') or 'المدير')
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {'reply': reply}
+
+
 @router.get('/office/api/report')
 def office_report(request: Request):
     _admin(request)
