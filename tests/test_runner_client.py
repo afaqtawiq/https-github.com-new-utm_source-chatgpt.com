@@ -145,3 +145,65 @@ def test_network_drop_while_finishing_does_not_end_the_runner(tmp_path, monkeypa
     got = {'task': {'id': 2058, 'kind': 'wa_group_read', 'params': {}}}
     assert rn.run_one(Api(), got, _Closed()) == 'failed'
     assert sent[-1][1]['result']['error'] == 'السبب الأصلي'  # not hidden by the unroute error
+
+
+def _task(tmp_path, monkeypatch, api):
+    monkeypatch.setattr(rn, 'DOWNLOADS', tmp_path)
+    return rn.Task(api, {'id': 6208, 'kind': 'wa_group_post', 'params': {}}, [], _Closed())
+
+
+def test_connection_reset_while_polling_does_not_end_a_group_post(tmp_path, monkeypatch):
+    # 24 Dec 2026, tasks 6187–6208 (طلب أمجد #5): one «Connection aborted / 10054» on the stop-flag poll ended
+    # every secretariat statement post before or during the send.
+    calls = []
+
+    class Api:
+        def get(self, path):
+            calls.append(path)
+            if len(calls) == 1:
+                raise rn.requests.ConnectionError(('Connection aborted.', ConnectionResetError(10054, 'reset')))
+            return {}
+        def post(self, path, payload=None): return {}
+
+    task = _task(tmp_path, monkeypatch, Api())
+    task.poll(force=True)           # lost answer: skipped, not raised
+    task.poll(force=True)           # next answer arrives
+    assert len(calls) == 2
+
+
+def test_long_loss_of_contact_still_stops_the_task(tmp_path, monkeypatch):
+    class Api:
+        def get(self, path): raise rn.requests.ConnectionError('down')
+        def post(self, path, payload=None): raise rn.requests.ConnectionError('down')
+
+    task = _task(tmp_path, monkeypatch, Api())
+    task.last_contact = task.started = rn.time.time() - task.CONTACT_GRACE - 1
+    try:
+        task.poll(force=True)
+    except ValueError as exc:
+        assert '3 دقائق' in str(exc)
+    else:
+        raise AssertionError('should stop after the grace period')
+
+
+def test_stop_request_is_still_honoured(tmp_path, monkeypatch):
+    class Api:
+        def get(self, path): return {'stop': True}
+        def post(self, path, payload=None): return {}
+
+    task = _task(tmp_path, monkeypatch, Api())
+    try:
+        task.poll(force=True)
+    except rn.Stop:
+        pass
+    else:
+        raise AssertionError('stop flag ignored')
+
+
+def test_lost_progress_line_does_not_fail_a_sent_file(tmp_path, monkeypatch):
+    class Api:
+        def get(self, path): return {}
+        def post(self, path, payload=None): raise rn.requests.ConnectionError('reset')
+
+    task = _task(tmp_path, monkeypatch, Api())
+    task.step('📎 أرسلت ملف الكشف PDF في القروب')  # no exception

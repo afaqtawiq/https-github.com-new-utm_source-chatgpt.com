@@ -206,18 +206,37 @@ class Task:
         self.keep = set()
         self.blocked = []
         self.last_poll = 0
+        self.started = self.last_contact = time.time()
         self.active = False
         self.saber_targets, self.saber_guards, self.preserved_saber = set(), [], set()
 
     # control
+    # 24 Dec 2026 (طلب أمجد #5): on the work computer's network a single «Connection aborted / 10054» while polling
+    # the stop flag ended every secretariat statement post (tasks 6187–6208), even mid-send. The control poll is a
+    # read-only check, so a lost answer is skipped and asked again; the task stops only after CONTACT_GRACE seconds
+    # without any answer from the server.
+    CONTACT_GRACE = 180
+
     def poll(self, force=False):
         if self.stopped.is_set():
             raise Stop()
         if force or time.time() - self.last_poll > 2:
             self.last_poll = time.time()
-            if self.api.get(f'/api/runner/tasks/{self.id}/control').get('stop'):
+            try:
+                state = self.api.get(f'/api/runner/tasks/{self.id}/control')
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                self.contact_lost(exc)
+                return
+            self.last_contact = time.time()
+            if state.get('stop'):
                 self.stopped.set()
                 raise Stop()
+
+    def contact_lost(self, exc):
+        since = getattr(self, 'last_contact', None) or self.started
+        print('⚠️ انقطع الاتصال بالخادم مؤقتًا، أكمل المهمة:', str(exc)[:120], flush=True)
+        if time.time() - since > self.CONTACT_GRACE:
+            raise ValueError('انقطع الاتصال بالخادم أكثر من 3 دقائق؛ أوقفت المهمة.') from exc
 
     def wait(self, page, seconds):
         end = time.time() + seconds
@@ -285,8 +304,14 @@ class Task:
             except Exception:
                 shot = None
         print(('✓ ' if ok else '✗ ') + text, flush=True)
-        r = self.api.post(f'/api/runner/tasks/{self.id}/step', {'text': text, 'ok': ok, 'screenshot_b64': shot,
-                                                               'url': page.url if page is not None else ''})
+        try:
+            r = self.api.post(f'/api/runner/tasks/{self.id}/step', {'text': text, 'ok': ok, 'screenshot_b64': shot,
+                                                                   'url': page.url if page is not None else ''})
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            # A lost progress line must not turn an action already done (a sent file) into a failed task.
+            self.contact_lost(exc)
+            return
+        self.last_contact = time.time()
         if r.get('stop'):
             self.stopped.set()
             raise Stop()

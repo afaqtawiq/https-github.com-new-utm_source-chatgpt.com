@@ -919,6 +919,12 @@ def post_to_group(s):
     return tid, err
 
 
+def failed_note():
+    """The owner's alert naming the group the statement actually goes to (the secretariat once it is enabled)."""
+    return (f'⚠️ أمجد: ما تأكد إرسال كشف الشدريسي PDF في قروب «{statement_target()}». تأكد أن جهاز العمل شغال وواتساب ويب '
+            'مفتوح برقم الوكيل، وراجع القروب، وإذا ما وصل اكتب: امجد ارسل الكشف للقروب')
+
+
 FAILED_NOTE = (f'⚠️ أمجد: ما تأكد إرسال كشف الشدريسي PDF في قروب «{STATEMENT_GROUP}». تأكد أن جهاز العمل شغال وواتساب ويب '
                'مفتوح برقم الوكيل، وراجع القروب، وإذا ما وصل اكتب: امجد ارسل الكشف للقروب')
 
@@ -929,7 +935,7 @@ def post_failed():
     try:
         from app.owner_briefing import deliver
         from app.transport_desk import run_async
-        run_async(lambda: deliver(FAILED_NOTE), timeout=60)
+        run_async(lambda: deliver(failed_note()), timeout=60)
     except Exception as exc:
         print('SHADRISI_POST_FAILED', type(exc).__name__, str(exc)[:160], flush=True)
 
@@ -971,7 +977,7 @@ def daily():
     # Owner (16 Dec 2026): PDF to the group only, nothing to his own number (replaces 13 Dec «يرسل لي انا»).
     tid, err = post_to_group(s)
     print('SHADRISI_DAILY_SENT', tid or err, flush=True)
-    return done(str(tid or err), '' if tid or err == DEFERRED else FAILED_NOTE)
+    return done(str(tid or err), '' if tid or err == DEFERRED else failed_note())
 
 
 READ_EVERY = dt.timedelta(minutes=int(os.getenv('SHADRISI_READ_MINUTES', '10')))

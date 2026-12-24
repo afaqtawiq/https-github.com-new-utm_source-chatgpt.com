@@ -816,6 +816,10 @@ async def finish(tid: int, request: Request):
         if p.get('purpose') == 'secretary_group':
             # Never expose group notices privately or retry an ambiguous post.
             print('SECRETARY_GROUP_POST_UNCONFIRMED', tid, status, flush=True)
+            if str(p.get('file_name') or '').startswith('كشف الشدريسي'):
+                # 24 Dec 2026 (طلب أمجد #5): a failed statement PDF was silent; the owner gets the short alert only.
+                from app import shadrisi_exchange
+                threading.Thread(target=shadrisi_exchange.post_failed, daemon=True).start()
         elif p.get('purpose') in ('shadrisi_rate', 'amjad'):  # أمجد's rate question / group answer: nothing to fall back to
             pass
         elif str(p.get('purpose') or '').startswith('collect:'):  # نورة's payment request: owner alert, never a private resend
