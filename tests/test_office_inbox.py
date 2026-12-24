@@ -7,6 +7,14 @@ from app import office_inbox as oi
 from app.storage import db, utcnow
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_manager_review(monkeypatch):
+    monkeypatch.setenv('OFFICE_MANAGER_REVIEW', '0')  # هند's review is covered in test_office_manager
+
+
 def _conv():
     return 'conv-' + uuid.uuid4().hex[:8]
 
@@ -43,7 +51,7 @@ def test_burst_waits_for_quiet_then_goes_to_the_department_owner_only_for_codes(
         rows = c.execute('SELECT dept, dispatched_at FROM office_inbox WHERE conversation_id=%s', (cid,)).fetchall()
     assert all(r['dept'] == 'transport' and r['dispatched_at'] for r in rows)
     assert not [b for b in oi.pending() if b[0]['conversation_id'] == cid]   # never twice
-    # No code in the department's answer → it stays in the office, no WhatsApp to the owner.
+    # Owner 23 Dec 2026: هند comes back with every result, code or not.
     cid2 = _conv()
     oi.keep('acc', cid2, 'c-' + cid2, '966500000999', '', 'وين وصلت الحاوية MSCU1234565؟', 0, at=old)
     b2 = [b for b in oi.pending() if b[0]['conversation_id'] == cid2]
@@ -51,7 +59,7 @@ def test_burst_waits_for_quiet_then_goes_to_the_department_owner_only_for_codes(
             patch('app.virtual_office.owner_chat', return_value=None), patch('app.owner_briefing.deliver', side_effect=deliver), \
             patch.object(oi, 'pending', return_value=b2):
         oi.run_round()
-    assert len(sent) == 1
+    assert len(sent) == 2 and 'هند' in sent[1]
 
 
 def test_recent_message_waits_and_cap_stops():
@@ -83,7 +91,7 @@ def test_groups_dispatch_answered_requests_too():
             patch.object(group_dispatch, 'pending', return_value=bursts):
         assert group_dispatch.run_round() == 1
     assert ask.call_args[0][0] == 'clearance' and 'رد عليه أحد من الفريق' in ask.call_args[0][1]
-    assert sent == []   # answered by the team and no code → office only
+    assert len(sent) == 1 and 'هند' in sent[0] and 'فيصل' in sent[0]   # owner 23 Dec 2026: هند reports every result
 
 
 def test_not_office_work_is_ignored(monkeypatch):

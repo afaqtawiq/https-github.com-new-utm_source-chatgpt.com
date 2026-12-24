@@ -28,6 +28,10 @@ def init():
         c.execute('''CREATE TABLE IF NOT EXISTS job_items(id BIGSERIAL PRIMARY KEY, job_id BIGINT NOT NULL REFERENCES job_files(id),
             label TEXT NOT NULL, amount TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '', added_by TEXT NOT NULL DEFAULT '',
             created_at TIMESTAMPTZ NOT NULL)''')
+        c.execute('ALTER TABLE job_files ADD COLUMN IF NOT EXISTS due_date DATE')
+        # Owner, 24 Dec 2026: «ارفق كل المستندات في الفاتورة ودمجها معها وخلي نورة تحتفظ بالفاتورة وكل المستندات»
+        c.execute('''CREATE TABLE IF NOT EXISTS job_attachments(id BIGSERIAL PRIMARY KEY, job_id BIGINT NOT NULL,
+            name TEXT NOT NULL, data BYTEA NOT NULL, added_by TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL)''')
 
 
 def money(value):
@@ -101,7 +105,72 @@ def closed_pdf(job_id):
         if not job:
             return None
         items = _items(c, job['id'])
-    return pdf(dict(job), items)
+        docs = attachments(c, job['id'])
+    return merged(pdf(dict(job), items), docs)
+
+
+MAX_ATTACHMENT = 15 * 1024 * 1024
+
+
+def attachments(c, job_id):
+    return [dict(r) for r in c.execute('SELECT id,name,data FROM job_attachments WHERE job_id=%s ORDER BY id', (job_id,)).fetchall()]
+
+
+def attach(job_id, name, data, actor=''):
+    """Keep a supporting PDF (declaration, payment receipts, agent/port invoices) with the shipment invoice; it is
+    appended after the invoice pages in the PDF the customer receives."""
+    init()
+    data = bytes(data or b'')
+    if not data.startswith(b'%PDF'):
+        raise ValueError('المرفق لازم يكون PDF.')
+    if len(data) > MAX_ATTACHMENT:
+        raise ValueError('المرفق أكبر من 15 ميجابايت.')
+    from pypdf import PdfReader
+    try:
+        pages = len(PdfReader(BytesIO(data)).pages)
+    except Exception:
+        raise ValueError('ملف PDF تالف.') from None
+    name = re.sub(r'[\x00-\x1f/\\]', '', str(name or 'مستند.pdf'))[:160]
+    with db() as c:
+        job = c.execute("SELECT id,customer,status FROM job_files WHERE id=%s", (int(job_id),)).fetchone()
+        if not job or job['status'] == 'cancelled':
+            raise ValueError('فاتورة الشحنة غير موجودة.')
+        dup = c.execute('SELECT id FROM job_attachments WHERE job_id=%s AND name=%s AND length(data)=%s', (job['id'], name, len(data))).fetchone()
+        if not dup:
+            c.execute('INSERT INTO job_attachments(job_id,name,data,added_by,created_at) VALUES(%s,%s,%s,%s,%s)',
+                      (job['id'], name, data, actor, utcnow()))
+        n = c.execute('SELECT COUNT(*) n FROM job_attachments WHERE job_id=%s', (job['id'],)).fetchone()['n']
+    return f"📎 أُرفق «{name}» ({pages} صفحة) بفاتورة #{job['id']} — {job['customer']}. عدد المرفقات: {n}."
+
+
+def merged(invoice_pdf, docs):
+    """Invoice first, then every supporting document in the order it was attached."""
+    if not docs:
+        return invoice_pdf
+    from pypdf import PdfReader, PdfWriter
+    w = PdfWriter()
+    w.append(PdfReader(BytesIO(invoice_pdf)))
+    for d in docs:
+        try:
+            w.append(PdfReader(BytesIO(bytes(d['data']))))
+        except Exception as exc:
+            print('JOB_ATTACHMENT_MERGE', d.get('id'), type(exc).__name__, flush=True)
+    out = BytesIO()
+    w.write(out)
+    return out.getvalue()
+
+
+def due_today_text(day=None):
+    """Morning reminder for the owner on an invoice's payment due date (owner, 24 Dec 2026: «تعمل تذكير بالدفع في التاريخ المحدد»)."""
+    init()
+    day = day or dt.datetime.now(dt.timezone(dt.timedelta(hours=3))).date()
+    with db() as c:
+        rows = c.execute("""SELECT j.* FROM job_files j LEFT JOIN finance_documents d ON d.id=j.finance_id
+            WHERE j.status='closed' AND j.due_date=%s AND (d.id IS NULL OR d.status IN ('draft','reviewed','posted')) ORDER BY j.id""", (day,)).fetchall()
+    if not rows:
+        return ''
+    return ('⏰ نورة: اليوم موعد سداد فواتير الشحن التالية — اكتب لنورة «تابعي تحصيل الفاتورة AFT-<رقم> في قروب العميل» لتجهيز التذكير:\n'
+            + '\n'.join(f"• AFT-{int(r['id']):05d} — {r['customer']}: {Decimal(r['total'] or 0):,.2f} ريال (الاستحقاق {due_text(r['due_date'])})" for r in rows))
 
 
 def _which(rows):
@@ -131,6 +200,15 @@ def _lines(job, items):
         out.append('لا توجد بنود بعد.')
     out.append(f"المدفوع نيابة: {t['disbursements']:,.2f} | خدماتنا: {t['services']:,.2f} | ضريبة 15% على الخدمات: {t['vat']:,.2f}")
     out.append(f"الإجمالي حتى الآن: {t['total']:,.2f} ريال")
+    if job.get('due_date'):
+        out.append('تاريخ استحقاق الدفع: ' + due_text(job['due_date']) + ' (تذكير صباح ذلك اليوم)')
+    try:
+        with db() as c:
+            names = [r['name'] for r in c.execute('SELECT name FROM job_attachments WHERE job_id=%s ORDER BY id', (job['id'],)).fetchall()]
+    except Exception:
+        names = []
+    if names:
+        out.append(f'المرفقات المدموجة مع الفاتورة ({len(names)}): ' + '، '.join(names))
     return '\n'.join(out)
 
 
@@ -154,14 +232,21 @@ def contract_customer(name):
     return ''
 
 
-def open_job(customer, ref='', note='', actor=''):
+EXCEPTION = 'استثناء المدير'
+
+
+def open_job(customer, ref='', note='', actor='', exception=False):
+    """exception: the MANAGER explicitly bills a contract/flat-rate customer this one shipment by invoice (owner 24 Dec 2026:
+    مدى التطوير «التخليص الحاوية 200 ريال الضريبة 15%» for one declaration while its flat rate stays as it is)."""
     init()
     customer = ' '.join(str(customer or '').split())[:120]
     if not customer:
         return 'اذكري اسم العميل لفتح الفاتورة.'
     party = contract_customer(customer)
-    if party:
+    if party and not exception:
         return f'⛔ {party} {CONTRACT_HINT}'
+    if party:
+        note = (EXCEPTION + ': فاتورة شحنة بدل قاعدة العقد لهذه الشحنة فقط. ' + str(note or '')).strip()
     with db() as c:
         if ref:
             existing = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL AND lower(trim(customer))=lower(trim(%s)) AND ref=%s ORDER BY id DESC LIMIT 1", (customer, str(ref)[:80])).fetchone()
@@ -202,6 +287,41 @@ def add(hint, items, actor=''):
     return '✅ سُجّل.\n' + _lines(job, items)
 
 
+AR_DAYS = ('الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد')
+
+
+def due_text(day):
+    return f"{AR_DAYS[day.weekday()]} {day.strftime('%d/%m/%Y')}"
+
+
+def set_due(hint, days=None, date=''):
+    """Payment due date printed on the invoice (owner, 24 Dec 2026: «تاريخ الدفع بعد 20 يوم من اليوم»)."""
+    init()
+    riyadh = dt.timezone(dt.timedelta(hours=3))
+    today = dt.datetime.now(riyadh).date()
+    raw = str(date or '').strip().translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
+    if raw:
+        m = re.match(r'(\d{4})-(\d{1,2})-(\d{1,2})$', raw) or re.match(r'(\d{1,2})/(\d{1,2})/(\d{4})$', raw)
+        if not m:
+            raise ValueError('تاريخ غير صالح: ' + raw)
+        a, b, c3 = (int(x) for x in m.groups())
+        day = dt.date(a, b, c3) if a > 31 else dt.date(c3, b, a)
+    else:
+        try:
+            n = int(str(days).strip())
+        except (TypeError, ValueError):
+            raise ValueError('حدد عدد الأيام أو التاريخ') from None
+        if not 0 <= n <= 365:
+            raise ValueError('عدد أيام غير صالح')
+        day = today + dt.timedelta(days=n)
+    with db() as c:
+        job, rows = find(c, hint)
+        if not job:
+            return _which(rows)
+        c.execute('UPDATE job_files SET due_date=%s WHERE id=%s', (day, job['id']))
+    return f"تاريخ استحقاق الدفع لفاتورة #{job['id']}: {due_text(day)}"
+
+
 def show(hint=''):
     init()
     with db() as c:
@@ -237,7 +357,7 @@ def close(hint, actor_id, make_code):
         if not job:
             return _closed_or_which(c, hint, rows)
         party = contract_customer(job['customer'])
-        if party:
+        if party and not str(job.get('note') or '').startswith(EXCEPTION):
             return f'⛔ {party} {CONTRACT_HINT} لم تُقفل الفاتورة ولم يُنشأ قيد.'
         if job['ref']:
             existing = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL AND lower(trim(customer))=lower(trim(%s)) AND ref=%s ORDER BY id DESC LIMIT 1", (job['customer'], job['ref'])).fetchone()
@@ -277,6 +397,19 @@ COMPANY = {'ar': 'مؤسسة آفاق طويق للتخليص الجمركي', '
            'lines': ('ترخيص التخليص الجمركي 2513  •  ترخيص النقل 11/00098402',
                      'الرياض  •  جدة  •  منفذ البطحاء  —  نعمل 24 ساعة طوال الأسبوع',
                      'واتساب / اتصال: 0507665873  •  info@afaqtawiqs.net')}
+# Owner (24 Dec 2026): «زبط الفاتورة بالرقم الضريبي والباركود». VAT number as approved on the legal pages (26 Oct 2026);
+# the company profile («بيانات المؤسسة: الرقم الضريبي …») overrides it.
+COMPANY_VAT = '300277163600003'
+
+
+def zatca_qr(seller, vat_no, when, total, vat):
+    """ZATCA simplified e-invoice QR payload: base64 of TLV tags 1-5 (seller, VAT no., ISO time, total incl. VAT, VAT)."""
+    import base64
+    out = b''
+    for tag, value in enumerate((seller, vat_no, when.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), f'{total:.2f}', f'{vat:.2f}'), 1):
+        raw = str(value).encode('utf-8')
+        out += bytes([tag, len(raw)]) + raw
+    return base64.b64encode(out).decode('ascii')
 
 
 def pdf(job, items):
@@ -291,6 +424,16 @@ def pdf(job, items):
     from app import finance_claim_pdf as base
     base._fonts()
     font, bold = base._FONT, base._BOLD
+    title_face = bold
+    try:  # owner, 24 Dec 2026: «غير نوع الخط جيب لك خط رايع» — Tajawal text, Cairo headings (brand fonts)
+        from reportlab.pdfbase.ttfonts import TTFont
+        fonts_dir = __import__('pathlib').Path(__file__).resolve().parent / 'assets' / 'fonts'
+        for name, file in (('AfaqTajawal', 'Tajawal-Regular.ttf'), ('AfaqTajawalBold', 'Tajawal-Bold.ttf'), ('AfaqCairoBold', 'Cairo-Bold-PF.ttf')):
+            if name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(name, str(fonts_dir / file)))
+        font, bold, title_face = 'AfaqTajawal', 'AfaqTajawalBold', 'AfaqCairoBold'
+    except Exception:
+        pass
 
     def ar(text):
         return get_display(arabic_reshaper.reshape(str(text if text is not None else '')))
@@ -318,8 +461,9 @@ def pdf(job, items):
         profile = transport_platforms.profile() or {}
     except Exception:
         profile = {}
-    vat_no = str(profile.get('vat_number') or '').strip()
+    vat_no = str(profile.get('vat_number') or '').strip() or COMPANY_VAT
     number = f"AFT-{int(job['id']):05d}"
+    qr_text = zatca_qr(COMPANY['ar'], vat_no, now.astimezone(riyadh), t['total'], t['vat'])
 
     def header():
         p.setFillColor(petrol)
@@ -329,7 +473,7 @@ def pdf(job, items):
         if LOGO.is_file():
             p.drawImage(ImageReader(str(LOGO)), m, H - 104, width=78, height=84, preserveAspectRatio=True, mask='auto')
         p.setFillColor(petrol)
-        p.setFont(bold, 16)
+        p.setFont(title_face, 17)
         p.drawRightString(W - m, H - 44, ar(COMPANY['ar']))
         p.setFillColor(gold)
         p.setFont(bold, 8.5)
@@ -339,6 +483,15 @@ def pdf(job, items):
         info = list(COMPANY['lines']) + ([f'الرقم الضريبي {vat_no}'] if vat_no else [])
         for k, text in enumerate(info):
             p.drawRightString(W - m, H - 76 - k * 12, ar(text))
+        from reportlab.graphics import renderPDF
+        from reportlab.graphics.barcode.qr import QrCodeWidget
+        from reportlab.graphics.shapes import Drawing
+        code = QrCodeWidget(qr_text, barLevel='M')
+        x0, y0, x1, y1 = code.getBounds()
+        size = 84
+        d = Drawing(size, size, transform=[size / (x1 - x0), 0, 0, size / (y1 - y0), 0, 0])
+        d.add(code)
+        renderPDF.draw(d, p, m + 88, H - 108)
         p.setStrokeColor(hair)
         p.setLineWidth(0.8)
         p.line(m, H - 118, W - m, H - 118)
@@ -352,28 +505,35 @@ def pdf(job, items):
         p.drawCentredString(W / 2, 40, ar('شكرًا لثقتكم بآفاق طويق'))
         p.setFillColor(muted)
         p.setFont(font, 7)
-        p.drawRightString(W - m, 26, ar('طلب سداد وليس فاتورة ضريبية — المدفوعات نيابة عن العميل بالتكلفة حسب إيصالاتها الرسمية'))
+        p.drawRightString(W - m, 26, ar('الضريبة على خدمات آفاق فقط — المدفوعات نيابة عن العميل بالتكلفة حسب إيصالاتها الرسمية'))
         p.drawString(m, 26, f'afaqtawiqs.net   |   {number}   |   {page}')
 
     header()
     # title and meta
     y = H - 158
     p.setFillColor(ink)
-    p.setFont(bold, 24)
-    p.drawRightString(W - m, y, ar('مطالبة مالية'))
+    p.setFont(title_face, 26)
+    p.drawRightString(W - m, y, ar('فاتورة ضريبية'))
     p.setFillColor(gold)
     p.setFont(bold, 9)
-    p.drawRightString(W - m, y - 16, 'P A Y M E N T   R E Q U E S T')
-    meta = (('رقم المطالبة', number), ('التاريخ', today))
+    p.drawRightString(W - m, y - 16, 'T A X   I N V O I C E')
+    due = job.get('due_date')
+    meta = [('رقم الفاتورة', number, ''), ('التاريخ', today, '')]
+    if due:
+        meta.append(('تاريخ استحقاق الدفع', due.strftime('%d/%m/%Y'), AR_DAYS[due.weekday()]))
     mx = m
-    for k, v in meta:
+    for k, v, sub in meta:
         p.setFillColor(muted)
         p.setFont(font, 8)
         p.drawString(mx, y + 6, ar(k))
-        p.setFillColor(ink)
+        p.setFillColor(gold if sub else ink)
         p.setFont(bold, 11)
         p.drawString(mx, y - 10, v)
-        mx += 110
+        if sub:
+            p.setFillColor(ink)
+            p.setFont(bold, 8.5)
+            p.drawString(mx, y - 23, ar(sub))
+        mx += 100
     # billed to
     y -= 52
     p.setFillColor(tint)
@@ -386,10 +546,17 @@ def pdf(job, items):
     p.drawString(m + 14, y - 10, ar('رقم الشحنة / البوليصة'))
     p.setFillColor(ink)
     cust = ar(job['customer'])
-    p.setFont(bold, fit(cust, bold, 13, (W - 2 * m) / 2 - 20))
+    p.setFont(title_face, fit(cust, title_face, 13.5, (W - 2 * m) / 2 - 20))
     p.drawRightString(W - m - 14, y - 32, cust)
+    buyer_vat = re.search(r'(?<!\d)3\d{13}3(?!\d)', str(job.get('note') or ''))
+    if buyer_vat:  # B2B tax invoice: the buyer's VAT number (Mada certificate, 24 Dec 2026)
+        p.setFillColor(muted)
+        p.setFont(font, 8)
+        p.drawRightString(W - m - 14, y - 45, ar('الرقم الضريبي للعميل: ' + buyer_vat.group(0)))
+        p.setFillColor(ink)
     p.setFont(bold, 12)
-    p.drawString(m + 14, y - 32, str(job['ref'] or '—'))
+    ref = str(job['ref'] or '—')
+    p.drawString(m + 14, y - 32, ar(ref) if re.search(r'[\u0600-\u06FF]', ref) else ref)
     y -= 82
 
     # items grouped: disbursements, then Afaq services
@@ -487,10 +654,10 @@ def pdf(job, items):
     p.setFillColor(petrol)
     p.roundRect(m, yy - 34, sw, 36, 4, stroke=0, fill=1)
     p.setFillColor(colors.white)
-    p.setFont(bold, 10)
+    p.setFont(title_face, 10.5)
     p.drawRightString(m + sw - 12, yy - 21, ar('الإجمالي المستحق'))
     p.setFillColor(gold)
-    p.setFont(bold, 14)
+    p.setFont(title_face, 15)
     p.drawString(m + 12, yy - 22, f"SAR {t['total']:,.2f}")
 
     iban = str(profile.get('bank_iban') or '').strip()
@@ -547,7 +714,8 @@ def execute_send(action):
         if not job:
             return 'المطالبة غير موجودة.'
         items = _items(c, job['id'])
-    content = pdf(job, items)
+        docs = attachments(c, job['id'])
+    content = merged(pdf(job, items), docs)
     caption = f"مطالبة شحنة {job['customer']}" + (f" — {job['ref']}" if job['ref'] else '') + f" — الإجمالي {Decimal(job['total'] or '0'):,.2f} ريال"
-    out = customer_groups.deliver_pdf([job['customer']], content, f"Afaq-Twiq-Payment-Request-AFT-{int(job['id']):05d}.pdf", caption, str(job['id']), 'المطالبة')
+    out = customer_groups.deliver_pdf([job['customer']], content, f"Afaq-Twiq-Tax-Invoice-AFT-{int(job['id']):05d}.pdf", caption, str(job['id']), 'المطالبة')
     return '\n'.join(out).replace('فيصل أرسل', 'نورة أرسلت') or 'لم يُرسل شيء.'

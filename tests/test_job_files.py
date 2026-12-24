@@ -145,3 +145,104 @@ def test_office_invoice_pdf_requires_admin_and_only_reads(monkeypatch):
         assert False
     except HTTPException as e:
         assert e.status_code == 403
+
+
+def test_zatca_qr_tlv_has_seller_vat_time_total_and_vat():
+    import base64
+    import datetime as dt
+    from decimal import Decimal
+    from app import job_files
+    when = dt.datetime(2026, 12, 24, 6, 30, tzinfo=dt.timezone(dt.timedelta(hours=3)))
+    raw = base64.b64decode(job_files.zatca_qr(job_files.COMPANY['ar'], job_files.COMPANY_VAT, when, Decimal('5460.75'), Decimal('225')))
+    fields, i = {}, 0
+    while i < len(raw):
+        tag, size = raw[i], raw[i + 1]
+        fields[tag] = raw[i + 2:i + 2 + size].decode('utf-8')
+        i += 2 + size
+    assert fields == {1: 'مؤسسة آفاق طويق للتخليص الجمركي', 2: '300277163600003', 3: '2026-12-24T03:30:00Z',
+                      4: '5460.75', 5: '225.00'}
+
+
+def test_manager_exception_bills_one_flat_rate_shipment(monkeypatch):
+    """Owner (24 Dec 2026): مدى التطوير is flat-rate, but this one shipment is invoiced 200/container + 15% VAT."""
+    from app import billing_rules, finance_service, command_agent
+    from app.team import ROLE
+    j.init()
+    with j.db() as c:
+        c.execute('DELETE FROM job_items'); c.execute('DELETE FROM job_files')
+    assert j.open_job('مدى التطوير', '1268670', '', 'نورة').startswith('⛔')
+    token = ROLE.set({'name': 'نورة', 'manager': False})
+    try:
+        out = command_agent.tool_shipment_invoice(None, {'action': 'open', 'customer': 'مدى التطوير', 'ref': '1268670', 'exception': True})
+    finally:
+        ROLE.reset(token)
+    assert out.startswith('⛔')
+    token = ROLE.set({'name': 'المدير', 'manager': True})
+    try:
+        out = command_agent.tool_shipment_invoice(None, {'action': 'open', 'customer': 'مدى التطوير', 'ref': '1268670', 'exception': True})
+    finally:
+        ROLE.reset(token)
+    assert 'فتحت فاتورة' in out
+    j.add('مدى التطوير', [{'label': 'تخليص جمركي 5 حاويات × 200', 'amount': '1000', 'kind': 'service'}], 'نورة')
+    forms = []
+    monkeypatch.setattr(billing_rules, 'owner_id', lambda c: 1)
+    monkeypatch.setattr(billing_rules, 'party_id', lambda c, name, actor: 2)
+    monkeypatch.setattr(finance_service, 'create_document', lambda form, actor: forms.append(form) or 7)
+    out = j.close('مدى التطوير', 1, lambda action: 'MD1234')
+    assert 'نفذ MD1234' in out and forms[0]['amount'] == '1150.00'
+
+
+def test_due_date_and_bank_account_print_on_invoice():
+    import datetime as dt
+    from app import job_files
+    job_files.init()
+    out = job_files.open_job('شركة اختبار الاستحقاق', 'DUE-1', actor='t')
+    jid = int(__import__('re').search(r'#(\d+)', out).group(1))
+    msg = job_files.set_due('#%d' % jid, 20)
+    riyadh = dt.timezone(dt.timedelta(hours=3))
+    day = dt.datetime.now(riyadh).date() + dt.timedelta(days=20)
+    assert day.strftime('%d/%m/%Y') in msg and job_files.AR_DAYS[day.weekday()] in msg
+    assert '2027' in job_files.set_due('#%d' % jid, date='2027-01-13') and 'الأربعاء' in job_files.due_text(dt.date(2027, 1, 13))
+    from app import transport_platforms
+    assert transport_platforms.DEFAULTS['bank_iban'] == 'SA4720000002510823379940'
+
+
+def _tiny_pdf(text):
+    from io import BytesIO
+    from reportlab.pdfgen import canvas
+    out = BytesIO()
+    p = canvas.Canvas(out)
+    p.drawString(100, 700, text)
+    p.showPage()
+    p.save()
+    return out.getvalue()
+
+
+def test_attachments_are_kept_and_merged_after_invoice_and_due_day_reminds_owner():
+    import datetime as dt
+    import re
+    from io import BytesIO
+    from pypdf import PdfReader
+    from app import job_files
+    job_files.init()
+    jid = int(re.search(r'#(\d+)', job_files.open_job('شركة المرفقات', 'ATT-1', actor='t')).group(1))
+    assert 'عدد المرفقات: 1' in job_files.attach(jid, 'bayan.pdf', _tiny_pdf('one'), 't')
+    assert 'عدد المرفقات: 1' in job_files.attach(jid, 'bayan.pdf', _tiny_pdf('one'), 't')  # same file twice = kept once
+    assert 'عدد المرفقات: 2' in job_files.attach(jid, 'receipt.pdf', _tiny_pdf('two'), 't')
+    try:
+        job_files.attach(jid, 'x.pdf', b'not a pdf', 't')
+        assert False
+    except ValueError:
+        pass
+    job_files.add('#%d' % jid, [{'label': 'تخليص', 'amount': '100', 'kind': 'service'}], 't')
+    job = {'id': jid, 'customer': 'شركة المرفقات', 'ref': 'ATT-1', 'note': '', 'closed_at': None}
+    with job_files.db() as c:
+        docs = job_files.attachments(c, jid)
+    pages = PdfReader(BytesIO(job_files.merged(job_files.pdf(job, job_files._items_list(jid) if hasattr(job_files, '_items_list') else [{'label': 'تخليص', 'amount': '100', 'kind': 'service', 'ref': ''}]), docs))).pages
+    assert len(pages) == 3 and 'two' in pages[-1].extract_text()
+    day = dt.date(2031, 3, 5)
+    with job_files.db() as c:
+        c.execute("UPDATE job_files SET status='closed', due_date=%s, total='115' WHERE id=%s", (day, jid))
+    text = job_files.due_today_text(day)
+    assert f'AFT-{jid:05d}' in text and 'شركة المرفقات' in text and '115.00' in text
+    assert job_files.due_today_text(day + dt.timedelta(days=1)) == ''

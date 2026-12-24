@@ -134,6 +134,12 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'container': {'type': 'string'}, 'amount': {'type': 'string'}, 'days': {'type': 'string'}, 'returned_on': {'type': 'string'}}, 'required': ['container', 'amount']}},
     {'name': 'statement_to_group', 'description': 'Send a party monthly account statement as a PDF to that party WhatsApp GROUP (e.g. قروب الياسمين). Finds the group among the agent number WhatsApp conversations, prepares the statement and returns a «نفذ» code; it is sent only after the manager confirms. party = الياسمين / عمران / سلة الرحائب; month YYYY-MM (default current); group = part of the group name if the manager names it. e.g. «أرسل كشف الياسمين لقروب الياسمين», «ارسلي كشف عمران للقروب».',
      'input_schema': {'type': 'object', 'properties': {'party': {'type': 'string'}, 'month': {'type': 'string'}, 'group': {'type': 'string'}}, 'required': ['party']}},
+    {'name': 'claude_request', 'description': 'هند — مديرة المكتب: ترفع لكلود طلبات التعديل من موظفي آفاق طويق (أداة ناقصة، صلاحية، خطأ متكرر، مهمة يعجز عنها القسم). '
+     'action = create (title, details, department, employee, urgency عادي|عاجل) | list (الطلبات وحالتها ونتائجها). كلود يقرأ القائمة وينفذ، وأي تعديل على الوكيل يصل المالك PR.',
+     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string'}, 'title': {'type': 'string'}, 'details': {'type': 'string'},
+                      'department': {'type': 'string'}, 'employee': {'type': 'string'}, 'urgency': {'type': 'string'}}}},
+    {'name': 'port_mail', 'description': 'سلطان — بريد الموانئ والمحطات: lists emails from DP World Jeddah, Red Sea Gateway (RSGT), Mawani and other terminals (port invoices, payment confirmations, gate pass, storage, free time / extensions) that reached the official mailbox — they arrive at afaqtawiq@gmail.com and are forwarded to info@afaqtawiqs.net. days (default 14), query (a B/L, container, invoice number or word), limit. Verification-code emails are never shown. Open one with mail_open.',
+     'input_schema': {'type': 'object', 'properties': {'days': {'type': 'string'}, 'query': {'type': 'string'}, 'limit': {'type': 'string'}}}},
     {'name': 'shadrisi_travel', 'description': 'أمجد — مدير مجموعة الشدريسي: «وكالة الشدريسي للسفر والسياحة» runs here (owner 23 Dec 2026: the Shawahid agent is stopped; all agency work is in the Afaq agent under أمجد). action = report (default: open/confirmed bookings, month revenue and profit, customer receivables, supplier payables, travellers in 14 days, alerts, latest bookings) | booking (record a new booking — manager only: customer, phone optional, service = flight|hotel|package|umrah|visa|family_visit|transport|insurance|tour|events or its Arabic name, destination, depart_date, return_date, travellers, price and cost in SAR, paid optional (a payment at booking), supplier, due_date, status (default confirmed when a price is given, else inquiry); e.g. «سجل حجز تذكرة طيران لسامي إلى الخرطوم 30 ديسمبر بسعر 3000 وتكلفة 2700 ودفع 1000») | update (manager only: ref = SHD-YYYY-NNNN or its number, then status/price/cost/depart_date/return_date/due_date/supplier/destination) | payment (manager only: ref, amount in SAR, method cash|transfer|card|mada|stcpay, date) | customer (manager only: customer, phone, city, passport_expiry — never a passport or ID number) | customers (each customer with bookings and remaining) | marketing (the agency two daily posters on Facebook/Instagram, moved here from the Shawahid agent on 23 Dec 2026: schedule, whether publishing is enabled, latest results). Never invent a booking, payment or number; report only what the tool returns. Messages to customers are not sent from here.',
      'input_schema': {'type': 'object', 'properties': {
          'action': {'type': 'string', 'enum': ['report', 'booking', 'update', 'payment', 'customer', 'customers', 'marketing']},
@@ -268,10 +274,11 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'doc_id': {'type': 'integer'}, 'party': {'type': 'string'}}, 'required': ['doc_id']}},
     {'name': 'monthly_profit', 'description': 'ESTIMATED monthly profit (الأرباح الشهرية) from recorded declarations: income beyond customs fees (registry, clearance, Saber, VAT 15%, zakat, flat rates) minus the shares payable to سلة الرحائب minus recorded expenses; customs fees are pass-through. month = YYYY-MM (default this month). Use for «كم الربح هذا الشهر» «أرباح نوفمبر». Always say it is an estimate.',
      'input_schema': {'type': 'object', 'properties': {'month': {'type': 'string'}}}},
-    {'name': 'shipment_invoice', 'description': 'Open running invoice for ONE shipment (owner: «افتحي فاتورة للعميل وسجلي فيها أي مبلغ إلى أن تخلص الشحنة، ثم نقفلها بمطالبة واحدة ونرسلها للعميل»). action: open (customer + ref e.g. BL/declaration), add (items: label, amount, kind = disbursement for anything paid on the customer behalf — customs duties, delivery order, port/terminal, shipping line, storage, SABER, demurrage — or service for Afaq own fees — clearance, transport, registry; ref optional), show, remove (item_no), issue or close (EXPLICIT «اصدري الفاتورة/طلعي المطالبة/اقفلي الفاتورة»: one finance claim draft + direct internal PDF link; VAT 15% on services only; returns a «نفذ» code to send the PDF to the customer WhatsApp group; repeats retrieve the existing claim rather than making another), cancel (drop an open invoice that was opened by mistake). NEVER for contract customers (Abid Fast Cargo, الياسمين, عمران, سلة الرحائب, flat-rate parties): they are billed per declaration by their contract (billing_contract / record_declaration_billing) — a shipment invoice for them bills the customs fees twice. job = invoice number, customer or ref; empty = the only open one. Use for «افتحي فاتورة لشحنة مواقيد» «سجلي على فاتورة مواقيد رسوم 169.83» «سجلي المدفوعات» «اقفلي الفاتورة». Never ask the manager what he means when he says open an invoice for a shipment: open it.',
-     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['open', 'add', 'show', 'remove', 'issue', 'close', 'cancel']},
+    {'name': 'shipment_invoice', 'description': 'Open running invoice for ONE shipment (owner: «افتحي فاتورة للعميل وسجلي فيها أي مبلغ إلى أن تخلص الشحنة، ثم نقفلها بمطالبة واحدة ونرسلها للعميل»). action: open (customer + ref e.g. BL/declaration), add (items: label, amount, kind = disbursement for anything paid on the customer behalf — customs duties, delivery order, port/terminal, shipping line, storage, SABER, demurrage — or service for Afaq own fees — clearance, transport, registry; ref optional), show, remove (item_no), issue or close (EXPLICIT «اصدري الفاتورة/طلعي المطالبة/اقفلي الفاتورة»: one finance claim draft + direct internal PDF link; VAT 15% on services only; returns a «نفذ» code to send the PDF to the customer WhatsApp group; repeats retrieve the existing claim rather than making another), cancel (drop an open invoice that was opened by mistake), due (payment due date printed on the invoice with its weekday: due_days from today, or due_date YYYY-MM-DD — e.g. «تاريخ الدفع بعد 20 يوم»; the PDF always carries the company bank account for transfer; the owner is reminded on WhatsApp the morning of the due date). Supporting PDFs the manager attached (declaration, payment receipts, agent/port invoices) are kept with the invoice and merged after its pages in the PDF sent to the customer; show lists them. NEVER for contract customers (Abid Fast Cargo, الياسمين, عمران, سلة الرحائب, flat-rate parties): they are billed per declaration by their contract (billing_contract / record_declaration_billing) — a shipment invoice for them bills the customs fees twice — EXCEPT when the MANAGER himself explicitly orders an invoice for one shipment of such a customer with his own prices (e.g. «حنصدر فاتورة لمدى التطوير التخليص 200 للحاوية»): then action=open with exception=true. job = invoice number, customer or ref; empty = the only open one. Use for «افتحي فاتورة لشحنة مواقيد» «سجلي على فاتورة مواقيد رسوم 169.83» «سجلي المدفوعات» «اقفلي الفاتورة». Never ask the manager what he means when he says open an invoice for a shipment: open it.',
+     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['open', 'add', 'show', 'remove', 'issue', 'close', 'cancel', 'due']},
+         'due_days': {'type': 'integer'}, 'due_date': {'type': 'string'},
          'customer': {'type': 'string'}, 'ref': {'type': 'string'}, 'job': {'type': 'string'}, 'note': {'type': 'string'},
-         'item_no': {'type': 'integer'},
+         'item_no': {'type': 'integer'}, 'exception': {'type': 'boolean'},
          'items': {'type': 'array', 'items': {'type': 'object', 'properties': {'label': {'type': 'string'}, 'amount': {'type': 'string'},
              'kind': {'type': 'string', 'enum': ['disbursement', 'service']}, 'ref': {'type': 'string'}}, 'required': ['label', 'amount']}}},
          'required': ['action']}},
@@ -1169,11 +1176,14 @@ def tool_shipment_invoice(c, a):
     act = a.get('action')
     try:
         if act == 'open':
-            return job_files.open_job(a.get('customer') or a.get('job'), _clean(a.get('ref'), 80), _clean(a.get('note'), 300), who)
+            exception = bool(a.get('exception')) and bool(_member().get('manager'))
+            return job_files.open_job(a.get('customer') or a.get('job'), _clean(a.get('ref'), 80), _clean(a.get('note'), 300), who, exception)
         if act == 'add':
             return job_files.add(a.get('job') or a.get('customer') or a.get('ref') or '', a.get('items') or [], who)
         if act == 'remove':
             return job_files.remove(a.get('job') or a.get('customer') or '', a.get('item_no'))
+        if act == 'due':
+            return job_files.set_due(a.get('job') or a.get('customer') or a.get('ref') or '', a.get('due_days'), _clean(a.get('due_date'), 10))
         if act == 'cancel':
             return job_files.cancel(a.get('job') or a.get('customer') or a.get('ref') or '', who)
         if act in ('issue', 'close'):
@@ -1561,6 +1571,24 @@ def tool_statement_to_group(c, a):
         return 'إرسال الكشوفات للقروبات للمدير فقط.'
     return statement_groups.prepare(a.get('party') or '', a.get('month') or '', _clean(a.get('group'), 80),
                                     lambda action: _pending(c, action))
+
+
+def tool_claude_request(c, a):
+    from app import claude_requests as cr
+    if (a.get('action') or 'list') != 'create':
+        return cr.text()
+    rid = cr.create(a.get('title'), a.get('details'), a.get('department'), a.get('employee'), a.get('urgency') or 'عادي',
+                    _member().get('name') or 'هند')
+    return f'✅ رُفع الطلب #{rid} لكلود. سيقرؤه وينفذه ويكتب النتيجة هنا؛ أي تعديل على الوكيل يصل المالك PR قبل الدمج.' if rid else 'اكتبي عنوان الطلب.'
+
+
+def tool_port_mail(c, a):
+    from app import port_mail
+    try:
+        days, limit = int(a.get('days') or 14), int(a.get('limit') or 15)
+    except (TypeError, ValueError):
+        days, limit = 14, 15
+    return port_mail.inbox(c, days, _clean(a.get('query'), 60), limit)
 
 
 def tool_shadrisi_travel(c, a):

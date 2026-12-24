@@ -247,15 +247,17 @@ def dispatch(burst):
                + '\n\nالمطلوب منك: ' + ASK[key]
                + '\nلا ترسل أي شيء في القروب؛ أي رسالة لطرف خارجي تُجهّز برمز «نفذ» للمالك. ردك يصل للمالك عن طريق المدير.')
     try:
-        reply = virtual_office.ask(key, request, 'المدير العام (متابعة القروبات)', manager=True, channel='قروب',
+        reply = virtual_office.ask(key, request, 'هند مديرة المكتب (متابعة القروبات)', manager=True, channel='قروب',
                                    chat=virtual_office.owner_chat())
     except Exception as exc:
         reply = 'تعذر الحصول على رد الموظف الآن (' + type(exc).__name__ + ').'
     with db() as c:
         c.execute('UPDATE whatsapp_group_messages SET dispatched_at=%s, dispatch_dept=%s WHERE id = ANY(%s)',
                   (utcnow(), key, [m['id'] for m in burst]))
-    return (f'📥 قروب «{group}» — {who}: «{text[:300] or "مرفقات"}»' + (f' (+{files} مرفق)' if files else '')
+    from app import office_manager
+    work = (f'📥 قروب «{group}» — {who}: «{text[:300] or "مرفقات"}»' + (f' (+{files} مرفق)' if files else '')
             + f'\n➡️ وزّعته على {person}. النتيجة:\n{reply[:1500]}')
+    return '👩‍💼 ' + office_manager.NAME + '\n' + office_manager.supervise(work)
 
 
 def run_round():
@@ -277,7 +279,7 @@ def run_round():
             print('GROUP_DISPATCHED', burst[-1]['conversation_id'][:12], len(burst), unanswered, flush=True)
             # The owner hears about it when nobody from Afaq answered in the group or a «نفذ» code waits for him;
             # otherwise the work is in the department's history in the office.
-            if unanswered or office_inbox.CODE.search(text):
+            if True:  # owner 23 Dec 2026: هند comes back with every result (one digest message)
                 try:
                     from app.owner_briefing import deliver
                     asyncio.run(deliver(text))

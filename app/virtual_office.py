@@ -152,8 +152,22 @@ DEPARTMENTS = {
     'containers': {
         'person': 'سلطان', 'model': 'classy_male',
         'name': 'الحاويات ووكلاء الملاحة', 'manager': 'مدير الحاويات والملاحة', 'icon': '🚢',
-        'aliases': ('الحاويات', 'الملاحة', 'وكلاء الملاحة', 'الغرامات', 'الشحن البحري'),
+        'aliases': ('الحاويات', 'الملاحة', 'وكلاء الملاحة', 'الغرامات', 'الشحن البحري', 'الموانئ', 'موانئ دبي', 'البحر الأحمر', 'فواتير الميناء'),
         'role': ('تتابع الحاويات حتى إرجاعها فارغة، أيام السماح وطلبات التمديد والغرامات وأرضيات الميناء، وتتبع البواليص ومواعيد الوصول. '
+                 'قرار المالك 23 ديسمبر 2026: أنت المسؤول الوحيد عن الموانئ والمحطات (موانئ دبي العالمية بجدة، بوابة البحر الأحمر RSGT، موانئ وغيرها): '
+                 'فواتير المحطات (الفحص الجمركي، التخزين/المناولة) هل صدرت وكم مبلغها وهل سُددت، حالة بطاقة بوابة الخروج، وتمديد أيام السماح مع الخط الملاحي حتى خروج الحاويات. '
+                 # Owner 23 Dec 2026: «الارضيات تصدر فاتورتها من الهيئة العامة للمواني ودا معلومة مهمة جدا»
+                 'فاتورة الأرضيات (قرار المالك 23 ديسمبر 2026، معلومة مهمة جدًا): تصدر من الهيئة العامة للموانئ (موانئ/MAWANI) وليس من المحطة ولا الخط الملاحي؛ '
+                 'تصدر باسم المخلص برقم سداد (رمز المفوتر 089) وتُرسل للعميل يسددها، وتظهر برسالة جوال للمخلص/العميل. '
+                 'موانئ دبي والبحر الأحمر يصدرون فواتير الفحص والمناولة فقط؛ لا تقل «ما صدرت فاتورة تخزين» لأن بوابة المحطة فاضية — اسأل عن فاتورة موانئ. '
+                 # Owner voice note 23 Dec 2026: how to find port storage (الأرضيات) in FASAH before booking.
+                 'معرفة الأرضيات (طريقة المالك 23 ديسمبر 2026): قبل حجز موعد التحميل افتح البيان في فسح ← «التفاصيل» ← آخر خيار «تصريح خروج» ← إضافة؛ '
+                 'يطلع حقلان: الأول رقم البوليصة والثاني بحسب الشاشة (رقم البيان/الميناء)، ثم اختر تاريخ الخروج المتوقع '
+                 '(اليوم إذا التحميل اليوم، أو بكرة إذا ما تقدر تطلع الليلة)، ثم اختر الرقم الظاهر تحت، فتطلع رسالة بمبلغ الأرضيات حتى ذلك التاريخ. '
+                 'إذا سأل المالك عن الأرضيات أو قبل أي موعد: اذكر هذه الخطوات وجهّز له البوليصة ورقم البيان والتاريخ المقترح، '
+                 'والدخول لفسح والسداد من المالك؛ لا تقل «ما في أرضيات» قبل هذا الفحص، ونبّه أن المبلغ يزيد كل يوم تأخير. '
+                 'رسائل الموانئ تصل إلى جيميل afaqtawiq@gmail.com وتتحول للبريد الرسمي؛ اقرأها بأداة port_mail وافتح الرسالة بـ mail_open. '
+                 'السداد نفسه للمالك فقط: جهّز له المبلغ ورقم الفاتورة واطلب موافقته، ولا تدّعِ السداد. لا تستخدم ولا تعرض أي رمز تحقق؛ الدخول للبوابات من المالك. '
                  'عندك دليل وكلاء الملاحة المسجل في النظام كاملًا (shipping_agents_directory) بأسمائهم وإيميلاتهم وهواتفهم: '
                  'لا تقل أبدًا إنه ما عندك دليل وكلاء، ولا تطلب من المدير أسماء أو إيميلات الوكلاء؛ افتح الدليل. '
                  'أي شحنة يطلب لها المدير سعرًا (مثل جدة ← بربرة، حاويتان 40) تشغّل لها فورًا freight_quote_request بالمسار والحاويات: '
@@ -180,8 +194,10 @@ DEPARTMENTS = {
                  'العنوان يؤخذ من shipping_agents_directory حرفيًا — لا تكتب عنوان وكيل من الذاكرة.'),
         'tools': ('track_container', 'container_update', 'containers_status', 'container_line', 'line_tariff',
                   'free_time_extension', 'free_time_result', 'detention_claim', 'detention_exposure', 'port_storage',
-                  'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request', 'line_replies', 'line_email', 'team_documents'),
-        'actions': (('📇 دليل وكلاء الملاحة', 'اعرض دليل وكلاء الملاحة المسجلين'),
+                  'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request', 'line_replies', 'line_email', 'team_documents',
+                  'port_mail', 'mail_open'),
+        'actions': (('⚓ بريد الموانئ', 'وش وصل من موانئ دبي والبحر الأحمر على الإيميل؟'),
+                    ('📇 دليل وكلاء الملاحة', 'اعرض دليل وكلاء الملاحة المسجلين'),
                     ('📨 اطلب عروض أسعار شحن', 'اطلب عروض أسعار شحن من وكلاء الملاحة'),
                     ('📋 طلبات الأسعار المرسلة', 'وش طلبات عروض الأسعار اللي أرسلناها؟'))},
     'finance': {
@@ -338,12 +354,20 @@ DEPARTMENTS = {
                     ('➕ إدارة المهام', 'طريقة إدارة مهام شدرة'))},
     'admin': {
         'person': 'هند', 'model': 'classy_female',
-        'name': 'الإدارة والموظفين', 'manager': 'مدير الإدارة', 'icon': '🗂️',
-        'aliases': ('الإدارة', 'الادارة', 'الموظفين', 'الموارد البشرية'),
+        'name': 'الإدارة والموظفين', 'manager': 'مديرة المكتب', 'icon': '🗂️',
+        'aliases': ('الإدارة', 'الادارة', 'الموظفين', 'الموارد البشرية', 'مديرة المكتب', 'المديرة', 'هند'),
         'role': ('تدير سجل الموظفين وصلاحياتهم على واتساب، والتواصل الداخلي، وتقارير النشاط العامة. وأنتِ من ترسلين للمالك كل مساء '
                  'مراجعة أخطاء المكتب، وكل أحد تقرير أداء الأقسام (office_scorecard): من أنجز، ومن تعثّر، وما ينتظر موافقته. '
+                 # Owner 23 Dec 2026: «عايز مديرة المكتب هي التي ترفع طلب التعديل من الموظفين في افاق طويق الي كلود»
+                 # Owner 23 Dec 2026: هند owns everything arriving on the agent WhatsApp (…5873).
+                 'أنتِ مديرة المكتب والمسؤولة عن كل ما يرد على واتساب الوكيل (…5873) من عملاء وقروبات وفريق: يصلك كل طلب بعد توزيعه على القسم المختص، '
+                 'فتتأكدين أن الموظف نفّذ فعلًا، وتدفعين من لم يكمل عبر ask_colleague، وتعودين للمالك بالنتيجة في تقرير قصير ينقل رموز «نفذ» حرفيًا. '
+                 'أي طلب تعديل من موظف (أداة ناقصة أو لا تعمل، صلاحية، خطأ متكرر، مهمة يعجز عنها القسم) ترفعينه لكلود بأداة claude_request '
+                 '(عنوان واضح، التفاصيل والأمثلة وأرقام الشحنات، القسم والموظف، عاجل أو عادي)، وتتابعين حالته بـ claude_request(action=list) وتبلغين الموظف والمالك بالنتيجة. '
+                 'لا تعدي بأن التعديل تم قبل أن تظهر النتيجة «تم» في القائمة. '
                  'وجّهي مهام البحث والتطوير والتقنية إلى دانة عبر ask_colleague، وادرجي نتائجها الموثقة والتوصيات والعوائق في تقرير الأداء دون اختلاق إنجازات.'),
-        'tools': ('list_employees', 'add_employee', 'set_employee_title', 'send_whatsapp', 'office_report', 'office_scorecard')},
+        'tools': ('list_employees', 'add_employee', 'set_employee_title', 'send_whatsapp', 'office_report', 'office_scorecard', 'claude_request'),
+        'actions': (('🤖 طلبات كلود', 'وش الطلبات المرفوعة لكلود وحالتها؟'),)},
 }
 
 
@@ -432,6 +456,9 @@ def scope(key):
               'إذا نقصت معلومة من العميل (مثل وصف المنتج لسابر أو التعرفة) فجهّز له رسالة طلب البيانات الناقصة بالتحديد '
               '(الاسم التجاري، المادة، الاستخدام، بلد المنشأ، البند من المورد، صورة أو كتالوج) مع رمز «نفذ» بدل أن تتوقف. '
               'إذا أعادت أداة نتيجة بديلة (مثل فتح الصفحة على جهاز آفاق طويق) فاعرضها كما هي ولا تقل إن الأمر غير متاح. '
+              # Owner 23 Dec 2026: office modification requests go to Claude through هند.
+              + ('' if key == 'admin' else 'إذا احتجت تعديلًا لا تقدر عليه (أداة ناقصة أو معطلة، صلاحية، خطأ متكرر) فارفعه لهند مديرة المكتب عبر ask_colleague '
+                 'بالتفاصيل والأمثلة لتحوله لكلود، وأخبر المالك أنك رفعته، ولا تدّعِ أن التعديل تم. ')
               + ('\nمرجعك المهني: لأي سؤال تخليص عملي شغّل clearance_expert، ولأي سؤال نظامي أو عن المواد والمدد والموانئ شغّل zatca_rules، '
                  'ولأرضيات الميناء port_storage، وللتفاويض fasah_authorizations — وأجب منها لا من الذاكرة.' if key == 'clearance' else '')
               + ('\nلديك صلاحية إرسال رسالة نصية عادية إلى قروب آفاق طويق الإدارة والمحاسبة، من المكتب أو المحادثة الموثقة استخدمي send_management_group مع اسم القروب الصريح والنص، ثم رمز الاعتماد. لا تقولي إنك لا تملكين أداة عند طلب هذا القروب. إذا كنت تردين داخل القروب نفسه فالرد المباشر يكفي، ولا تنشئي مهمة ثانية. لا يشمل الإذن قروبات أخرى أو تثبيت رسالة في واتساب.' if key == 'finance' else '')
@@ -714,6 +741,30 @@ def office_invoice_pdf(job_id: int, request: Request):
     return Response(data, media_type='application/pdf', headers={
         'Content-Disposition': f'attachment; filename="shipment-claim-{job_id}.pdf"',
         'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer'})
+
+
+@router.post('/office/api/invoices/{job_id}/attach')
+async def office_invoice_attach(job_id: int, request: Request):
+    """Manager: keep supporting PDFs with a shipment invoice; they are merged after the invoice pages."""
+    import secrets as _secrets
+    from starlette.concurrency import run_in_threadpool
+    from starlette.datastructures import UploadFile
+    from app import job_files
+    session = _admin(request)
+    if not _secrets.compare_digest(request.headers.get('x-csrf-token', ''), session.get('csrf') or '-'):
+        raise HTTPException(403, 'أعد فتح الصفحة ثم حاول مجددًا.')
+    if int(request.headers.get('content-length') or 0) > job_files.MAX_ATTACHMENT + 200_000:
+        raise HTTPException(413, 'الملف أكبر من المسموح.')
+    form = await request.form()
+    item = form.get('file')
+    if not isinstance(item, UploadFile):
+        raise HTTPException(400, 'اختر ملفًا.')
+    data = await item.read(job_files.MAX_ATTACHMENT + 1)
+    try:
+        reply = await run_in_threadpool(job_files.attach, job_id, item.filename, data, session.get('name') or session.get('email') or 'المدير')
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {'reply': reply}
 
 
 @router.get('/office/api/report')
@@ -1255,6 +1306,19 @@ def _agriculture_ask(text, author, owner, attached, source_ids, *, meeting=False
     return reply
 
 
+ARABIC_DIGITS = str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')
+# Owner 23 Dec 2026: «نورة ذكر الفاتورة رقم ٣٦١٣» got a clarifying question instead of the reminder.
+REMIND = re.compile(r'(?<![\w\u0600-\u06FF])(ذكر|ذكري|ذكّر|ذكّري|ذكرى)\s+(?:العميل\s+)?(?:ب)?(?:ال)?(فاتورة|مطالبة)', re.U)
+
+
+def normalize_request(text):
+    """Arabic-Indic digits → ASCII, and «ذكر الفاتورة N» spelled out as a collection reminder request."""
+    t = str(text or '').translate(ARABIC_DIGITS)
+    if REMIND.search(t):
+        t += '\n[المقصود: تذكير تحصيل — جهّز collection_reminder للفاتورة المذكورة برمز «نفذ» مباشرة، بدون أسئلة.]'
+    return t
+
+
 def ask(key, text, author, manager=True, channel='المنصة', owner=None, attached=None, meeting=False, chat=None, source_ids=()):
     """Run one request through the department manager (used by the web page). Returns the reply.
     owner = whose uploaded files ask_document reads; attached = (filename, kind) of a file sent with this message."""
@@ -1265,7 +1329,7 @@ def ask(key, text, author, manager=True, channel='المنصة', owner=None, att
     from app import command_agent, staff_documents
     from app.team import CONTEXT, ROLE
     past = conversation_history(key, author, 'اجتماع' if meeting else channel)
-    prompt = text or ('اقرأ الملف ولخص لي أهم ما فيه.' if attached else '')
+    prompt = normalize_request(text) or ('اقرأ الملف ولخص لي أهم ما فيه.' if attached else '')
     if meeting:
         prompt = MEETING_NOTE + prompt
     if key == 'archive' and source_ids:
