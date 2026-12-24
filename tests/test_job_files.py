@@ -190,3 +190,18 @@ def test_manager_exception_bills_one_flat_rate_shipment(monkeypatch):
     monkeypatch.setattr(finance_service, 'create_document', lambda form, actor: forms.append(form) or 7)
     out = j.close('مدى التطوير', 1, lambda action: 'MD1234')
     assert 'نفذ MD1234' in out and forms[0]['amount'] == '1150.00'
+
+
+def test_due_date_and_bank_account_print_on_invoice():
+    import datetime as dt
+    from app import job_files
+    job_files.init()
+    out = job_files.open_job('شركة اختبار الاستحقاق', 'DUE-1', actor='t')
+    jid = int(__import__('re').search(r'#(\d+)', out).group(1))
+    msg = job_files.set_due('#%d' % jid, 20)
+    riyadh = dt.timezone(dt.timedelta(hours=3))
+    day = dt.datetime.now(riyadh).date() + dt.timedelta(days=20)
+    assert day.strftime('%d/%m/%Y') in msg and job_files.AR_DAYS[day.weekday()] in msg
+    assert '2027' in job_files.set_due('#%d' % jid, date='2027-01-13') and 'الأربعاء' in job_files.due_text(dt.date(2027, 1, 13))
+    from app import transport_platforms
+    assert transport_platforms.DEFAULTS['bank_iban'] == 'SA4720000002510823379940'
