@@ -39,6 +39,9 @@ DEFAULTS = {  # من سجلات النظام؛ يغيّرها المدير بأ�
     'legal_name': 'مؤسسة آفاق طويق للتخليص الجمركي', 'short_name': 'afaq-tuwaiq', 'email': 'info@afaqtawiqs.net',
     'phone': '0530130435', 'address': 'جدة، تقاطع طريق صاري مع شارع الستين، عمارة المليباري', 'city': 'جدة',
     'username': 'afaqtuwaiq',
+    # حساب التحويل في الفواتير (المالك 24 ديسمبر 2026 — صورة بطاقة الحساب)
+    'bank_account_name': 'مؤسسة آفاق طويق للتخليص الجمركي', 'bank_name': 'بنك الرياض', 'bank_branch': 'فرع نمار',
+    'bank_account_no': '2510823379940', 'bank_iban': 'SA4720000002510823379940',
 }
 DOCUMENTS = {  # نوع المستند في أرشيف المؤسسة ← مرادفات عنوان خانة الرفع
     'commercial_registration': ['سجل تجاري', 'السجل التجاري', 'commercial registration', 'cr document'],

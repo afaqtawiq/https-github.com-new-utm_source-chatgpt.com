@@ -28,6 +28,7 @@ def init():
         c.execute('''CREATE TABLE IF NOT EXISTS job_items(id BIGSERIAL PRIMARY KEY, job_id BIGINT NOT NULL REFERENCES job_files(id),
             label TEXT NOT NULL, amount TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '', added_by TEXT NOT NULL DEFAULT '',
             created_at TIMESTAMPTZ NOT NULL)''')
+        c.execute('ALTER TABLE job_files ADD COLUMN IF NOT EXISTS due_date DATE')
 
 
 def money(value):
@@ -209,6 +210,41 @@ def add(hint, items, actor=''):
     return '✅ سُجّل.\n' + _lines(job, items)
 
 
+AR_DAYS = ('الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد')
+
+
+def due_text(day):
+    return f"{AR_DAYS[day.weekday()]} {day.strftime('%d/%m/%Y')}"
+
+
+def set_due(hint, days=None, date=''):
+    """Payment due date printed on the invoice (owner, 24 Dec 2026: «تاريخ الدفع بعد 20 يوم من اليوم»)."""
+    init()
+    riyadh = dt.timezone(dt.timedelta(hours=3))
+    today = dt.datetime.now(riyadh).date()
+    raw = str(date or '').strip().translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
+    if raw:
+        m = re.match(r'(\d{4})-(\d{1,2})-(\d{1,2})$', raw) or re.match(r'(\d{1,2})/(\d{1,2})/(\d{4})$', raw)
+        if not m:
+            raise ValueError('تاريخ غير صالح: ' + raw)
+        a, b, c3 = (int(x) for x in m.groups())
+        day = dt.date(a, b, c3) if a > 31 else dt.date(c3, b, a)
+    else:
+        try:
+            n = int(str(days).strip())
+        except (TypeError, ValueError):
+            raise ValueError('حدد عدد الأيام أو التاريخ') from None
+        if not 0 <= n <= 365:
+            raise ValueError('عدد أيام غير صالح')
+        day = today + dt.timedelta(days=n)
+    with db() as c:
+        job, rows = find(c, hint)
+        if not job:
+            return _which(rows)
+        c.execute('UPDATE job_files SET due_date=%s WHERE id=%s', (day, job['id']))
+    return f"تاريخ استحقاق الدفع لفاتورة #{job['id']}: {due_text(day)}"
+
+
 def show(hint=''):
     init()
     with db() as c:
@@ -311,6 +347,16 @@ def pdf(job, items):
     from app import finance_claim_pdf as base
     base._fonts()
     font, bold = base._FONT, base._BOLD
+    title_face = bold
+    try:  # owner, 24 Dec 2026: «غير نوع الخط جيب لك خط رايع» — Tajawal text, Cairo headings (brand fonts)
+        from reportlab.pdfbase.ttfonts import TTFont
+        fonts_dir = __import__('pathlib').Path(__file__).resolve().parent / 'assets' / 'fonts'
+        for name, file in (('AfaqTajawal', 'Tajawal-Regular.ttf'), ('AfaqTajawalBold', 'Tajawal-Bold.ttf'), ('AfaqCairoBold', 'Cairo-Bold-PF.ttf')):
+            if name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(name, str(fonts_dir / file)))
+        font, bold, title_face = 'AfaqTajawal', 'AfaqTajawalBold', 'AfaqCairoBold'
+    except Exception:
+        pass
 
     def ar(text):
         return get_display(arabic_reshaper.reshape(str(text if text is not None else '')))
@@ -350,7 +396,7 @@ def pdf(job, items):
         if LOGO.is_file():
             p.drawImage(ImageReader(str(LOGO)), m, H - 104, width=78, height=84, preserveAspectRatio=True, mask='auto')
         p.setFillColor(petrol)
-        p.setFont(bold, 16)
+        p.setFont(title_face, 17)
         p.drawRightString(W - m, H - 44, ar(COMPANY['ar']))
         p.setFillColor(gold)
         p.setFont(bold, 8.5)
@@ -389,21 +435,28 @@ def pdf(job, items):
     # title and meta
     y = H - 158
     p.setFillColor(ink)
-    p.setFont(bold, 24)
+    p.setFont(title_face, 26)
     p.drawRightString(W - m, y, ar('فاتورة ضريبية'))
     p.setFillColor(gold)
     p.setFont(bold, 9)
     p.drawRightString(W - m, y - 16, 'T A X   I N V O I C E')
-    meta = (('رقم الفاتورة', number), ('التاريخ', today))
+    due = job.get('due_date')
+    meta = [('رقم الفاتورة', number, ''), ('التاريخ', today, '')]
+    if due:
+        meta.append(('تاريخ استحقاق الدفع', due.strftime('%d/%m/%Y'), AR_DAYS[due.weekday()]))
     mx = m
-    for k, v in meta:
+    for k, v, sub in meta:
         p.setFillColor(muted)
         p.setFont(font, 8)
         p.drawString(mx, y + 6, ar(k))
-        p.setFillColor(ink)
+        p.setFillColor(gold if sub else ink)
         p.setFont(bold, 11)
         p.drawString(mx, y - 10, v)
-        mx += 110
+        if sub:
+            p.setFillColor(ink)
+            p.setFont(bold, 8.5)
+            p.drawString(mx, y - 23, ar(sub))
+        mx += 100
     # billed to
     y -= 52
     p.setFillColor(tint)
@@ -416,10 +469,17 @@ def pdf(job, items):
     p.drawString(m + 14, y - 10, ar('رقم الشحنة / البوليصة'))
     p.setFillColor(ink)
     cust = ar(job['customer'])
-    p.setFont(bold, fit(cust, bold, 13, (W - 2 * m) / 2 - 20))
+    p.setFont(title_face, fit(cust, title_face, 13.5, (W - 2 * m) / 2 - 20))
     p.drawRightString(W - m - 14, y - 32, cust)
+    buyer_vat = re.search(r'(?<!\d)3\d{13}3(?!\d)', str(job.get('note') or ''))
+    if buyer_vat:  # B2B tax invoice: the buyer's VAT number (Mada certificate, 24 Dec 2026)
+        p.setFillColor(muted)
+        p.setFont(font, 8)
+        p.drawRightString(W - m - 14, y - 45, ar('الرقم الضريبي للعميل: ' + buyer_vat.group(0)))
+        p.setFillColor(ink)
     p.setFont(bold, 12)
-    p.drawString(m + 14, y - 32, str(job['ref'] or '—'))
+    ref = str(job['ref'] or '—')
+    p.drawString(m + 14, y - 32, ar(ref) if re.search(r'[\u0600-\u06FF]', ref) else ref)
     y -= 82
 
     # items grouped: disbursements, then Afaq services
@@ -517,10 +577,10 @@ def pdf(job, items):
     p.setFillColor(petrol)
     p.roundRect(m, yy - 34, sw, 36, 4, stroke=0, fill=1)
     p.setFillColor(colors.white)
-    p.setFont(bold, 10)
+    p.setFont(title_face, 10.5)
     p.drawRightString(m + sw - 12, yy - 21, ar('الإجمالي المستحق'))
     p.setFillColor(gold)
-    p.setFont(bold, 14)
+    p.setFont(title_face, 15)
     p.drawString(m + 12, yy - 22, f"SAR {t['total']:,.2f}")
 
     iban = str(profile.get('bank_iban') or '').strip()
