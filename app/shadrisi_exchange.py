@@ -894,6 +894,9 @@ def prepare_send(month_text, make_code):
     return warning + f"📤 كشف الشدريسي لشهر {s['month']} جاهز PDF لقروب «{statement_target()}».\nللإرسال اكتب: نفذ {code}"
 
 
+DEFERRED = 'بانتظار تأكيد هوية قروب السكرتارية؛ الكشف محفوظ ويُرسل تلقائيًا فور التأكيد'
+
+
 def post_to_group(s):
     """Queue the statement PDF in «حسابات تحاويل الشدريسي» through WhatsApp Web on the work computer (the agent's
     number). Returns (task id or None, error). A failed post only alerts the owner (post_failed)."""
@@ -902,9 +905,14 @@ def post_to_group(s):
     # Owner, 16 Dec 2026: «أمجد يرسل كشف الحساب PDF فقط للقروب وما يرسل الكشف كتابة».
     from app import secretary_group
     if secretary_group.enabled():
-        tid = secretary_group.post(file_name=f"كشف الشدريسي {s['month']}.pdf",
-            file_b64=base64.b64encode(pdf(s)).decode())
-        return tid, '' if tid else 'قروب السكرتارية لم يُتحقق منه بعد؛ لم يُرسل الكشف.'
+        name, data = f"كشف الشدريسي {s['month']}.pdf", base64.b64encode(pdf(s)).decode()
+        tid = secretary_group.post(file_name=name, file_b64=data)
+        if tid:
+            return tid, ''
+        # Verification lapsed between reads: keep the approved PDF and send it once the group is re-verified.
+        if secretary_group.defer_file(name, data):
+            return None, DEFERRED
+        return None, 'قروب السكرتارية لم يُتحقق منه بعد؛ لم يُرسل الكشف.'
     tid, err = agent_runner.create_task('wa_group_post', {
         'group': STATEMENT_GROUP, 'text': '', 'purpose': 'shadrisi', 'file_name': f"كشف الشدريسي {s['month']}.pdf",
         'file_b64': base64.b64encode(pdf(s)).decode()}, 'تلقائي')
@@ -929,6 +937,9 @@ def post_failed():
 def execute(action):
     s = statement(action['month'])
     tid, err = post_to_group(s)
+    if not tid and err == DEFERRED:
+        return (f"⏳ كشف الشدريسي لشهر {s['month']} محفوظ، وطلبت من جهاز العمل قراءة قروب «{statement_target()}» لتأكيد هويته. "
+                'يُرسل الكشف PDF تلقائيًا فور التأكيد بدون رمز جديد. إذا ما وصل، يوصلك تنبيه.')
     if not tid:
         return f"⚠️ ما قدرت أجهز إرسال الكشف للقروب ({err}). ما أُرسل شيء."
     return (f"✅ أمجد بيرسل كشف الشدريسي لشهر {s['month']} PDF في قروب «{statement_target()}» من واتساب ويب على جهاز العمل (مهمة {tid}). "
@@ -960,7 +971,7 @@ def daily():
     # Owner (16 Dec 2026): PDF to the group only, nothing to his own number (replaces 13 Dec «يرسل لي انا»).
     tid, err = post_to_group(s)
     print('SHADRISI_DAILY_SENT', tid or err, flush=True)
-    return done(str(tid or err), '' if tid else FAILED_NOTE)
+    return done(str(tid or err), '' if tid or err == DEFERRED else FAILED_NOTE)
 
 
 READ_EVERY = dt.timedelta(minutes=int(os.getenv('SHADRISI_READ_MINUTES', '10')))

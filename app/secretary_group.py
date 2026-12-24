@@ -61,6 +61,8 @@ def init(c):
         state TEXT NOT NULL DEFAULT 'pending', task_id BIGINT, preflight_retries INTEGER NOT NULL DEFAULT 0)""")
     if not c.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='secretary_group_outbox' AND column_name='preflight_retries'").fetchone():
         c.execute("ALTER TABLE secretary_group_outbox ADD COLUMN IF NOT EXISTS preflight_retries INTEGER NOT NULL DEFAULT 0")
+    if not c.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='secretary_group_outbox' AND column_name='attachment_json'").fetchone():
+        c.execute("ALTER TABLE secretary_group_outbox ADD COLUMN IF NOT EXISTS attachment_json TEXT")
     c.execute("""CREATE TABLE IF NOT EXISTS secretary_group_commands(
         message_id TEXT PRIMARY KEY, jid TEXT NOT NULL, body TEXT NOT NULL,
         sender_name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -297,6 +299,53 @@ def notice(text):
     return True
 
 
+def defer_file(file_name, file_b64):
+    """Keep an owner-approved file until the group identity is freshly verified, then post it.
+
+    Request #1 (Hind, 23 Dec 2026): approved statements failed with «قروب السكرتارية لم يُتحقق منه بعد»
+    whenever the 30-minute verification had lapsed between two reads. The identity check is unchanged:
+    flush() posts the file only through post(), i.e. only to a currently verified group. One pending copy
+    per file name; a newer approval replaces the older pending file. Returns the outbox id or None.
+    """
+    import json
+    name = str(file_name or '').strip()[:200]
+    if not enabled() or not name or not file_b64:
+        return None
+    payload = json.dumps({'file_name': name, 'file_b64': file_b64}, ensure_ascii=False)
+    caption = 'ملف: ' + name
+    with db() as c:
+        init(c)
+        row = c.execute("""UPDATE secretary_group_outbox SET attachment_json=%s,created_at=NOW()
+            WHERE id=(SELECT id FROM secretary_group_outbox WHERE state='pending' AND body=%s
+                      AND attachment_json IS NOT NULL ORDER BY id DESC LIMIT 1 FOR UPDATE SKIP LOCKED)
+            RETURNING id""", (payload, caption)).fetchone()
+        if not row:
+            row = c.execute('INSERT INTO secretary_group_outbox(body,attachment_json) VALUES(%s,%s) RETURNING id',
+                            (caption, payload)).fetchone()
+    try:
+        # Ask the work computer to read the group now so the identity is re-verified promptly.
+        from app import wa_follow
+        wa_follow.secretary_tick()
+    except Exception as exc:
+        print('SECRETARY_GROUP_REVERIFY_QUEUE_FAILED', type(exc).__name__, flush=True)
+    print('SECRETARY_GROUP_FILE_DEFERRED', row['id'], flush=True)
+    return row['id']
+
+
+def attachment_of(row):
+    import json
+    raw = row.get('attachment_json') if hasattr(row, 'get') else None
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not data.get('file_name') or not data.get('file_b64'):
+        return None
+    return {'file_name': str(data['file_name']), 'file_b64': str(data['file_b64'])}
+
+
 # Task.run installs the browser context routing before entering do_wa_group_post.
 # This specific failure proves the send code was never entered; other failures
 # (including uncertain delivery after pressing Enter) are never retried here.
@@ -399,7 +448,7 @@ def flush(limit=5):
                 break
             accept_owner_confirmed_test(c, jid)
             recover_test_preflight(c)
-            row = c.execute("""SELECT id,body FROM secretary_group_outbox WHERE state='pending'
+            row = c.execute("""SELECT id,body,attachment_json FROM secretary_group_outbox WHERE state='pending'
                 ORDER BY (body=%s) DESC,id LIMIT 1 FOR UPDATE SKIP LOCKED""", (TEST_NOTICE,)).fetchone()
             if not row:
                 break
@@ -408,7 +457,12 @@ def flush(limit=5):
             # Never blindly repeat a task if the process stops after the external queue accepts it.
             c.execute("UPDATE secretary_group_outbox SET state='dispatching' WHERE id=%s", (row['id'],))
         try:
-            tid = post(HEADER + 'تنبيه الإدارة\n' + row['body'], _test=row['body'] == TEST_NOTICE)
+            attachment = attachment_of(row)
+            if attachment:
+                # Owner, 16 Dec 2026: the statement goes as the PDF only, never as text.
+                tid = post('', **attachment)
+            else:
+                tid = post(HEADER + 'تنبيه الإدارة\n' + row['body'], _test=row['body'] == TEST_NOTICE)
             state = 'queued' if tid else 'pending'
         except Exception:
             tid, state = None, 'uncertain'

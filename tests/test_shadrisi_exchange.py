@@ -510,3 +510,30 @@ def test_model_answer_with_one_object_per_line_is_read():
         sx.parse_entries(lines, [5, 6, 7])
     with pytest.raises(ValueError):
         sx.parse_entries('{"items":[{"id":5 "entries":[]}]}', [5])
+
+
+def test_unverified_secretary_group_defers_the_approved_pdf(monkeypatch):
+    """Request #1 (23 Dec 2026): «نفذ» while the group's verification lapsed keeps the PDF and sends it after re-verification."""
+    from app import secretary_group, shadrisi_exchange as sx
+    kept = {}
+    monkeypatch.setenv('SECRETARY_GROUP_ENABLED', '1')
+    monkeypatch.setattr(sx, 'pdf', lambda s: b'%PDF-1.4 test')
+    monkeypatch.setattr(secretary_group, 'post', lambda *a, **k: None)
+    monkeypatch.setattr(secretary_group, 'defer_file', lambda name, data: kept.update(name=name, data=data) or 3)
+    tid, err = sx.post_to_group({'month': '2026-12'})
+    assert tid is None and err == sx.DEFERRED
+    assert kept['name'] == 'كشف الشدريسي 2026-12.pdf' and kept['data']
+    monkeypatch.setattr(sx, 'statement', lambda month: {'month': month})
+    monkeypatch.setattr(sx, 'post_to_group', lambda s: (None, sx.DEFERRED))
+    reply = sx.execute({'month': '2026-12'})
+    assert 'تلقائيًا' in reply and 'ما أُرسل شيء' not in reply
+
+
+def test_secretary_group_failure_without_deferral_still_reports(monkeypatch):
+    from app import secretary_group, shadrisi_exchange as sx
+    monkeypatch.setenv('SECRETARY_GROUP_ENABLED', '1')
+    monkeypatch.setattr(sx, 'pdf', lambda s: b'%PDF-1.4 test')
+    monkeypatch.setattr(secretary_group, 'post', lambda *a, **k: None)
+    monkeypatch.setattr(secretary_group, 'defer_file', lambda name, data: None)
+    tid, err = sx.post_to_group({'month': '2026-12'})
+    assert tid is None and 'لم يُتحقق' in err
