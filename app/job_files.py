@@ -154,14 +154,21 @@ def contract_customer(name):
     return ''
 
 
-def open_job(customer, ref='', note='', actor=''):
+EXCEPTION = 'استثناء المدير'
+
+
+def open_job(customer, ref='', note='', actor='', exception=False):
+    """exception: the MANAGER explicitly bills a contract/flat-rate customer this one shipment by invoice (owner 24 Dec 2026:
+    مدى التطوير «التخليص الحاوية 200 ريال الضريبة 15%» for one declaration while its flat rate stays as it is)."""
     init()
     customer = ' '.join(str(customer or '').split())[:120]
     if not customer:
         return 'اذكري اسم العميل لفتح الفاتورة.'
     party = contract_customer(customer)
-    if party:
+    if party and not exception:
         return f'⛔ {party} {CONTRACT_HINT}'
+    if party:
+        note = (EXCEPTION + ': فاتورة شحنة بدل قاعدة العقد لهذه الشحنة فقط. ' + str(note or '')).strip()
     with db() as c:
         if ref:
             existing = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL AND lower(trim(customer))=lower(trim(%s)) AND ref=%s ORDER BY id DESC LIMIT 1", (customer, str(ref)[:80])).fetchone()
@@ -237,7 +244,7 @@ def close(hint, actor_id, make_code):
         if not job:
             return _closed_or_which(c, hint, rows)
         party = contract_customer(job['customer'])
-        if party:
+        if party and not str(job.get('note') or '').startswith(EXCEPTION):
             return f'⛔ {party} {CONTRACT_HINT} لم تُقفل الفاتورة ولم يُنشأ قيد.'
         if job['ref']:
             existing = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL AND lower(trim(customer))=lower(trim(%s)) AND ref=%s ORDER BY id DESC LIMIT 1", (job['customer'], job['ref'])).fetchone()
@@ -277,6 +284,19 @@ COMPANY = {'ar': 'مؤسسة آفاق طويق للتخليص الجمركي', '
            'lines': ('ترخيص التخليص الجمركي 2513  •  ترخيص النقل 11/00098402',
                      'الرياض  •  جدة  •  منفذ البطحاء  —  نعمل 24 ساعة طوال الأسبوع',
                      'واتساب / اتصال: 0507665873  •  info@afaqtawiqs.net')}
+# Owner (24 Dec 2026): «زبط الفاتورة بالرقم الضريبي والباركود». VAT number as approved on the legal pages (26 Oct 2026);
+# the company profile («بيانات المؤسسة: الرقم الضريبي …») overrides it.
+COMPANY_VAT = '300277163600003'
+
+
+def zatca_qr(seller, vat_no, when, total, vat):
+    """ZATCA simplified e-invoice QR payload: base64 of TLV tags 1-5 (seller, VAT no., ISO time, total incl. VAT, VAT)."""
+    import base64
+    out = b''
+    for tag, value in enumerate((seller, vat_no, when.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), f'{total:.2f}', f'{vat:.2f}'), 1):
+        raw = str(value).encode('utf-8')
+        out += bytes([tag, len(raw)]) + raw
+    return base64.b64encode(out).decode('ascii')
 
 
 def pdf(job, items):
@@ -318,8 +338,9 @@ def pdf(job, items):
         profile = transport_platforms.profile() or {}
     except Exception:
         profile = {}
-    vat_no = str(profile.get('vat_number') or '').strip()
+    vat_no = str(profile.get('vat_number') or '').strip() or COMPANY_VAT
     number = f"AFT-{int(job['id']):05d}"
+    qr_text = zatca_qr(COMPANY['ar'], vat_no, now.astimezone(riyadh), t['total'], t['vat'])
 
     def header():
         p.setFillColor(petrol)
@@ -339,6 +360,15 @@ def pdf(job, items):
         info = list(COMPANY['lines']) + ([f'الرقم الضريبي {vat_no}'] if vat_no else [])
         for k, text in enumerate(info):
             p.drawRightString(W - m, H - 76 - k * 12, ar(text))
+        from reportlab.graphics import renderPDF
+        from reportlab.graphics.barcode.qr import QrCodeWidget
+        from reportlab.graphics.shapes import Drawing
+        code = QrCodeWidget(qr_text, barLevel='M')
+        x0, y0, x1, y1 = code.getBounds()
+        size = 84
+        d = Drawing(size, size, transform=[size / (x1 - x0), 0, 0, size / (y1 - y0), 0, 0])
+        d.add(code)
+        renderPDF.draw(d, p, m + 88, H - 108)
         p.setStrokeColor(hair)
         p.setLineWidth(0.8)
         p.line(m, H - 118, W - m, H - 118)
@@ -352,7 +382,7 @@ def pdf(job, items):
         p.drawCentredString(W / 2, 40, ar('شكرًا لثقتكم بآفاق طويق'))
         p.setFillColor(muted)
         p.setFont(font, 7)
-        p.drawRightString(W - m, 26, ar('طلب سداد وليس فاتورة ضريبية — المدفوعات نيابة عن العميل بالتكلفة حسب إيصالاتها الرسمية'))
+        p.drawRightString(W - m, 26, ar('الضريبة على خدمات آفاق فقط — المدفوعات نيابة عن العميل بالتكلفة حسب إيصالاتها الرسمية'))
         p.drawString(m, 26, f'afaqtawiqs.net   |   {number}   |   {page}')
 
     header()
@@ -360,11 +390,11 @@ def pdf(job, items):
     y = H - 158
     p.setFillColor(ink)
     p.setFont(bold, 24)
-    p.drawRightString(W - m, y, ar('مطالبة مالية'))
+    p.drawRightString(W - m, y, ar('فاتورة ضريبية'))
     p.setFillColor(gold)
     p.setFont(bold, 9)
-    p.drawRightString(W - m, y - 16, 'P A Y M E N T   R E Q U E S T')
-    meta = (('رقم المطالبة', number), ('التاريخ', today))
+    p.drawRightString(W - m, y - 16, 'T A X   I N V O I C E')
+    meta = (('رقم الفاتورة', number), ('التاريخ', today))
     mx = m
     for k, v in meta:
         p.setFillColor(muted)

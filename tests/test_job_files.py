@@ -145,3 +145,48 @@ def test_office_invoice_pdf_requires_admin_and_only_reads(monkeypatch):
         assert False
     except HTTPException as e:
         assert e.status_code == 403
+
+
+def test_zatca_qr_tlv_has_seller_vat_time_total_and_vat():
+    import base64
+    import datetime as dt
+    from decimal import Decimal
+    from app import job_files
+    when = dt.datetime(2026, 12, 24, 6, 30, tzinfo=dt.timezone(dt.timedelta(hours=3)))
+    raw = base64.b64decode(job_files.zatca_qr(job_files.COMPANY['ar'], job_files.COMPANY_VAT, when, Decimal('5460.75'), Decimal('225')))
+    fields, i = {}, 0
+    while i < len(raw):
+        tag, size = raw[i], raw[i + 1]
+        fields[tag] = raw[i + 2:i + 2 + size].decode('utf-8')
+        i += 2 + size
+    assert fields == {1: 'مؤسسة آفاق طويق للتخليص الجمركي', 2: '300277163600003', 3: '2026-12-24T03:30:00Z',
+                      4: '5460.75', 5: '225.00'}
+
+
+def test_manager_exception_bills_one_flat_rate_shipment(monkeypatch):
+    """Owner (24 Dec 2026): مدى التطوير is flat-rate, but this one shipment is invoiced 200/container + 15% VAT."""
+    from app import billing_rules, finance_service, command_agent
+    from app.team import ROLE
+    j.init()
+    with j.db() as c:
+        c.execute('DELETE FROM job_items'); c.execute('DELETE FROM job_files')
+    assert j.open_job('مدى التطوير', '1268670', '', 'نورة').startswith('⛔')
+    token = ROLE.set({'name': 'نورة', 'manager': False})
+    try:
+        out = command_agent.tool_shipment_invoice(None, {'action': 'open', 'customer': 'مدى التطوير', 'ref': '1268670', 'exception': True})
+    finally:
+        ROLE.reset(token)
+    assert out.startswith('⛔')
+    token = ROLE.set({'name': 'المدير', 'manager': True})
+    try:
+        out = command_agent.tool_shipment_invoice(None, {'action': 'open', 'customer': 'مدى التطوير', 'ref': '1268670', 'exception': True})
+    finally:
+        ROLE.reset(token)
+    assert 'فتحت فاتورة' in out
+    j.add('مدى التطوير', [{'label': 'تخليص جمركي 5 حاويات × 200', 'amount': '1000', 'kind': 'service'}], 'نورة')
+    forms = []
+    monkeypatch.setattr(billing_rules, 'owner_id', lambda c: 1)
+    monkeypatch.setattr(billing_rules, 'party_id', lambda c, name, actor: 2)
+    monkeypatch.setattr(finance_service, 'create_document', lambda form, actor: forms.append(form) or 7)
+    out = j.close('مدى التطوير', 1, lambda action: 'MD1234')
+    assert 'نفذ MD1234' in out and forms[0]['amount'] == '1150.00'
