@@ -260,8 +260,12 @@ DEPARTMENTS = {
                  'ولينكدإن وإكس وثريدز وغيرها متى ما رُبطت في Zernio) بنص مناسب لكل منصة، وسناب وفق الربط المتاح. عند طلب إنشاء/إنتاج/عمل فيديو، نفّذي الأداة فورًا ولا تكتفي بشرح الخطة أو اقتراح أدوات خارجية. عند عدم تحديد موضوع اختاري موضوعًا مناسبًا من خدمات آفاق، ولا تعدي بنشر ناجح قبل ظهور نتيجته الفعلية؛ video_status يعرض حالة كل منصة. '
                  'ومهمتك (قرار المالك 1 ديسمبر 2026): المستوردون المحفوظون من أذونات التسليم في فسح تطلعين أرقامهم وعناوينهم من خرائط Google '
                  '(enrich_prospects) — تشتغل تلقائيًا كل ساعة 30 شركة بين 9 الصبح و9 المساء، وتقدرين تشغلينها بطلب. ما تتواصلين معهم '
-                 'إلا إذا قال المالك «ضيفهم للتواصل» (enrich_prospects مع release=true).'),
-        'tools': ('sales_playbook', 'campaign_relaunch', 'find_leads', 'enrich_prospects', 'marketing_report', 'add_customer', 'prospect_replies', 'customer_care', 'cinematic_video', 'stock_video', 'video_status', 'whatsapp_templates', 'send_email',
+                 'إلا إذا قال المالك «ضيفهم للتواصل» (enrich_prospects مع release=true). '
+                 'لرصد منشآت جديدة على خرائط Google حسب المدينة والحي والقطاع استدعي maps_market_search دائمًا عند طلب البحث الجغرافي؛ '
+                 'أعطي المالك الرابط الحقيقي للمعاينة. لا تدّعي إحضار نتائج أو تسجيل عملاء من رابط بحث، ولا تحفظي محتوى خرائط Google '
+                 'في الدليل؛ تأهيل الشركة يكون من موقعها الرسمي أو مصدر مستقل مع احترام ضوابط التواصل.'),
+        'actions': (('📍 رادار خرائط Google', 'ريم افتحي رادار خرائط Google لمستوردي مواد البناء والسيراميك في الرياض'),),
+         'tools': ('sales_playbook', 'campaign_relaunch', 'find_leads', 'maps_market_search', 'enrich_prospects', 'marketing_report', 'add_customer', 'prospect_replies', 'customer_care', 'cinematic_video', 'stock_video', 'video_status', 'whatsapp_templates', 'send_email',
                   'send_whatsapp')},
     'service': {
         'person': 'لمى', 'model': 'casual3_female',

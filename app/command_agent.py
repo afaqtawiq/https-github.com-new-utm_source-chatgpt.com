@@ -234,6 +234,8 @@ TOOLS = [
     {'name': 'find_leads', 'description': 'Sales: research NEW prospect companies on the public web and add them (with their public business phone/email) to the prospects directory, so the daily approved outreach contacts them. segment: uae (شركات الشحن البري الإماراتية — حملة البطحاء) | forwarder (شركات الشحن/وكلاء الشحن) | transport (شركات النقل والشاحنات) | importer (مستوردون) | china (وكلاء شحن في الصين) | gcc (شركات خليجية). Optional area (city/country) and count (≤25). e.g. «ابحثي عن شركات نقل في الدمام».',
      'input_schema': {'type': 'object', 'properties': {'segment': {'type': 'string', 'enum': ['uae', 'forwarder', 'transport', 'importer', 'china', 'gcc']},
         'area': {'type': 'string'}, 'count': {'type': 'integer'}}, 'required': ['segment']}},
+    {'name': 'maps_market_search', 'description': 'Sales (Reem): prepare a Google Maps live market search for NEW companies by keyword/sector and city or neighborhood. Use when asked for Google Maps prospecting or geographic market research; returns a real admin search link and direct Google Maps link, not stored leads. Does not contact anyone. Example sector=مصانع, area=الدمام السعودية.',
+     'input_schema': {'type': 'object', 'properties': {'sector': {'type': 'string'}, 'area': {'type': 'string'}}, 'required': ['sector', 'area']}},
     {'name': 'sales_playbook', 'description': 'Sales & marketing playbooks (50 expert methods + Afaq Tuwaiq B2B outreach and brand content): prospecting, cold email and follow-ups, WhatsApp/SMS, paid ads and ad creative, social posts and content calendars, copywriting, offers, pricing, PR, events, referrals, partnerships, competitor research, customer research, sales enablement, landing pages/CRO, SEO, marketing plans, video, launches. Call it BEFORE drafting any campaign, outreach message, ad, post, offer or plan, and follow the returned guide. topic = the task in free words (Arabic or English); or name = an exact playbook; name + heading = one section of that playbook\'s references.',
      'input_schema': {'type': 'object', 'properties': {'topic': {'type': 'string'}, 'name': {'type': 'string'}, 'heading': {'type': 'string'}}}},
     {'name': 'campaign_relaunch', 'description': 'Status of a campaign the owner restarted (the agent contacts the whole segment again, once per company: approved follow-up template for companies contacted before, introduction for new ones; no prices; opt-outs, interested/not-interested and companies that replied are skipped). round uae_r3 = إعادة حملة شركات الشحن البري الإماراتية. Use for «كم أرسلت من حملة الإمارات» / «وين وصلت الحملة».',
@@ -998,6 +1000,11 @@ def tool_find_leads(c, a):
         return marketing_desk.find_leads(a.get('segment') or 'forwarder', a.get('area') or '', a.get('count') or 15)
     except Exception as exc:
         return 'تعذر البحث الآن: ' + type(exc).__name__
+
+
+def tool_maps_market_search(c, a):
+    from app.reem_maps import research_link
+    return research_link(a.get('sector'), a.get('area'))
 
 
 def tool_sales_playbook(c, a):
