@@ -18,6 +18,9 @@ import unicodedata
 from app.storage import db, utcnow
 
 TYPES = (
+    # Owner 25 Dec 2026 («خلي سلمى تحفظ المستندات عندها ولا تخربط فيها»): Al-Dayar's chamber-certified «No Containers Deposit
+    # Undertaking Letter» for Hapag-Lloyd was refused as unreadable — there was no type for an undertaking letter.
+    ('undertaking_letter', 'خطاب تعهد', r'تعهد|undertaking|\bNCD\b|no\s*containers?\s*deposit'),
     # Owner 19 Dec 2026: «كل شغلها غلط … أكثر من 4 ساعات عشان نرفع مستندات مدى التطوير». A FASAH authorization («تفويض مخلص
     # جمركي») is checked before the broker licence, and the shipment documents the team sends (bill of lading, invoice,
     # customs declaration, payment receipt) have their own types instead of being refused as unknown.
@@ -34,9 +37,9 @@ TYPES = (
     ('commercial_registration', 'السجل التجاري', r'سجل\s*تجار|السجل|commercial\s*reg|\bCR\b'),
     ('vat_certificate', 'شهادة ضريبة القيمة المضافة', r'ضريب|vat|tax'),
     ('zakat_certificate', 'شهادة الزكاة', r'زكا'),
-    ('national_address', 'العنوان الوطني', r'عنوان\s*وطني|العنوان|national\s*address'),
+    ('national_address', 'العنوان الوطني', r'عنوان\s*وطني|العنوان|إثبات\s*عنوان|اثبات\s*عنوان|national\s*address|address\s*proof'),
     ('chamber_certificate', 'شهادة الغرفة التجارية', r'غرف'),
-    ('authorization_letter', 'خطاب تفويض', r'خطاب'),
+    ('authorization_letter', 'خطاب تفويض', r'خطاب|تفويض\s*(ب|ل)\S*\s*(استلام|اذون|أذون|استرجاع)|letter\s*of\s*authori'),
     ('id_copy', 'هوية/إقامة المفوض', r'هوي|اقام|إقام|جواز|\bid\b'),
     ('municipal_license', 'رخصة البلدية', r'بلدي'),
     ('import_license', 'رخصة/سجل مستورد', r'مستورد|استيراد|import'),
@@ -91,6 +94,12 @@ def type_of(text):
         return 'bank_letter'
     if re.search(r'خطاب\s*(تفويض|توكيل)', text):
         return 'authorization_letter'
+    # «تفويض باستلام أذونات التسليم واسترجاع مبالغ التأمين» is a company's letter to the shipping lines, not a FASAH
+    # authorization («تفويض مخلص جمركي»), which is checked next.
+    if re.search(r'تفويض\s*(ب|ل)\S*\s*(استلام|اذون|أذون|استرجاع)|letter\s*of\s*authori', text, re.I) and not re.search(r'مخلص|فسح', text):
+        return 'authorization_letter'
+    if re.search(r'تعهد|undertaking|\bNCD\b|no\s*containers?\s*deposit', text, re.I):
+        return 'undertaking_letter'
     for kind, _, pattern in TYPES:
         if re.search(pattern, text, re.I):
             return kind
@@ -494,6 +503,32 @@ def _source_text(row):
     return ''
 
 
+def _ocr_text(row, pages=2):
+    """OCR of the first pages: the evidence when a PDF's text layer is broken (Arabic letterheads exported with
+    disordered glyphs — Al-Dayar's chamber-certified letters, 25 Dec 2026) or the file is a photo."""
+    import glob
+    import os
+    import subprocess
+    import tempfile
+    data = bytes(row['data'])
+    if not data.startswith(b'%PDF'):
+        return _source_text(row) if str(row.get('mime') or '').startswith('image/') else ''
+    with tempfile.TemporaryDirectory() as d:
+        src = os.path.join(d, 'f.pdf')
+        with open(src, 'wb') as f:
+            f.write(data)
+        r = subprocess.run(['pdftoppm', '-r', '200', '-png', '-f', '1', '-l', str(pages), src, os.path.join(d, 'p')],
+                           capture_output=True, timeout=40)
+        if r.returncode != 0:
+            return ''
+        out = []
+        for img in sorted(glob.glob(os.path.join(d, 'p*.png'))):
+            t = subprocess.run(['tesseract', img, 'stdout', '-l', 'ara+eng'], capture_output=True, timeout=40)
+            if t.returncode == 0:
+                out.append(t.stdout.decode('utf-8', 'replace'))
+        return '\n'.join(out)[:100000]
+
+
 def _evidence_key(value):
     # Arabic PDF renderers may insert bidi control characters, spaces and diacritics, and pdftotext returns Arabic
     # presentation forms (ﻣﺆﺳﺴﺔ) that NFKC turns back into ordinary letters (19 Dec 2026: every Arabic PDF was refused).
@@ -529,7 +564,17 @@ def inspect_document(row):
         source = ''
     except Exception:
         source = ''
-    _check_source(facts,source)
+    try:
+        _check_source(facts,source)
+    except ValueError:
+        # A broken text layer is not evidence against the document: read the page itself before refusing.
+        try:
+            ocr = _ocr_text(row)
+        except Exception:
+            ocr = ''
+        if not ocr or ocr == source:
+            raise
+        _check_source(facts,ocr)
     return facts
 
 
