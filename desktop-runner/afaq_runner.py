@@ -667,7 +667,7 @@ class Task:
             self.step('🎙️ أرسلت رد أمجد الصوتي في القروب')
             return True
         box = page.locator('#main footer div[contenteditable="true"]').last
-        box.click(timeout=8000)
+        self.wa_focus_composer(page, box)
         lines = text.split('\n')
         for i, line in enumerate(lines):
             if line:
@@ -838,6 +838,22 @@ class Task:
         # Exact ID and content of actual top-level message bubbles, not names or previews.
         return {(str(r['id']), hashlib.sha256(str(r.get('text') or '').strip().encode()).hexdigest())
                 for r in rows if r.get('id') and str(r.get('text') or '').strip() and not r.get('collapsed')}
+
+    def wa_focus_composer(self, page, box):
+        """25 Dec 2026: the first secretary post after the proof fix stopped at «Locator.click: Timeout 8000ms» — something
+        (the scroll-to-bottom arrow, a banner) covered the message box. Focus it directly, and type only when it really has
+        the focus, so the text can never land in another field."""
+        try:
+            box.click(timeout=8000)
+            return
+        except Stop:
+            raise
+        except Exception:
+            pass
+        # No Escape here: in WhatsApp Web it closes the open chat.
+        box.focus(timeout=5000)
+        if not box.evaluate('el => el === document.activeElement || el.contains(document.activeElement)'):
+            raise ValueError('خانة الكتابة في القروب مغطاة ولم تأخذ التركيز؛ لم تُكتب رسالة.')
 
     def wa_find_history_anchor(self, page, group, anchor):
         """Locate the pinned proof by scrolling only within the already-open group.
