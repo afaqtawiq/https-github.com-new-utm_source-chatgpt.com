@@ -150,7 +150,13 @@ def deliver_pdf(names, content, filename, caption, number, what):
             continue
         hit = find(name, found)
         if not hit:
-            out.append(f'⚠️ ما لقيت قروبًا واحدًا واضحًا لـ«{name}» — لم يُرسل {what} له.')
+            # Owner 25 Dec 2026 (Mada invoice #4 not sent): say what the agent number actually sees, so the gap is fixable.
+            ks = keys(name)
+            near = [n for _, n in found if any(k in _fold(n) for k in ks)]
+            seen = ('القروبات القريبة على رقم الوكيل: ' + '، '.join(f'«{n}»' for n in near[:5]) if near else
+                    f'رقم الوكيل يرى {len(found)} قروبًا وليس بينها قروب باسم يحتوي «{"» أو «".join(ks)}»')
+            out.append(f'⚠️ ما لقيت قروبًا واحدًا واضحًا لـ«{name}» — لم يُرسل {what} له. {seen}.')
+            print('GROUP_MATCH_MISS', name[:60], len(found), '|'.join(n[:40] for n in near[:5]), flush=True)
             continue
         if hit[0] in done:
             continue

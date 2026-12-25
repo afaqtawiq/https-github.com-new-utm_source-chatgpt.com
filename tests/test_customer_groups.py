@@ -46,3 +46,13 @@ def test_new_declaration_is_printed(monkeypatch):
     finally:
         with db() as c:
             c.execute("DELETE FROM shipment_files WHERE bill_no='TESTPRINT1'")
+
+
+def test_deliver_pdf_miss_names_what_the_agent_sees(monkeypatch):
+    from app import customer_groups as cg, transport_desk
+    found = [('c1', 'مجموعة مدي التطوير'), ('c2', 'مجموعة مدي التطوير - المستودع'), ('c3', 'قروب الياسمين')]
+    monkeypatch.setattr(transport_desk, 'run_async', lambda f, timeout=0: found)
+    out = cg.deliver_pdf(['شركة مدى التطوير الحديث للتجارة'], b'%PDF', 'x.pdf', 'cap', '4', 'المطالبة')
+    assert 'لم يُرسل' in out[0] and 'مجموعة مدي التطوير' in out[0]
+    out = cg.deliver_pdf(['شركة نجم الشمال'], b'%PDF', 'x.pdf', 'cap', '4', 'المطالبة')
+    assert 'يرى 3 قروبًا' in out[0]
