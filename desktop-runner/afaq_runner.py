@@ -668,7 +668,7 @@ class Task:
             return True
         box = page.locator('#main footer div[contenteditable="true"]').last
         self.wa_focus_composer(page, box)
-        lines = text.split('\n')
+        lines = self.wa_plain_lines(text)
         for i, line in enumerate(lines):
             if line:
                 page.keyboard.insert_text(line)
@@ -677,7 +677,9 @@ class Task:
         self.wait(page, 0.8)
         if secretary:
             if self.wa_normalize(box.inner_text(timeout=5000)) not in self.wa_expected(lines):
-                raise ValueError('نص خانة الكتابة لا يطابق رسالة السكرتارية؛ لم أضغط إرسال.')
+                # Our own unsent text must not stay behind: it blocked every later post as «مسودة موجودة» (25 Dec 2026).
+                self.wa_clear_own_draft(page, box)
+                raise ValueError('نص خانة الكتابة لا يطابق رسالة السكرتارية؛ لم أضغط إرسال، ومسحت النص الذي كتبته.')
             header = page.locator('#main header').first.inner_text(timeout=5000).split('\n')[0].strip()
             if header != group or (anchor and not (anchor_view & self.wa_view_keys(page.evaluate(self.WA_ROWS_JS) or []))):
                 raise ValueError('تغير القروب قبل الإرسال؛ لم أضغط إرسال.')
@@ -747,7 +749,12 @@ class Task:
         // 22 Dec 2026: newer WhatsApp Web dropped the message-out class, so every secretary post was reported
         // unconfirmed (WA_CONFIRM_DIAG outgoing=0 exact_text=1). The data-id's own fromMe flag (true_) is
         // positive evidence too, the same one WA_OUT_IDS_JS already accepts.
-        const outgoing = !!id.trim() && (has('message-out') || id.startsWith('true_')) && !has('message-in') &&
+        // 25 Dec 2026: posts were sent (✓✓ in the group) but still unconfirmed (outgoing=0): the delivery ticks are
+        // drawn only on the sender's own bubbles, so they are positive evidence too.
+        const ticks = [...row.querySelectorAll('[data-icon^="msg-check"], [data-icon^="msg-dblcheck"], [data-icon="msg-time"], ' +
+                                              '[data-icon^="status-check"], [data-icon^="status-dblcheck"], [data-icon="status-time"]')]
+          .some(owned);
+        const outgoing = !!id.trim() && (has('message-out') || id.startsWith('true_') || ticks) && !has('message-in') &&
           !id.startsWith('false_');
         const moreMarker = '[data-testid="read-more"], [data-testid="read-more-button"], .read-more';
         const more = [...row.querySelectorAll('button, [role="button"], ' + moreMarker)]
@@ -838,6 +845,28 @@ class Task:
         # Exact ID and content of actual top-level message bubbles, not names or previews.
         return {(str(r['id']), hashlib.sha256(str(r.get('text') or '').strip().encode()).hexdigest())
                 for r in rows if r.get('id') and str(r.get('text') or '').strip() and not r.get('collapsed')}
+
+    @staticmethod
+    def wa_plain_lines(text):
+        """25 Dec 2026: WhatsApp Web turns typed «1. » and «- » line starts into its own numbered/bulleted lists
+        («2. 2. …», «• - …»), so the box never matched the message. Write those markers in a form it leaves alone."""
+        out = []
+        for line in str(text or '').split('\n'):
+            line = re.sub(r'^(\s*)(\d{1,3})\.\s', r'\1\2) ', line)
+            line = re.sub(r'^(\s*)[-*•]\s', r'\1▫️ ', line)
+            out.append(line)
+        return out
+
+    def wa_clear_own_draft(self, page, box):
+        try:
+            box.focus(timeout=3000)
+            if box.evaluate('el => el === document.activeElement || el.contains(document.activeElement)'):
+                page.keyboard.press('Control+A')
+                page.keyboard.press('Delete')
+        except Stop:
+            raise
+        except Exception:
+            pass
 
     def wa_focus_composer(self, page, box):
         """25 Dec 2026: the first secretary post after the proof fix stopped at «Locator.click: Timeout 8000ms» — something
