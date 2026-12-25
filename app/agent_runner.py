@@ -17,6 +17,7 @@ Security model (owner requirements):
    asks for an approval checkpoint; the manager approves each one with «نفذ CODE» (or the page button), otherwise it
    expires as refused.
 """
+import time
 import base64
 import datetime as dt
 import hashlib
@@ -531,9 +532,22 @@ def violation(c, tid, url):
               (tid, '⛔ عنوان غير مسموح؛ أوقفت المهمة', str(url)[:300], utcnow()))
 
 
+_UPDATE_GAP = {}
+RUNNER_REV = '2026-12-25'
+
+
 @router.post('/api/runner/claim')
 def claim(request: Request):
     device = device_for(request)
+    # Owner 25 Dec 2026: the work computer installs a new runner only when a claim returns no task, but the WhatsApp
+    # follow reads kept the queue full — the secretary fix never reached it. A runner without the latest capability
+    # header gets one empty claim (at most every 5 minutes) so it can update itself.
+    if request.headers.get('X-Afaq-Runner-Rev', '') < RUNNER_REV:
+        now = time.time()
+        if now - _UPDATE_GAP.get(device['id'], 0) > 300:
+            _UPDATE_GAP[device['id']] = now
+            print('RUNNER_UPDATE_GAP', device['id'], flush=True)
+            return {'task': None}
     with db() as c:
         # Owner (14 Dec 2026): after days offline the work computer ran a backlog of old FASAH detail tasks first, so it
         # never reached WhatsApp Web — the group read/post tasks (أمجد, mgmt group) now go before the queue.

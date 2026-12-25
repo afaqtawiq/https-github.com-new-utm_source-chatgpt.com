@@ -124,7 +124,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-25'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -3403,6 +3403,17 @@ def main():
                     except Exception as exc:  # run_one below reports the task as failed; the next one tries again
                         print('تعذر فتح المتصفح:', str(exc)[:120], flush=True)
                 print('انتهت المهمة:', run_one(api, got, context), flush=True)
+                # 25 Dec 2026: a queue that never empties must not block updates forever.
+                if time.time() - last_check > 15 * 60:
+                    last_check = time.time()
+                    if self_update(api):
+                        try:
+                            shut(context)
+                        except Exception as exc:
+                            print('Runner: browser cleanup before restart:', type(exc).__name__, flush=True)
+                        if os.name == 'nt' and os.getenv(SUPERVISED) == '1':
+                            return RESTART_AFTER_UPDATE
+                        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:])
                 if time.time() - last_ping > 50:  # long task runs: keep FASAH alive between tasks too
                     last_ping = time.time()
                     keep_fasah_alive(context)
