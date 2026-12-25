@@ -18,7 +18,8 @@ from app.storage import db, utcnow
 
 RIYADH = dt.timezone(dt.timedelta(hours=3))
 HOLD = 'fasah_hold'
-MARK = 'بحث خرائط Google'
+MARK = 'بحث الموقع الرسمي المستقل'
+OLD_MARK = 'بحث خرائط Google'
 FASAH_NOTE = 'أذونات التسليم بفسح'
 LEGAL = r'(شركة شخص واحد|شخص واحد|مساهمة مقفلة|مساهمه مقفله|مساهمة عامة|مساهمة مدرجة|المحدودة|المحدوده|المحدود|قابضة|فرع شركة.*)'
 
@@ -106,29 +107,35 @@ def web(query):
 
 
 def find(name):
-    q = core(name) + ' السعودية'
-    got = places(q)
+    # The Places API is for interactive discovery and connection tests only.
+    # Never copy its business content into accounts (including legacy FASAH accounts).
+    from app.reem_workflow import qualify
+    q = core(name) + ' السعودية الموقع الرسمي'
+    got = web(q)
     if got is None:
-        got = web(q)
-    if got is None:
-        raise RuntimeError('لا يوجد مفتاح خرائط Google ولا مفتاح Firecrawl على الخادم')
-    best = max(got, key=lambda p: similar(name, p['name']), default=None)
-    if best and similar(name, best['name']) >= 0.6:
-        return best
+        raise RuntimeError('لا يوجد مفتاح بحث الويب المستقل على الخادم')
+    for hit in sorted(got, key=lambda p: similar(name, p['name']), reverse=True):
+        if similar(name, hit['name']) < 0.6:
+            continue
+        verified = qualify({'company': name, 'website': hit['website'], 'source': hit['website'],
+                            'phone': hit['phone'], 'email': ''}, 'السعودية', 'شركات الاستيراد')
+        if verified:
+            return {'name': verified['company_name'], 'phone': verified['phone'], 'website': verified['website'],
+                    'address': '', 'map': '', 'source': 'موقع الشركة الرسمي المستقل'}
     return None
 
 
 def pending(limit):
     with db() as c:
         return c.execute('''SELECT * FROM accounts WHERE COALESCE(phone,'')='' AND COALESCE(notes,'') LIKE %s
-            AND COALESCE(notes,'') NOT LIKE %s ORDER BY id LIMIT %s''', ('%' + FASAH_NOTE + '%', '%' + MARK + '%', limit)).fetchall()
+            AND COALESCE(notes,'') NOT LIKE %s AND COALESCE(notes,'') NOT LIKE %s ORDER BY id LIMIT %s''', ('%' + FASAH_NOTE + '%', '%' + MARK + '%', '%' + OLD_MARK + '%', limit)).fetchall()
 
 
 def run(limit=30, actor='ريم'):
     """Search up to `limit` companies; returns a short Arabic report."""
     rows = pending(limit)
     if not rows:
-        return 'كل العملاء المحتملين من فسح انبحث عنهم في خرائط Google.'
+        return 'كل العملاء المحتملين من فسح تم بحثهم.'
     found, missed, errors = [], [], []
     today = dt.datetime.now(RIYADH).strftime('%d/%m')
     for r in rows:
@@ -153,7 +160,7 @@ def run(limit=30, actor='ريم'):
                           (HOLD, f'\n{MARK} {today}: لم يُعثر على الشركة', utcnow(), r['id']))
                 missed.append(r['name'])
     left = len(pending(10000))
-    lines = [f'📍 بحث خرائط Google — {len(rows)} شركة: وُجد {len(found)} (منها برقم {sum(1 for f in found if f[1])})، '
+    lines = [f'📍 تحقق الموقع الرسمي — {len(rows)} شركة: وُجد {len(found)} (منها برقم {sum(1 for f in found if f[1])})، '
              f'لم يوجد {len(missed)}' + (f'، تعذر {len(errors)}' if errors else '')]
     for n, t, a in found[:15]:
         lines.append(f"• {n}: {('+' + t) if t else 'بدون رقم'}" + (f' — {a[:60]}' if a else ''))
@@ -182,10 +189,10 @@ def register_worker(app):
                 now = dt.datetime.now(RIYADH)
                 if 9 <= now.hour < 21 and pending(1):
                     text = await run_in_threadpool(run, 30)
-                    print('LEAD_ENRICH', text.split('\n')[0], '| places_key' if (os.getenv('GOOGLE_MAPS_API_KEY', '').strip() or __import__('app.carrier_tracking_api', fromlist=['x'])._conn('GOOGLE_MAPS')) else '| web_fallback',
+                    print('LEAD_ENRICH', text.split('\n')[0], '| official_web',
                           '|', ' / '.join(x for x in text.split('\n') if x.startswith('⚠️'))[:200], flush=True)
                     from app import virtual_office
-                    await run_in_threadpool(virtual_office.log, 'sales', 'خرائط Google', 'ريم', 'جمع أرقام وعناوين العملاء المحتملين', text)
+                    await run_in_threadpool(virtual_office.log, 'sales', 'المواقع الرسمية', 'ريم', 'تحقق من بيانات العملاء المحتملين', text)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

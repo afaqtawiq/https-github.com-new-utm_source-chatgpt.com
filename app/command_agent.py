@@ -236,6 +236,8 @@ TOOLS = [
         'area': {'type': 'string'}, 'count': {'type': 'integer'}}, 'required': ['segment']}},
     {'name': 'maps_market_search', 'description': 'Sales (Reem): opens market radar for China (priority: shipping companies and exporters) and six GCC nations (road freight, logistics/transport, importing, exporting). Default all seven markets. For China use country=الصين, optionally sector=شركات الشحن الصينية or شركات التصدير الصينية; for GCC-only use country=gcc. City/area and sector optional. Returns real review links, not stored leads; never contacts anyone.',
      'input_schema': {'type': 'object', 'properties': {'sector': {'type': 'string'}, 'country': {'type': 'string'}, 'area': {'type': 'string'}}}},
+    {'name': 'reem_market_research', 'description': 'Reem market qualification and CRM review: queue one official independent company-site research route (country and sector), or open the working dashboard for all 26 routes. The daily worker rotates China and all GCC markets; no Google content is stored and nobody is messaged. Use for actual research, qualification, follow-up or pipeline status. Only queue a route if explicitly requested.',
+     'input_schema': {'type': 'object', 'properties': {'country': {'type': 'string'}, 'sector': {'type': 'string'}, 'area': {'type': 'string'}, 'start': {'type': 'boolean'}}}},
     {'name': 'sales_playbook', 'description': 'Sales & marketing playbooks (50 expert methods + Afaq Tuwaiq B2B outreach and brand content): prospecting, cold email and follow-ups, WhatsApp/SMS, paid ads and ad creative, social posts and content calendars, copywriting, offers, pricing, PR, events, referrals, partnerships, competitor research, customer research, sales enablement, landing pages/CRO, SEO, marketing plans, video, launches. Call it BEFORE drafting any campaign, outreach message, ad, post, offer or plan, and follow the returned guide. topic = the task in free words (Arabic or English); or name = an exact playbook; name + heading = one section of that playbook\'s references.',
      'input_schema': {'type': 'object', 'properties': {'topic': {'type': 'string'}, 'name': {'type': 'string'}, 'heading': {'type': 'string'}}}},
     {'name': 'campaign_relaunch', 'description': 'Status of a campaign the owner restarted (the agent contacts the whole segment again, once per company: approved follow-up template for companies contacted before, introduction for new ones; no prices; opt-outs, interested/not-interested and companies that replied are skipped). round uae_r3 = إعادة حملة شركات الشحن البري الإماراتية. Use for «كم أرسلت من حملة الإمارات» / «وين وصلت الحملة».',
@@ -1005,6 +1007,21 @@ def tool_find_leads(c, a):
 def tool_maps_market_search(c, a):
     from app.reem_maps import research_link
     return research_link(a.get('sector'), a.get('area'), a.get('country'))
+
+
+def tool_reem_market_research(c, a):
+    from app import reem_workflow, reem_maps
+    link = reem_maps.ORIGIN + '/reem-work'
+    if a.get('start') and _member().get('manager'):
+        paths = reem_maps.search_queries(a.get('sector'), a.get('country'), a.get('area'))
+        if len(paths) == 1:
+            country, sector, _ = paths[0]
+            try:
+                jid = reem_workflow.enqueue(country, sector, a.get('area') or '')
+                return f'تم تسجيل دورة التأهيل المستقلة رقم {jid}، تابعي حالتها في {link}. لا توجد نتائج مؤكدة قبل اكتمال التأهيل.'
+            except ValueError as exc:
+                return str(exc) + ' — ' + link
+    return reem_workflow.report(7) + '\nالدورة اليومية تغطي جميع الأسواق بالتناوب. اختر مسارًا محددًا لبحث إضافي: ' + link
 
 
 def tool_sales_playbook(c, a):

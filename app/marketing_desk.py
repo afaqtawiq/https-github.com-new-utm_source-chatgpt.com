@@ -33,8 +33,7 @@ SEGMENTS = {
 ROTATION = ('uae', 'china', 'forwarder', 'transport', 'uae', 'china', 'importer')
 DAILY_LEADS = int(os.getenv('LEADS_PER_DAY', '15'))
 PROMPT = """Find {count} real, currently operating companies: {target}{area}.
-Use web search on public sources only (company websites, chamber of commerce / Maroof / Google business listings,
-public directories). For each company return its PUBLIC business contact as shown on its own site or listing.
+Use independent public sources only (official company websites or public business registries; do not use Google Maps or copy map listings). For each company return the exact company identity and its PUBLIC business contact as printed on its own HTTPS website. The source must be the exact official contact page on the company's own domain, not a directory or a search result.
 Exclude: Afaq Tuwaiq itself, government entities, individuals, and anything already in this list: {exclude}.
 Return ONE JSON array only:
 [{{"company": "...", "city": "...", "activity": "short Arabic description", "phone": "+966... or ''", "email": "... or ''",
@@ -53,11 +52,11 @@ def _digits(phone):
     return d if 9 <= len(d) <= 15 else ''
 
 
-async def _research(segment, area, count, exclude):
+async def _research(segment, area, count, exclude, target_override=None):
     key = os.getenv('ANTHROPIC_API_KEY', '')
     if not key:
         raise ValueError('البحث غير مفعّل على الخادم')
-    target = SEGMENTS[segment][1]
+    target = target_override or SEGMENTS[segment][1]
     prompt = PROMPT.format(count=count, target=target, area=(' — focus on ' + area) if area else '',
                            email_rule=' — for companies in China an EMAIL address is required (they are contacted by email)' if segment == 'china' else '',
                            exclude=', '.join(exclude[:60]) or 'none')
@@ -251,7 +250,12 @@ def report(days=1):
         pool = _q(c, "SELECT COUNT(*) n FROM customer_directory WHERE source LIKE 'lead_finder:%%'")
     lines.append(f"📤 التواصل: {(sent or {}).get('n', 0)} شركة تم التواصل معها — ردود {(replies or {}).get('n', 0)} — مهتم {(interested or {}).get('n', 0)}")
     lines.append(f"🔎 عملاء جدد من البحث: {(leads or {}).get('n', 0)} (إجمالي ما أضافه البحث: {(pool or {}).get('n', 0)})")
-    lines.append('للتفاصيل: «مين رد من العملاء المحتملين» — ولإضافة عملاء: «ريم ابحثي عن شركات نقل في الدمام».')
+    try:
+        from app import reem_workflow
+        lines.append(reem_workflow.report(days))
+    except Exception:
+        lines.append('تعذر قراءة تقرير دورة تأهيل ريم الآن.')
+    lines.append('للتفاصيل: «مين رد من العملاء المحتملين» — ولإضافة عملاء: «ريم افتحي دورة تأهيل المبيعات».')
     return '\n'.join(lines)
 
 
@@ -264,10 +268,7 @@ def register_worker(app):
         while True:
             try:
                 now = dt.datetime.now(RIYADH)
-                if os.getenv('LEAD_FINDER', '1') == '1' and now.hour == 7 and leads_day != now.date():
-                    leads_day = now.date()
-                    segment = ROTATION[now.toordinal() % len(ROTATION)]
-                    await run_in_threadpool(find_leads, segment, '', DAILY_LEADS)
+                # The persistent, market-wide Reem queue now handles the daily research slot.
                 if now.hour == 8 and now.minute >= 30 and report_day != now.date():
                     report_day = now.date()
                     await deliver(await run_in_threadpool(report, 1))

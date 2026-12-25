@@ -330,6 +330,10 @@ from app.virtual_office import router as virtual_office_router
 app.include_router(virtual_office_router)
 from app.reem_maps import router as reem_maps_router
 app.include_router(reem_maps_router)
+from app import reem_workflow
+reem_workflow.init()
+app.include_router(reem_workflow.router)
+reem_workflow.register_worker(app)
 from app import secretary_requests
 app.include_router(secretary_requests.router)
 secretary_requests.register_worker(app)
