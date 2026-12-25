@@ -164,3 +164,39 @@ def test_a_short_silence_is_not_an_outage_and_queued_alert_is_unchanged():
 def test_a_claimed_task_can_be_reported_again():
     import inspect
     assert 'offline_alerted=FALSE' in inspect.getsource(ar.claim)
+
+
+def test_failed_secretariat_statement_alerts_the_owner_but_not_other_notices():
+    # 24 Dec 2026 (طلب أمجد #5): tasks 6187–6208 failed silently; أمجد saw «مهمة 6208» and nothing arrived.
+    import asyncio
+    import json
+    import app
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    owner = types.ModuleType('app.owner_briefing')
+    owner.deliver = AsyncMock(side_effect=AssertionError('No private copy of the group post'))
+    exchange = types.ModuleType('app.shadrisi_exchange')
+    exchange.post_failed = Mock()
+    secretary = types.ModuleType('app.secretary_group')
+    secretary.init = Mock()
+    for params, alerted in (({'purpose': 'secretary_group', 'file_name': 'كشف الشدريسي 2026-12.pdf', 'file_b64': 'x'}, True),
+                            ({'purpose': 'secretary_group', 'text': 'سكرتارية آفاق طويق — تنبيه'}, False)):
+        task = {'kind': 'wa_group_post', 'status': 'running', 'created_by': 'سكرتارية آفاق طويق',
+                'params_json': json.dumps(params, ensure_ascii=False)}
+        request = Mock()
+        request.json = AsyncMock(return_value={'status': 'failed', 'result': {'error': 'Connection aborted.'}})
+        db_conn = Mock()
+        with patch.dict(sys.modules, {'app.owner_briefing': owner, 'app.shadrisi_exchange': exchange,
+                                      'app.secretary_group': secretary}), \
+             patch.object(app, 'shadrisi_exchange', exchange, create=True), \
+             patch.object(app, 'secretary_group', secretary, create=True), \
+             patch.object(ar, 'db', return_value=nullcontext(db_conn)), \
+             patch.object(ar, 'device_for', return_value={'id': 1}), \
+             patch.object(ar, 'own_task', return_value=task), \
+             patch.object(ar, 'utcnow', return_value='fake timestamp'), \
+             patch('threading.Thread') as worker:
+            assert asyncio.run(ar.finish(6208, request)) == {'status': 'failed'}
+            targets = [c.kwargs.get('target') for c in worker.call_args_list]
+            assert (exchange.post_failed in targets) is alerted
+            owner.deliver.assert_not_called()
