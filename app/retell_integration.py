@@ -75,7 +75,19 @@ async def retell_webhook(request:Request):
     with db() as c:
         c.execute('INSERT INTO retell_webhook_events(call_id,event_type,payload_json,received_at) VALUES(%s,%s,%s,%s)',(cid,event,json.dumps(data,ensure_ascii=False),now))
         c.execute('''INSERT INTO retell_calls(call_id,agent_id,opportunity_id,event_type,status,direction,from_number,to_number,disconnection_reason,transcript,analysis_json,summary,outcome,interested,requested_service,preferred_follow_up,quote_requested,callback_requested,started_at,ended_at,created_at,updated_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(call_id) DO UPDATE SET opportunity_id=COALESCE(EXCLUDED.opportunity_id,retell_calls.opportunity_id),event_type=EXCLUDED.event_type,status=EXCLUDED.status,disconnection_reason=EXCLUDED.disconnection_reason,transcript=COALESCE(NULLIF(EXCLUDED.transcript,''),retell_calls.transcript),analysis_json=COALESCE(NULLIF(EXCLUDED.analysis_json,''),retell_calls.analysis_json),summary=COALESCE(NULLIF(EXCLUDED.summary,''),retell_calls.summary),outcome=COALESCE(NULLIF(EXCLUDED.outcome,''),retell_calls.outcome),interested=COALESCE(NULLIF(EXCLUDED.interested,''),retell_calls.interested),requested_service=COALESCE(NULLIF(EXCLUDED.requested_service,''),retell_calls.requested_service),preferred_follow_up=COALESCE(NULLIF(EXCLUDED.preferred_follow_up,''),retell_calls.preferred_follow_up),quote_requested=GREATEST(retell_calls.quote_requested,EXCLUDED.quote_requested),callback_requested=GREATEST(retell_calls.callback_requested,EXCLUDED.callback_requested),ended_at=COALESCE(EXCLUDED.ended_at,retell_calls.ended_at),updated_at=EXCLUDED.updated_at''',(cid,call.get('agent_id'),opp,event,call.get('call_status'),call.get('direction'),call.get('from_number'),call.get('to_number'),call.get('disconnection_reason'),call.get('transcript') or '',json.dumps(analysis,ensure_ascii=False) if analysis else '',summary,outcome,interested,service,follow,quote_requested,callback_requested,_dt(call.get('start_timestamp')),_dt(call.get('end_timestamp')),now,now))
-        _sync_crm(c,opp,event,outcome,interested,quote_requested,callback_requested,service,summary,now)
+        if not _b(metadata.get('pilot_test')):
+            _sync_crm(c,opp,event,outcome,interested,quote_requested,callback_requested,service,summary,now)
+        # A test call must not advance a real customer's sales pipeline.
+        # For matched sales-call actions, expose the provider's final event.
+        if metadata.get('department') == 'sales' and event in ('call_ended','call_analyzed'):
+            action=c.execute("UPDATE phone_call_actions SET status=%s,updated_at=%s WHERE provider_call_id=%s AND status IN ('started','ended') RETURNING id,opportunity_id",
+                             ('analyzed' if event=='call_analyzed' else 'ended',now,cid)).fetchone()
+            if action and event=='call_analyzed' and callback_requested and not _b(metadata.get('pilot_test')):
+                import datetime
+                tag='طلب العميل متابعة هاتفية من المكالمة '+cid
+                if not c.execute("SELECT 1 FROM sales_followups WHERE opportunity_id=%s AND notes=%s LIMIT 1",(action['opportunity_id'],tag)).fetchone():
+                    c.execute("INSERT INTO sales_followups(opportunity_id,kind,due_at,status,notes,created_at) VALUES(%s,'call',%s,'open',%s,%s)",
+                              (action['opportunity_id'],now+datetime.timedelta(days=1),tag,now))
     if event=='call_analyzed' and metadata.get('freight_negotiation'):
         from app.freight_workflow import sync_retell_negotiation
         sync_retell_negotiation(metadata,custom,summary)
@@ -114,7 +126,7 @@ async def retell_status():
                 result['agent_reachable']=response.status_code==200
                 result['agent_http_status']=response.status_code
                 if response.status_code==200:
-                    data=response.json();result['agent_name']=str(data.get('agent_name') or '')[:100];result['agent_published']=bool(data.get('is_published'))
+                    data=response.json();result['agent_name']=str(data.get('agent_name') or '')[:100];result['agent_published']=data.get('is_published') if isinstance(data.get('is_published'),bool) else None;result['voice_configured']=bool(data.get('voice_id'));result['voice_language']=str(data.get('language') or '')[:40]
             if from_number:
                 response=await client.get('https://api.retellai.com/get-phone-number/'+urllib.parse.quote(from_number,safe=''),headers=headers)
                 result['from_number_reachable']=response.status_code==200
