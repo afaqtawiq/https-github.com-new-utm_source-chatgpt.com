@@ -810,6 +810,10 @@ async def finish(tid: int, request: Request):
             c.execute("UPDATE secretary_group_outbox SET state=%s WHERE task_id=%s",
                       ('posted' if status == 'done' else 'uncertain', tid))
         print('SECRETARY_GROUP_POST_RESULT', tid, status, flush=True)
+        result = body.get('result') if isinstance(body.get('result'), dict) else {}
+        previous = json.loads(task['params_json'] or '{}').get('expected_group_anchor')
+        if status == 'done' and previous and result.get('previous') == previous and result.get('reanchor'):
+            secretary_group.reanchor(previous, result['reanchor'])
     if task['kind'] == 'wa_group_post' and status != 'done':
         import threading
         p = json.loads(task['params_json'] or '{}')
