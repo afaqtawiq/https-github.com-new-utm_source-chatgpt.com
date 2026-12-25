@@ -259,7 +259,7 @@ def _scan_registered_customers():
         customers = rows(
             """SELECT 'account' kind,id,name company_name,COALESCE(country,'') city,
                       COALESCE(phone,'') phone,COALESCE(email,'') email,COALESCE(notes,'') notes
-               FROM accounts
+               FROM accounts WHERE COALESCE(status,'') <> 'reem_review'
                UNION ALL
                SELECT 'directory' kind,id,company_name,COALESCE(city,'') city,
                       COALESCE(phone,'') phone,COALESCE(email,'') email,'' notes
@@ -269,7 +269,7 @@ def _scan_registered_customers():
         customers = rows(
             """SELECT 'account' kind,id,name company_name,COALESCE(country,'') city,
                       COALESCE(phone,'') phone,COALESCE(email,'') email,COALESCE(notes,'') notes
-               FROM accounts"""
+               FROM accounts WHERE COALESCE(status,'') <> 'reem_review'"""
         )
     seen = set()
     for customer in customers:
