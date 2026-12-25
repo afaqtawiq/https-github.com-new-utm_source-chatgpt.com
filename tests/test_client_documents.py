@@ -173,3 +173,43 @@ def test_saber_shipment_certificate_is_not_a_broker_licence():
     assert cd._parse_facts(raw)['kind'] == 'saber_certificate'
     assert cd.type_of('شهادة مطابقة الإرسالية') == 'saber_certificate'
     assert cd.type_of('رخصة مخلص جمركي') == 'customs_license'
+
+
+def test_shipping_line_letters_and_address_proof_have_their_own_types():
+    """Owner 25 Dec 2026: Al-Dayar's chamber-certified letters for Hapag-Lloyd and its address proof were refused."""
+    from app import client_documents as cd
+    assert cd.type_of('الموضوع: تفويض باستلام أذونات التسليم واسترجاع مبالغ التأمين') == 'authorization_letter'
+    assert cd.type_of('تفويض مخلص جمركي') == 'fasah_authorization'
+    assert cd.type_of('No Containers Deposit Undertaking Letter') == 'undertaking_letter'
+    assert cd.type_of('طلب إلغاء التأمين مقابل تعهد') == 'undertaking_letter'
+    assert cd.type_of('إثبات عنوان') == 'national_address'
+    assert cd._heading_fits('Address Proof', 'national_address')
+    import json
+    raw = json.dumps({'readable': True, 'multiple_documents': False, 'company': 'شركة الديار المتألفة للتجارة',
+                      'company_evidence': 'شركة الديار المتألفة للتجارة', 'kind': 'authorization_letter',
+                      'heading': 'تفويض باستلام أذونات التسليم واسترجاع مبالغ التأمين', 'number': None,
+                      'issued': None, 'expiry': None}, ensure_ascii=False)
+    assert cd._parse_facts(raw)['kind'] == 'authorization_letter'
+
+
+def test_broken_text_layer_falls_back_to_ocr(monkeypatch):
+    from app import client_documents as cd
+    import json
+    raw = json.dumps({'readable': True, 'multiple_documents': False, 'company': 'شركة الديار المتألفة للتجارة',
+                      'company_evidence': 'شركة الديار المتألفة للتجارة', 'kind': 'undertaking_letter',
+                      'heading': 'خطاب تعهد', 'number': None, 'issued': None, 'expiry': None}, ensure_ascii=False)
+    monkeypatch.setattr(cd, '_source_text', lambda row: 'ركة الدي#أر ‪-‬ب ! أت ( ' * 5)
+    monkeypatch.setattr(cd, '_ocr_text', lambda row: 'شركة الديار المتألفة للتجارة — خطاب تعهد مقابل إلغاء التأمين')
+    import app.staff_documents as sd
+    monkeypatch.setattr(sd, '_ask_model', lambda *a, **k: _done(raw))
+    import app.transport_desk as td
+    monkeypatch.setattr(td, 'run_async', lambda f, timeout=0: raw)
+    assert cd.inspect_document({'data': b'%PDF-1.4', 'mime': 'application/pdf'})['kind'] == 'undertaking_letter'
+    monkeypatch.setattr(cd, '_ocr_text', lambda row: 'something else entirely with no company name in it at all here')
+    import pytest
+    with pytest.raises(ValueError):
+        cd.inspect_document({'data': b'%PDF-1.4', 'mime': 'application/pdf'})
+
+
+async def _done(v):
+    return v
