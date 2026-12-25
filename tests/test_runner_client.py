@@ -145,3 +145,12 @@ def test_network_drop_while_finishing_does_not_end_the_runner(tmp_path, monkeypa
     got = {'task': {'id': 2058, 'kind': 'wa_group_read', 'params': {}}}
     assert rn.run_one(Api(), got, _Closed()) == 'failed'
     assert sent[-1][1]['result']['error'] == 'السبب الأصلي'  # not hidden by the unroute error
+
+
+def test_list_markers_are_written_so_whatsapp_does_not_auto_list():
+    """25 Dec 2026: «1. » and «- » became WhatsApp lists and the secretary post never matched the box."""
+    import importlib.util, pathlib
+    spec = importlib.util.spec_from_file_location('afaq_runner_t', pathlib.Path('desktop-runner/afaq_runner.py'))
+    rn = importlib.util.module_from_spec(spec); spec.loader.exec_module(rn)
+    lines = rn.Task.wa_plain_lines('عنوان\n1. أول\n- بند\n  2. ثاني\nسعر 1.5 ريال')
+    assert lines == ['عنوان', '1) أول', '▫️ بند', '  2) ثاني', 'سعر 1.5 ريال']
