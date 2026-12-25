@@ -153,4 +153,10 @@ def test_list_markers_are_written_so_whatsapp_does_not_auto_list():
     spec = importlib.util.spec_from_file_location('afaq_runner_t', pathlib.Path('desktop-runner/afaq_runner.py'))
     rn = importlib.util.module_from_spec(spec); spec.loader.exec_module(rn)
     lines = rn.Task.wa_plain_lines('عنوان\n1. أول\n- بند\n  2. ثاني\nسعر 1.5 ريال')
-    assert lines == ['عنوان', '1) أول', '▫️ بند', '  2) ثاني', 'سعر 1.5 ريال']
+    assert lines == ['عنوان', '1) أول', '– بند', '  2) ثاني', 'سعر 1.5 ريال']
+    before = {'old'}
+    rows = [{'id': 'old', 'incoming': False, 'outgoing': False, 'text': 'x'},
+            {'id': 'n1', 'incoming': True, 'outgoing': False, 'text': 'عنوان 1) أول'},
+            {'id': 'n2', 'incoming': False, 'outgoing': False, 'text': 'عنوان\n1) أول\n– بند\n  2) ثاني\nسعر 1.5 ريال'}]
+    assert rn.Task.wa_posted(lines, before, rows)
+    assert not rn.Task.wa_posted(lines, before, rows[:2])

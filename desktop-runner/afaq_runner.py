@@ -124,7 +124,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-25'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-25b'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -713,7 +713,7 @@ class Task:
         if secretary and anchor:
             # Owner 25 Dec 2026: the confirmed post itself becomes the next proof (found only after the previous proof
             # was found in this same open chat), so the proof never drifts out of reach.
-            mine = [r for r in self.wa_new_outgoing(before, page.evaluate(self.WA_ROWS_JS) or [])
+            mine = [r for r in self.wa_new_own(before, page.evaluate(self.WA_ROWS_JS) or [])
                     if not r.get('collapsed') and self.wa_normalize(r.get('text')) in self.wa_expected(lines)]
             if len(mine) == 1:
                 body = ' '.join(str(mine[0].get('text') or '').split())
@@ -792,7 +792,8 @@ class Task:
           return ['DIV', 'P'].includes(node.tagName) ? '\n' + text + '\n' : text;
         };
         const text = bodies.map(read).join(jumbo ? '' : '\n').trim();
-        return {id, outgoing, text: complete ? text : '', collapsed: more.length > 0, more};
+        const incoming = has('message-in') || id.startsWith('false_');
+        return {id, outgoing, incoming, text: complete ? text : '', collapsed: more.length > 0, more};
       };
       const described = rows.map(describe);
       if (expandIds.size) {
@@ -853,7 +854,7 @@ class Task:
         out = []
         for line in str(text or '').split('\n'):
             line = re.sub(r'^(\s*)(\d{1,3})\.\s', r'\1\2) ', line)
-            line = re.sub(r'^(\s*)[-*•]\s', r'\1▫️ ', line)
+            line = re.sub(r'^(\s*)[-*•]\s', r'\1– ', line)
             out.append(line)
         return out
 
@@ -1019,12 +1020,30 @@ class Task:
         return [r for r in rows if isinstance(r.get('id'), str) and counts.get(r['id']) == 1
                 and r['id'] not in before and r.get('outgoing') is True]
 
+    @staticmethod
+    def wa_new_own(before, rows):
+        """25 Dec 2026: WhatsApp Web no longer marks own bubbles (no message-out, no true_ id, ticks not found) —
+        posts reached the group but stayed «unconfirmed». A new bubble that is not marked incoming counts as ours."""
+        counts = {}
+        for row in rows:
+            mid = row.get('id')
+            if isinstance(mid, str) and mid.strip():
+                counts[mid] = counts.get(mid, 0) + 1
+        return [r for r in rows if isinstance(r.get('id'), str) and counts.get(r['id']) == 1 and r['id'] not in before
+                and (r.get('outgoing') is True or r.get('incoming') is False)]
+
     @classmethod
     def wa_posted(cls, lines, before, rows):
-        """Only a new outgoing bubble with the complete matching body counts."""
+        """A new own bubble with the matching body (or, for a long message WhatsApp shortens, its first 60+ characters)."""
         expected = cls.wa_expected(lines)
-        return any(not r.get('collapsed') and cls.wa_normalize(r.get('text')) in expected
-                   for r in cls.wa_new_outgoing(before, rows))
+        for r in cls.wa_new_own(before, rows):
+            body = cls.wa_normalize(r.get('text'))
+            if not r.get('collapsed') and body in expected:
+                return True
+            head = body.rstrip('…').removesuffix('...').rstrip()
+            if len(head) >= 60 and any(e.startswith(head) for e in expected):
+                return True
+        return False
 
     @classmethod
     def wa_collapsed_candidates(cls, lines, before, rows):
