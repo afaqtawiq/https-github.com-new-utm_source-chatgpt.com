@@ -61,7 +61,9 @@ def save(code, key, secret='', url='', key_header='', secret_header='', user_id=
         raise ValueError('خط غير معروف.')
     d = PROVIDERS[code]
     url = (url or d['url']).strip()
-    if not re.fullmatch(r'https://[A-Za-z0-9.\-]+(/[A-Za-z0-9._~/\-]*)?', url):
+    # Places API's official searchText RPC endpoint contains a colon in its path.
+    # Accept only that exact configured endpoint as an exception to the existing URL policy.
+    if not (code == 'GOOGLE_MAPS' and url == d['url']) and not re.fullmatch(r'https://[A-Za-z0-9.\-]+(/[A-Za-z0-9._~/\-]*)?', url):
         raise ValueError('عنوان الربط يجب أن يبدأ بـ https:// وبدون رموز غريبة.')
     for h in (key_header, secret_header):
         if h and not re.fullmatch(r'[A-Za-z0-9\-]{2,40}', h):
