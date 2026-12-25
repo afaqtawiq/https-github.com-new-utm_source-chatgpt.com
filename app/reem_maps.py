@@ -108,7 +108,8 @@ def research_link(sector='', area='', country=''):
               '\n' + str(len(queries)) + ' مسارات بحث جاهزة؛ افتح الرادار واختر أي مسار حتى دون مفتاح Places:\n' + link)
     if len(queries) == 1:
         output += '\nرابط Google Maps المباشر:\n' + maps_url(queries[0][2])
-    return output + '\nهذه مسارات اكتشاف وليست قائمة شاملة أو عملاء مسجلين. يلزم التحقق المستقل قبل التأهيل.'
+    from app.reem_workflow import work_link
+    return output + '\nهذه مسارات اكتشاف وليست قائمة شاملة أو عملاء مسجلين. لتشغيل التأهيل المستقل وسجل العملاء والمتابعة: ' + ORIGIN + work_link(country, sector, area)
 
 
 def configured_key():
@@ -181,6 +182,7 @@ def render(session, sector='', country='', area='', results=None, note='', resul
             '" placeholder="اتركه فارغًا للبحث على مستوى الدولة"></label>'
             '<button class="btn">تطبيق التصفية</button></div></form>'
             '<p><a class="reem-map-link" href="' + PATH + '">عرض الصين وجميع دول الخليج والقطاعات</a></p>'
+            '<p><a class="btn" href="/reem-work">دورة المبيعات والتأهيل والمتابعة</a></p>'
             '<p class="muted">النتائج الحية: حتى 20 منشأة لكل طلب صريح (قد يكون مدفوعًا). '
             'الروابط المباشرة تفتح نتائج الخرائط المتاحة بدون هذا الحد البرمجي. لا يوجد ضمان لشمول جميع الشركات.</p></div>')
     if note:
@@ -200,7 +202,8 @@ def render(session, sector='', country='', area='', results=None, note='', resul
         body += '<section class="reem-country"><h3>' + e(c) + (' <small>— سوق ذو أولوية</small>' if c == CHINA else '') + '</h3>'
         for _, s, q in (x for x in queries if x[0] == c):
             body += ('<div class="reem-row"><p>' + e(s) + '</p><a class="btn" href="' + e(maps_url(q)) +
-                     '" target="_blank" rel="noopener noreferrer">فتح في Google Maps</a>')
+                     '" target="_blank" rel="noopener noreferrer">فتح في Google Maps</a>'
+                     ' <a class="btn" href="/reem-work?' + e(urlencode({'country': c, 'sector': s, 'area': area})) + '">تأهيل السوق</a>')
             if enabled:
                 body += (' <form method="post" action="' + PATH + '">' + hidden_csrf(session) +
                          '<input type="hidden" name="country" value="' + e(c) + '">'
