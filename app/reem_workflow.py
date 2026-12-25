@@ -336,7 +336,7 @@ def render(session, country='', sector='', area='', note=''):
             if l['phone']:
                 body += '<p class="muted">هاتف أعمال منشور، وليس إثباتًا للموافقة على واتساب؛ تحقق من الإذن قبل التواصل.</p>'
         if l['opportunity_id']:
-            body += '<p><a class="btn" href="/sales-workspace/' + str(l['opportunity_id']) + '">ملف الفرصة والمواعيد</a></p>'
+            body += '<p><a class="btn" href="/sales-workspace/' + str(l['opportunity_id']) + '">ملف الفرصة والمواعيد</a> <a class="btn" href="/phone-sales?opportunity_id=' + str(l['opportunity_id']) + '">تجهيز اتصال صوتي بواسطة ريم</a></p>'
         elif l['stage'] in ('interested','meeting'):
             body += ('<form method="post" action="' + PATH + '/' + lid + '/opportunity">' + csrf +
                      '<label>طلب الخدمة الفعلي الوارد من العميل<textarea name="request_evidence" required minlength="12" maxlength="1500"></textarea></label>'
