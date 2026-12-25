@@ -131,13 +131,15 @@ async def retell_status():
                 response=await client.get('https://api.retellai.com/get-phone-number/'+urllib.parse.quote(from_number,safe=''),headers=headers)
                 result['from_number_reachable']=response.status_code==200
                 result['from_number_http_status']=response.status_code
-            response=await client.get('https://api.retellai.com/list-phone-numbers',headers=headers)
+            response=await client.post('https://api.retellai.com/v2/list-phone-numbers',headers=headers,json={})
             result['phone_list_http_status']=response.status_code
             if response.status_code==200:
                 numbers=response.json()
-                if isinstance(numbers,dict):numbers=numbers.get('phone_numbers') or numbers.get('data') or []
+                if isinstance(numbers,dict):
+                    result['phone_list_has_more']=bool(numbers.get('has_more'))
+                    numbers=numbers.get('items') or numbers.get('phone_numbers') or numbers.get('data') or []
                 if not isinstance(numbers,list):numbers=[]
-                result['available_phone_numbers']=[{'ending':str(x.get('phone_number') or '')[-4:],'linked_to_agent':x.get('outbound_agent_id')==agent_id,'type':str(x.get('phone_number_type') or x.get('type') or '')[:30]} for x in numbers if isinstance(x,dict) and x.get('phone_number')]
+                result['available_phone_numbers']=[{'ending':str(x.get('phone_number') or '')[-4:],'linked_to_agent':bool(agent_id and (x.get('outbound_agent_id')==agent_id or any(isinstance(a,dict) and a.get('agent_id')==agent_id for a in (x.get('outbound_agents') or [])))),'type':str(x.get('phone_number_type') or x.get('type') or '')[:30]} for x in numbers if isinstance(x,dict) and x.get('phone_number')]
     except Exception:
         result['preflight_unavailable']=True
     return result
