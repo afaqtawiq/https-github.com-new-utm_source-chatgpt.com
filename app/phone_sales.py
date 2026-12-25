@@ -15,6 +15,7 @@ def init():
   c.execute('''CREATE TABLE IF NOT EXISTS phone_call_actions(id BIGSERIAL PRIMARY KEY,opportunity_id BIGINT NOT NULL REFERENCES opportunities(id) ON DELETE CASCADE,contact_id BIGINT REFERENCES sales_contacts(id) ON DELETE SET NULL,phone TEXT NOT NULL,objective TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'draft',approval_id BIGINT REFERENCES approvals(id) ON DELETE SET NULL,provider TEXT NOT NULL DEFAULT 'retell',provider_call_id TEXT,last_error TEXT,created_by BIGINT,approved_by BIGINT,created_at TIMESTAMPTZ NOT NULL,approved_at TIMESTAMPTZ,started_at TIMESTAMPTZ,updated_at TIMESTAMPTZ NOT NULL)''')
   c.execute("ALTER TABLE phone_call_actions ADD COLUMN IF NOT EXISTS authorization_evidence TEXT NOT NULL DEFAULT ''")
   c.execute("ALTER TABLE phone_call_actions ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'ar'")
+  c.execute("""CREATE TABLE IF NOT EXISTS retell_phone_pilot_calls(request_key TEXT PRIMARY KEY,user_id BIGINT NOT NULL,sender_ending TEXT NOT NULL,recipient_ending TEXT NOT NULL,status TEXT NOT NULL,provider_call_id TEXT,last_error TEXT,created_at TIMESTAMPTZ NOT NULL,updated_at TIMESTAMPTZ NOT NULL)""")
 init()
 def e(v):return html.escape(str(v or ''))
 def form(raw):return {k:v[0] for k,v in urllib.parse.parse_qs(raw.decode(),keep_blank_values=True).items()}
@@ -74,6 +75,78 @@ def voice_objective(objective,language='ar'):
          "If they decline or ask to stop, politely end the call. Do not invent prices, commitments, or request confidential documents. "
          "Preferred language: "+preferred+". Follow the customer's language if supported. Call objective: "+(objective or '')[:1500])
 
+
+def _pilot_phone_ready():
+ return (PHONE_CALLS_TEST_MODE and RETELL_TRANSFER_SAFE and bool(RETELL_API_KEY and RETELL_AGENT_ID)
+         and bool(re.fullmatch(r'\+[1-9]\d{7,14}',normalize_phone(RETELL_FROM_NUMBER)))
+         and bool(re.fullmatch(r'\+[1-9]\d{7,14}',normalize_phone(TEST_PHONE_RECIPIENT))))
+
+@router.get('/retell-phone-test',response_class=HTMLResponse)
+def retell_phone_test_page(r:Request):
+ import uuid
+ s=sess(r)
+ if s.get('role')!='admin':raise HTTPException(403)
+ ready=_pilot_phone_ready()
+ sender=e(normalize_phone(RETELL_FROM_NUMBER)[-4:] or '—')
+ recipient=e(normalize_phone(TEST_PHONE_RECIPIENT)[-4:] or '—')
+ last=one('SELECT status,provider_call_id,last_error FROM retell_phone_pilot_calls WHERE user_id=? ORDER BY created_at DESC LIMIT 1',(s['user_id'],))
+ statuses={'launching':'جارٍ إرسال الطلب','started':'تم قبول طلب المكالمة لدى Retell؛ انتظر رنين الهاتف','rejected':'لم يقبل مزود الاتصال الطلب','needs_review':'النتيجة غير مؤكدة؛ راجع سجل المكالمات قبل المحاولة مرة أخرى'}
+ result=('<p class="notice">'+e(statuses.get(last['status'],last['status']))+(' — '+e(last['last_error']) if last.get('last_error') else '')+'</p>') if last else ''
+ message='جاهز للاختبار الهاتفي' if ready else 'إعدادات الاتصال الهاتفي غير مكتملة؛ التنفيذ متوقف'
+ disabled='' if ready else 'disabled'
+ return HTMLResponse(f'''<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>اختبار اتصال ريم الهاتفي</title><style>body{{font-family:Arial,sans-serif;background:#f4f7fb;color:#17202a;margin:0;display:grid;place-items:center;min-height:95vh}}main{{background:white;width:min(88vw,520px);padding:24px;border-radius:16px;box-shadow:0 6px 28px #0001}}p{{line-height:1.7}}input[type=password],button{{box-sizing:border-box;width:100%;padding:15px;border-radius:9px;border:1px solid #b7c7db;margin:10px 0}}button{{background:#155eef;color:white;font-weight:bold;border:0;font-size:16px}}button:disabled{{opacity:.5}}.notice{{background:#eef4ff;padding:12px;border-radius:8px}}label{{display:flex;align-items:flex-start;gap:8px;line-height:1.7}}a{{color:#155eef}}</style><main><h1>اختبار اتصال ريم الهاتفي</h1><p>مكالمة واحدة على هاتف الإدارة المسجل، دون إنشاء فرصة مبيعات أو الاتصال بأي عميل.</p><p class="notice">{message}<br>خط الاتصال الصادر: <b dir="ltr">•••{sender}</b><br>هاتف الاختبار: <b dir="ltr">•••{recipient}</b></p>{result}<form method="post" action="/retell-phone-test/start" onsubmit="this.querySelector('button').disabled=true"><input type="hidden" name="csrf" value="{e(s['csrf'])}"><input type="hidden" name="request_key" value="{uuid.uuid4().hex}"><label><input type="checkbox" name="reviewed" value="yes" required>أوافق على إجراء مكالمة اختبار واحدة الآن على رقم هاتفي المسجل.</label><input name="password" type="password" required autocomplete="current-password" placeholder="كلمة مرور الحساب"><button {disabled}>اتصل بي الآن عبر ريم</button></form><p><a href="/phone-sales">مكالمات المبيعات</a> · <a href="/communications">سجل المكالمات</a></p></main></html>''',headers={'Cache-Control':'no-store'})
+
+@router.post('/retell-phone-test/start')
+async def start_retell_phone_test(r:Request):
+ import datetime
+ s=sess(r);d=form(await r.body())
+ if s.get('role')!='admin' or d.get('csrf')!=s['csrf']:raise HTTPException(403)
+ if d.get('reviewed')!='yes':raise HTTPException(400,'أكد موافقتك على المكالمة التجريبية')
+ key=d.get('request_key','')
+ if not re.fullmatch(r'[0-9a-f]{32}',key):raise HTTPException(400,'طلب اختبار غير صالح')
+ if not _pilot_phone_ready():raise HTTPException(409,'الاتصال التجريبي غير جاهز أو وضع الاختبار متوقف')
+ since=utcnow()-datetime.timedelta(minutes=15)
+ fails=one("SELECT COUNT(*) n FROM mfa_attempts WHERE user_id=? AND kind='phone_execute_password' AND success=0 AND created_at>=?",(s['user_id'],since))
+ if int((fails or {}).get('n') or 0)>=5:raise HTTPException(429,'محاولات كثيرة؛ حاول لاحقًا')
+ u=one('SELECT password_hash FROM users WHERE id=?',(s['user_id'],))
+ ok=bool(u and verify_password(d.get('password',''),u['password_hash']))
+ execute('INSERT INTO mfa_attempts(user_id,session_id,kind,success,ip_address,created_at) VALUES(?,?,?,?,?,?)',(s['user_id'],s['id'],'phone_execute_password',1 if ok else 0,r.client.host if r.client else None,utcnow()))
+ if not ok:raise HTTPException(400,'كلمة مرور الحساب غير صحيحة')
+ from_num=normalize_phone(RETELL_FROM_NUMBER);to_num=normalize_phone(TEST_PHONE_RECIPIENT)
+ now=utcnow()
+ with db() as conn:
+  conn.execute("SELECT pg_advisory_xact_lock(hashtext('reem_internal_phone_pilot'))")
+  if conn.execute('SELECT request_key FROM retell_phone_pilot_calls WHERE request_key=%s',(key,)).fetchone():return RedirectResponse('/retell-phone-test',303)
+  if conn.execute("SELECT request_key FROM retell_phone_pilot_calls WHERE status IN ('launching','started','needs_review') AND created_at>=%s LIMIT 1",(now-datetime.timedelta(minutes=5),)).fetchone():
+   raise HTTPException(409,'يوجد اختبار حديث؛ راجع سجل المكالمات وانتظر خمس دقائق قبل الاختبار مجددًا')
+  conn.execute("INSERT INTO retell_phone_pilot_calls(request_key,user_id,sender_ending,recipient_ending,status,created_at,updated_at) VALUES(%s,%s,%s,%s,'launching',%s,%s)",(key,s['user_id'],from_num[-4:],to_num[-4:],now,now))
+ log(s['user_id'],'retell_phone_pilot_approved','retell_phone_pilot',None,'Administrator authorized one call to the configured personal test recipient')
+ sent=False
+ try:
+  headers={'Authorization':'Bearer '+RETELL_API_KEY,'Content-Type':'application/json'}
+  async with httpx.AsyncClient(timeout=20) as client:
+   check=await client.get('https://api.retellai.com/get-phone-number/'+urllib.parse.quote(from_num,safe=''),headers=headers)
+   if check.status_code!=200:
+    execute("UPDATE retell_phone_pilot_calls SET status='rejected',last_error=?,updated_at=? WHERE request_key=?",('خط الاتصال الصادر غير متاح في Retell',utcnow(),key))
+    return RedirectResponse('/retell-phone-test',303)
+   payload={'from_number':from_num,'to_number':to_num,'idempotency_key':'reem-pilot-'+key,
+            'override_agent_id':RETELL_AGENT_ID,'override_agent_version':'latest',
+            'metadata':{'pilot_test':True,'admin_phone_test':True,'initiated_by_user_id':s['user_id'],'voice_name':'Reem'},
+            'retell_llm_dynamic_variables':{'call_objective':voice_objective('Authorized phone test with the Afaq Tuwaiq administrator. Introduce yourself as Reem, an AI assistant. Explain this is an internal voice test. Ask whether they can hear you clearly. Do not transfer, make commitments or contact anyone else.','ar')}}
+   sent=True
+   resp=await client.post('https://api.retellai.com/v2/create-phone-call',headers=headers,json=payload)
+  if resp.status_code>=300:
+   state='needs_review' if resp.status_code>=500 else 'rejected'
+   execute('UPDATE retell_phone_pilot_calls SET status=?,last_error=?,updated_at=? WHERE request_key=?',(state,'Retell HTTP '+str(resp.status_code),utcnow(),key))
+   return RedirectResponse('/retell-phone-test',303)
+  cid=str(resp.json().get('call_id') or '')
+  if not cid:raise RuntimeError('No call identifier')
+  execute("UPDATE retell_phone_pilot_calls SET status='started',provider_call_id=?,updated_at=? WHERE request_key=?",(cid,utcnow(),key))
+  log(s['user_id'],'retell_phone_pilot_started','retell_call',None,'Provider accepted internal phone test '+cid[:80])
+ except Exception:
+  execute('UPDATE retell_phone_pilot_calls SET status=?,last_error=?,updated_at=? WHERE request_key=?',('needs_review' if sent else 'rejected','تعذر التأكد من طلب الاتصال',utcnow(),key))
+ return RedirectResponse('/retell-phone-test',303)
+
 def action_html(x,s):
  aid=str(x['id'])
  if x['status']=='draft':return f'<form method=post action=/phone-sales/{aid}/request-approval><input type=hidden name=csrf value="{e(s["csrf"])}"><button>طلب الموافقة</button></form>'
@@ -100,7 +173,7 @@ def page(r:Request,opportunity_id:int=0):
  default_phone=TEST_PHONE_RECIPIENT if PHONE_CALLS_TEST_MODE else suggested
  langs=''.join('<option value="'+k+'">'+e(v)+'</option>' for k,v in VOICE_LANGUAGES.items())
  pilot=('مفعّل' if PHONE_CALLS_TEST_MODE else 'متوقف');transfer=('آمن' if RETELL_TRANSFER_SAFE else 'غير مؤكد — التنفيذ محظور')
- return HTMLResponse(f'''<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>مكالمات المبيعات</title><style>body{{font-family:Arial;background:#f5f7fa;padding:28px}}.box{{background:white;padding:20px;border-radius:14px;margin-bottom:18px}}.status{{background:#eef7ff;padding:12px;border-radius:10px;margin:8px 0}}input,select,textarea,button{{padding:10px;margin:5px;width:100%;box-sizing:border-box}}table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;border-bottom:1px solid #ddd}}button{{cursor:pointer}}</style><div class=box><h1>مكالمات المبيعات — Retell</h1><p>ريم — تجهيز وطلب اعتماد في خطوة واحدة، ثم اعتماد وتنفيذ بموافقة الإدارة وكلمة المرور. لا توجد مكالمة تلقائية.</p><p><a href="/retell-web-test">اختبار صوت ريم من المتصفح دون رقم هاتف</a> · <a href="/communications">نتائج المكالمات</a> · <a href="/api/v7/retell/status">فحص الربط دون اتصال</a> · <a href="/reem-work">العودة إلى دورة مبيعات ريم</a></p><div class=status>وضع الاختبار: {pilot} | رقم الاختبار المسموح: <span dir=ltr>{e(TEST_PHONE_RECIPIENT or 'غير مضبوط')}</span> | حالة تحويل المكالمة: {transfer}</div><form method=post action=/phone-sales/prepare accept-charset="UTF-8"><input type=hidden name=csrf value="{e(s['csrf'])}"><label>الفرصة</label><select name=opportunity_id required>{options}</select><label>رقم هاتف العميل المسجل</label><input name=phone type=tel dir=ltr autocomplete=tel value="{e(default_phone)}" placeholder="+9665XXXXXXXX" required><small>يجب أن يطابق جهة اتصال موثقة في CRM.</small><label>لغة المحادثة المطلوبة</label><select name=language>{langs}</select><label>هدف المكالمة</label><textarea name=objective maxlength=1500 required>متابعة طلب العميل، التعريف بخدمات آفاق طويق عند وجود موافقة، جمع متطلبات الشحنة دون تقديم أسعار أو التزامات.</textarea><label>دليل طلب الاتصال أو إذن العميل (إلزامي خارج الاختبار)</label><textarea name=authorization_evidence maxlength=1000 placeholder="مثال: مرجع طلب العميل للاتصال أو تاريخ موافقته"></textarea><button>تجهيز المكالمة وطلب الاعتماد</button></form></div><div class=box><table><tr><th>الشركة</th><th>جهة الاتصال</th><th>الهاتف</th><th>الهدف</th><th>الحالة</th><th>الإجراء</th></tr>{rows or '<tr><td colspan=6>لا توجد إجراءات بعد.</td></tr>'}</table></div></html>''')
+ return HTMLResponse(f'''<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>مكالمات المبيعات</title><style>body{{font-family:Arial;background:#f5f7fa;padding:28px}}.box{{background:white;padding:20px;border-radius:14px;margin-bottom:18px}}.status{{background:#eef7ff;padding:12px;border-radius:10px;margin:8px 0}}input,select,textarea,button{{padding:10px;margin:5px;width:100%;box-sizing:border-box}}table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;border-bottom:1px solid #ddd}}button{{cursor:pointer}}</style><div class=box><h1>مكالمات المبيعات — Retell</h1><p>ريم — تجهيز وطلب اعتماد في خطوة واحدة، ثم اعتماد وتنفيذ بموافقة الإدارة وكلمة المرور. لا توجد مكالمة تلقائية.</p><p><a href="/retell-web-test">اختبار صوت ريم من المتصفح دون رقم هاتف</a> · <a href="/retell-phone-test">اختبار هاتف الإدارة</a> · <a href="/communications">نتائج المكالمات</a> · <a href="/api/v7/retell/status">فحص الربط دون اتصال</a> · <a href="/reem-work">العودة إلى دورة مبيعات ريم</a></p><div class=status>وضع الاختبار: {pilot} | رقم الاختبار المسموح: <span dir=ltr>{e(TEST_PHONE_RECIPIENT or 'غير مضبوط')}</span> | حالة تحويل المكالمة: {transfer}</div><form method=post action=/phone-sales/prepare accept-charset="UTF-8"><input type=hidden name=csrf value="{e(s['csrf'])}"><label>الفرصة</label><select name=opportunity_id required>{options}</select><label>رقم هاتف العميل المسجل</label><input name=phone type=tel dir=ltr autocomplete=tel value="{e(default_phone)}" placeholder="+9665XXXXXXXX" required><small>يجب أن يطابق جهة اتصال موثقة في CRM.</small><label>لغة المحادثة المطلوبة</label><select name=language>{langs}</select><label>هدف المكالمة</label><textarea name=objective maxlength=1500 required>متابعة طلب العميل، التعريف بخدمات آفاق طويق عند وجود موافقة، جمع متطلبات الشحنة دون تقديم أسعار أو التزامات.</textarea><label>دليل طلب الاتصال أو إذن العميل (إلزامي خارج الاختبار)</label><textarea name=authorization_evidence maxlength=1000 placeholder="مثال: مرجع طلب العميل للاتصال أو تاريخ موافقته"></textarea><button>تجهيز المكالمة وطلب الاعتماد</button></form></div><div class=box><table><tr><th>الشركة</th><th>جهة الاتصال</th><th>الهاتف</th><th>الهدف</th><th>الحالة</th><th>الإجراء</th></tr>{rows or '<tr><td colspan=6>لا توجد إجراءات بعد.</td></tr>'}</table></div></html>''')
 @router.post('/phone-sales/prepare')
 async def prepare(r:Request):
  s=sess(r);d=form(await r.body())
