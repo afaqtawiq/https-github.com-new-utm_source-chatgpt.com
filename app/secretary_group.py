@@ -102,7 +102,10 @@ def anchor_position(anchor, messages):
             continue
         raw = str(m.get('id') or '')
         if raw and hmac.compare_digest(sha(raw), match[1]):
-            if hmac.compare_digest(sha(str(m.get('text') or '').strip()), match[2]):
+            text = str(m.get('text') or '')
+            # 25 Dec 2026: a moved proof (the office's own post) is hashed in the whitespace-normalized form.
+            if (hmac.compare_digest(sha(text.strip()), match[2])
+                    or hmac.compare_digest(sha(' '.join(text.split())), match[2])):
                 matches.append(pos)
     id_count = sum(1 for m in messages if isinstance(m, dict) and m.get('id') and
                    hmac.compare_digest(sha(m['id']), match[1]))
@@ -217,6 +220,21 @@ def observe(name, messages):
             c.execute('INSERT INTO secretary_group_outbox(body) VALUES(%s)', (TEST_NOTICE,))
     print('SECRETARY_GROUP_IDENTITY_VERIFIED', 'anchor' if ANCHOR_RE.fullmatch(seen) else 'jid', flush=True)
     return seen
+
+
+def reanchor(previous, new):
+    """Move the group proof to the office's own confirmed post (owner, 25 Dec 2026: the original proof drifted out of
+    the runner's reach and every secretary post failed for two days). Only from the exact current proof, which the runner
+    found in the same open chat before posting."""
+    if not (ANCHOR_RE.fullmatch(str(previous or '')) and ANCHOR_RE.fullmatch(str(new or ''))) or previous == new:
+        return False
+    with db() as c:
+        init(c)
+        c.execute("SELECT pg_advisory_xact_lock(hashtext('secretary_group_identity'))")
+        row = c.execute("UPDATE secretary_group_identity SET jid=%s, verified_at=NOW() WHERE singleton=1 AND jid=%s RETURNING jid",
+                        (new, previous)).fetchone()
+    print('SECRETARY_GROUP_REANCHORED' if row else 'SECRETARY_GROUP_REANCHOR_SKIPPED', flush=True)
+    return bool(row)
 
 
 def pinned_anchor(c):

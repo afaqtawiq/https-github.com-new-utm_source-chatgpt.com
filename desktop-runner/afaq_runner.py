@@ -708,6 +708,15 @@ class Task:
                         sum(r.get('id') not in before for r in final_rows), len(candidates), exact,
                         sum(bool(r.get('collapsed')) for r in candidates)), False)
                 raise ValueError('كتبت الرسالة لكن تعذّر تأكيد ظهورها في القروب؛ تحقّق قبل إعادة الإرسال.')
+        if secretary and anchor:
+            # Owner 25 Dec 2026: the confirmed post itself becomes the next proof (found only after the previous proof
+            # was found in this same open chat), so the proof never drifts out of reach.
+            mine = [r for r in self.wa_new_outgoing(before, page.evaluate(self.WA_ROWS_JS) or [])
+                    if not r.get('collapsed') and self.wa_normalize(r.get('text')) in self.wa_expected(lines)]
+            if len(mine) == 1:
+                body = ' '.join(str(mine[0].get('text') or '').split())
+                self.result_data = {'reanchor': 'anchor:' + hashlib.sha256(str(mine[0]['id']).encode()).hexdigest()
+                                    + ':' + hashlib.sha256(body.encode()).hexdigest(), 'previous': anchor}
         self.step('✍️ كتبت رسالة المكتب في القروب')
         return True
 
@@ -799,8 +808,12 @@ class Task:
             return False
         matching = [r for r in rows if r.get('id') and
                     hashlib.sha256(str(r['id']).encode()).hexdigest() == match[1]]
-        return (len(matching) == 1 and not matching[0].get('collapsed') and
-                hashlib.sha256(str(matching[0].get('text') or '').strip().encode()).hexdigest() == match[2])
+        if len(matching) != 1 or matching[0].get('collapsed'):
+            return False
+        text = str(matching[0].get('text') or '')
+        # 25 Dec 2026: the proof moves to the office's own latest post, hashed in the normalized form.
+        return match[2] in (hashlib.sha256(text.strip().encode()).hexdigest(),
+                            hashlib.sha256(' '.join(text.split()).encode()).hexdigest())
 
     WA_HISTORY_SCROLL_JS = r"""(direction) => {
       const main = document.querySelector('#main');
@@ -851,7 +864,8 @@ class Task:
             return None, set()
         moved = False
         try:
-            for _ in range(14):
+            # 25 Dec 2026: 14 pages lost the proof after one busy day (every secretary post failed for 2 days).
+            for _ in range(60):
                 if header() != group:
                     return None, set()
                 if not page.evaluate(self.WA_HISTORY_SCROLL_JS, 'older'):
@@ -3268,6 +3282,8 @@ def run_one(api, got, context):
     status, result = 'failed', {}
     try:
         status = 'done' if task.run() else 'failed'
+        if status == 'done' and isinstance(getattr(task, 'result_data', None), dict):
+            result = dict(task.result_data)
     except Stop:
         status, result = 'stopped', {'note': 'أوقفت'}
     except Exception as exc:
