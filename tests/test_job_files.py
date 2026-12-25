@@ -267,3 +267,15 @@ def test_attach_team_documents_photos_become_pdf(monkeypatch):
         job = c.execute("SELECT id FROM job_files WHERE status='open'").fetchone()
         rows = j.attachments(c, job['id'])
     assert len(rows) == 2 and all(bytes(r['data']).startswith(b'%PDF') for r in rows)
+
+
+def test_amount_raw_fits_the_ledger_limit_with_many_long_items():
+    """25 Dec 2026: Mada's invoice #4 (6 long items) could not be closed — source_amount_raw is limited to 200."""
+    items = [{'label': 'رسوم موانئ دبي العالمية وتخزين الحاويات الفارغة والممتلئة رقم ' + str(n), 'amount': '1000.00',
+              'kind': 'disbursement'} for n in range(6)] + [{'label': 'تخليص', 'amount': '1000', 'kind': 'service'}]
+    t = j.totals(items)
+    detail = ' + '.join(f"{i['label']} {i['amount']}" for i in items)
+    raw = j._amount_raw(t, detail)
+    assert len(raw) <= 200 and raw.startswith(format(t['total'], 'f') + ' SAR') and 'VAT' in raw
+    short = [{'label': 'تخليص', 'amount': '300', 'kind': 'service'}]
+    assert 'تخليص 300' in j._amount_raw(j.totals(short), 'تخليص 300')
