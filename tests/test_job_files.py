@@ -44,8 +44,9 @@ def test_close_creates_one_claim_and_send_code(monkeypatch):
     out = j.close('مواقيد', 1, lambda action: 'AB12CD')
     assert 'نفذ AB12CD' in out and forms[0]['amount'] == '514.83' and forms[0]['kind'] == 'claim'
     assert '/office/invoices/' in out and '/finance/documents/99' in out
-    again = j.close('مواقيد', 1, lambda action: 'SHOULDNOT')
-    assert 'سبق تجهيزها' in again and '/finance/documents/99' in again and len(forms) == 1
+    again = j.close('مواقيد', 1, lambda action: 'RESEND1')
+    # 25 Dec 2026: a closed claim whose first send found no group can be sent again (new code, no new claim).
+    assert 'سبق تجهيزها' in again and '/finance/documents/99' in again and len(forms) == 1 and 'نفذ RESEND1' in again
     assert 'لا توجد فاتورة مفتوحة' in j.show('')
 
 

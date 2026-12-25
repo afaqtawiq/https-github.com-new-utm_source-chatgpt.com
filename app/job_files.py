@@ -89,10 +89,17 @@ def _closed_text(job, items):
             + _lines(job, items).replace('فاتورة مفتوحة', 'مطالبة مقفلة', 1) + '\n' + _closed_links(job))
 
 
-def _closed_or_which(c, hint, open_rows):
+def _send_line(job, make_code):
+    code = make_code({'tool': 'job_claim_send', 'job': job['id']}) if make_code else None
+    return (f'\nلإرسال المطالبة PDF في قروب {job["customer"]} اكتب: نفذ {code}' if code and len(str(code)) <= 8
+            else ('\n' + str(code) if code else ''))
+
+
+def _closed_or_which(c, hint, open_rows, make_code=None):
     closed, matches = find_closed(c, hint)
     if closed:
-        return _closed_text(closed, _items(c, closed['id']))
+        # Owner 25 Dec 2026: the first «نفذ» found no group; a closed claim must be sendable again with a new code.
+        return _closed_text(closed, _items(c, closed['id'])) + _send_line(closed, make_code)
     if matches:
         return 'توجد عدة مطالبات مقفلة مطابقة؛ حددي رقم المطالبة: ' + '، '.join(f"#{r['id']} ({r['ref'] or r['customer']})" for r in matches[:8])
     return _which(open_rows)
@@ -407,14 +414,14 @@ def close(hint, actor_id, make_code):
     with db() as c:
         job, rows = find(c, hint)
         if not job:
-            return _closed_or_which(c, hint, rows)
+            return _closed_or_which(c, hint, rows, make_code)
         party = contract_customer(job['customer'])
         if party and not str(job.get('note') or '').startswith(EXCEPTION):
             return f'⛔ {party} {CONTRACT_HINT} لم تُقفل الفاتورة ولم يُنشأ قيد.'
         if job['ref']:
             existing = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL AND lower(trim(customer))=lower(trim(%s)) AND ref=%s ORDER BY id DESC LIMIT 1", (job['customer'], job['ref'])).fetchone()
             if existing:
-                return _closed_text(existing, _items(c, existing['id']))
+                return _closed_text(existing, _items(c, existing['id'])) + _send_line(existing, make_code)
         items = _items(c, job['id'])
         if not items:
             return 'الفاتورة مفتوحة بلا بنود؛ أضيفي المدفوعات والخدمات المثبتة أولًا، ثم أصدري المطالبة. لم يُنشأ قيد.'
