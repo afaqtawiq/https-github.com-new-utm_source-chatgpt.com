@@ -7,7 +7,7 @@ from app import fasah_declaration as fd
 
 SHEET = {'customs': 'ميناء الملك عبد الله', 'importer': 'شركة الحياة الاستثمارية', 'invoice_number': '2022-2806',
          'invoice_total': '224,000.00', 'currency': 'aed', 'exporter': 'اي ام اي للانظمة المائية ذ م م',
-         'description': 'فلتر مياه'}
+         'description': 'فلتر مياه', 'carrier': 'MSC', 'bill_of_lading': 'MEDU1234567', 'bill_date': '16/12/2026'}
 
 
 def test_entry_sheet_port_names_map_to_fasah_codes_and_cif_default():
@@ -101,3 +101,67 @@ def test_charcoal_needs_no_saber_items_from_invoice():
     items, err = fd.exempt_item({'goods': 'charcoal'}, 'فحم')
     assert 'مستثناة من سابر' in err and 'goods_value' in err
     assert fd.exempt_item({'goods': 'LED lamps'}, 'لمبات') is None
+
+
+AIR = {'customs': 'مطار الملك خالد', 'importer': 'شركة علي شار للمقاولات', 'invoice_type': 'EXW', 'invoice_number': 'F5723-2026-02',
+       'invoice_total': '80,001.78', 'currency': 'eur', 'exporter': 'SERIMAX SAS', 'description': 'قطع غيار معدات لحام',
+       'delivery_order': '85848726', 'manifest': '199876', 'manifest_year': '2026', 'freight': '1,182.96'}
+
+
+def test_air_declaration_links_delivery_order_and_customs_manifest():
+    params, err = fd.plan(AIR)
+    assert err is None and params['customs'] == '23'
+    assert params['transport'] == {'mode': 'do', 'do': '85848726', 'manifest': '199876', 'year': '2026', 'sub': False}
+    assert params['invoice']['type'] == 'X-FACTORY' and params['invoice']['freight'] == '1182.96'
+    no_manifest = dict(AIR, manifest='')
+    params, err = fd.plan(no_manifest)
+    assert params is None and 'مانيفست الجمارك' in err and 'سال' in err
+    head, err = ar._clean_declaration(dict(fd.plan(AIR)[0], attachments=[]))
+    assert err is None and head['transport']['mode'] == 'do' and head['invoice']['freight'] == '1182.96'
+
+
+def test_sea_declaration_needs_carrier_bill_and_date_or_manifest():
+    base = {k: v for k, v in SHEET.items() if k not in ('carrier', 'bill_of_lading', 'bill_date')}
+    params, err = fd.plan(base)
+    assert params is None and 'شركة النقل' in err
+    params, err = fd.plan(dict(base, bill_of_lading='MEDU1234567', carrier='MSC', bill_date='2026-12-16'))
+    assert err is None and params['transport'] == {'mode': 'bill', 'bill': 'MEDU1234567', 'carrier': 'MSC', 'date': '16-12-2026'}
+    params, err = fd.plan(dict(base, manifest='123456', manifest_year='2026'))
+    assert err is None and params['transport']['mode'] == 'bill' and params['transport']['manifest'] == '123456'
+    assert fd.plan(dict(base, bill_link='later'))[0]['transport']['mode'] == 'none'
+
+
+def test_land_and_named_offices():
+    params, err = fd.plan(dict(SHEET, customs='البطحاء'))
+    assert err is None and params['customs'] == '31' and params['transport']['mode'] == 'none'
+    params, err = fd.plan(dict(SHEET, customs='ميناء جده الاسلامي'))
+    assert err is None and params['customs'] == 'ميناء جده الاسلامي'
+    head, err = ar._clean_declaration(dict(params, attachments=[]))
+    assert err is None and head['customs'] == 'ميناء جده الاسلامي'
+
+
+def test_invoice_lines_keep_only_this_shipment_with_invoice_quantities():
+    from app import fasah_items as fi
+    items = [{'o': 'CHINA', 'h': '8421', 'd': 'فلتر', 'q': 500, 'v': 5000.0, 'i': 0, 'model': 'AB-100', 'g': 1, 'c': 1},
+             {'o': 'CHINA', 'h': '8421', 'd': 'فلتر', 'q': 300, 'v': 3000.0, 'i': 1, 'model': 'AB-200', 'g': 1, 'c': 1},
+             {'o': 'CHINA', 'h': '8481', 'd': 'محبس', 'q': 80, 'v': 800.0, 'i': 0, 'model': 'V9', 'g': 1, 'c': 1}]
+    out, notes = fi.apply_invoice(items, 'AB-200 | 120 | 1200\nV9 | 80 | 800', total_gross='100', total_cartons='10')
+    assert [(x['model'], x['q'], x['v'], x['i']) for x in out] == [('AB-200', 120, 1200.0, 1), ('V9', 80, 800.0, 0)]
+    assert round(sum(x['g'] for x in out), 3) == 100 and sum(x['c'] for x in out) == 10
+    assert any('AB-200' in n for n in notes)
+    out, notes = fi.apply_invoice(items, 'ZZ | 1 | 1')
+    assert out == [] and 'ZZ' in notes[0]
+
+
+def test_runner_sets_invoice_quantity_after_saber_link_and_links_step2():
+    import pathlib
+    src = (pathlib.Path(__file__).resolve().parents[1] / 'desktop-runner' / 'afaq_runner.py').read_text(encoding='utf-8')
+    assert 'it.itemQunitity = q; it.internationalQuantity = q;' in src
+    body = src[src.index('def fd_transport'):src.index('def fd_close_modal')]
+    assert 'رقم مانيفست الجمارك' in body and 'إضافة بوليصة شحن' in body and "'تقديم" not in body
+    copy = src[src.index('def do_fasah_copy'):src.index('def find_row')]
+    assert 'إنشاء نسخة' in copy and 'تقديم' not in copy.replace('«تقديم»', '') and 'إلغاء البيان' not in copy.replace('«إلغاء البيان»', '')
+
+
+def test_copy_task_validates_number():
+    assert ar.KINDS.get('fasah_copy')

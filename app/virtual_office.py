@@ -113,7 +113,7 @@ DEPARTMENTS = {
                  'وأنت تكمّل ما يخصك: البند، نوع البيان، المستندات الناقصة من العميل، وتقديم البيان قبل الوصول بـ48 ساعة.'),
         'tools': ('saber_certificate', 'tariff', 'import_requirements', 'saber_exemptions', 'clearance_expert', 'zatca_rules', 'port_storage', 'customs_question', 'update_declaration', 'shipment_status', 'add_shipment', 'fasah_tracking',
                   'fasah_importer_phone', 'fasah_authorizations', 'open_fasah', 'fasah_containers', 'runner_task', 'runner_status', 'runner_stop',
-                  'runner_deny', 'fasah_billing', 'fasah_fill', 'fasah_items', 'fasah_declaration', 'team_documents'),
+                  'runner_deny', 'fasah_billing', 'fasah_fill', 'fasah_items', 'fasah_declaration', 'fasah_copy', 'team_documents'),
         'actions': (('🖥️ افتح فسح على جهاز آفاق طويق', 'افتح فسح على جهاز آفاق طويق، وأنا أدخل معلومات الدخول'),
                     ('⌨️ أدخل بيانات البيان في فسح (بدون تقديم)', 'أدخل بيانات آخر معاملة في مساحة فسح في شاشة البيان الجديد، بدون تقديم'),
                     ('📋 سجّل كشوفات سلة الرحائب من فسح', 'سجل حسابات سلة الرحائب من فسح'),

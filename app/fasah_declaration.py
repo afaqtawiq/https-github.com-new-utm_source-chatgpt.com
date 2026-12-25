@@ -10,14 +10,20 @@ SABER certificate is not uploaded (owner's rule). Everything stays a draft: «ت
 """
 import base64
 import re
+import time
 
 from app import fasah_items
 from app import saber_certificate as sc
 
-PORTS = {  # FASAH customs codes the team uses (owner-checked 16 Dec 2026)
+PORTS = {  # FASAH customs codes the team uses (owner-checked 16 Dec 2026; airports read from FASAH 25 Dec 2026)
     'البطحاء': '31', 'الملك عبد الله': '75', 'الملك عبدالله': '75', 'رابغ': '96',
+    'مطار الملك خالد': '23', 'الملك خالد': '23', 'مطار الملك عبدالعزيز': '11', 'مطار الملك عبد العزيز': '11',
 }
+AIRPORTS = {'23', '11', '12', '13'}  # an air declaration is linked by its delivery order + customs manifest, not a B/L
+LAND = {'31'}                        # a land declaration has no B/L step (vehicle movement)
 INVOICE_TYPES = ('X-FACTORY', 'FOB', 'C&I', 'C&F', 'CIF')
+INVOICE_ALIASES = {'EXW': 'X-FACTORY', 'EXWORKS': 'X-FACTORY', 'EXFACTORY': 'X-FACTORY', 'CFR': 'C&F', 'CNF': 'C&F',
+                   'CANDF': 'C&F', 'CIP': 'CIF', 'FCA': 'FOB'}
 UNSAFE = r'[_\'`$;<>\[\]{}|^~]'
 
 
@@ -73,12 +79,15 @@ def plan(a):
     missing = []
     port = str(a.get('customs') or '').strip()
     code = re.sub(r'\D', '', port) or next((v for k, v in PORTS.items() if k in port), '')
+    if not code and re.search(r'ميناء|مطار|جمرك|منفذ', port):  # any other customs office: the work computer picks it by its Arabic name
+        code = re.sub(UNSAFE, '', port)[:60]
     if not code:
-        missing.append('رمز الجمرك (مثل 75 لميناء الملك عبد الله)')
+        missing.append('رمز الجمرك (مثل 75 لميناء الملك عبد الله، 23 لمطار الملك خالد) أو اسمه كما في فسح')
     importer = re.sub(r'\s+', ' ', str(a.get('importer') or '')).strip()
     if not importer:
         missing.append('اسم المستورد بالعربي كما في التفويض')
-    inv_type = str(a.get('invoice_type') or 'CIF').upper().replace(' ', '')
+    raw_type = re.sub(r'[\s\-_.]', '', str(a.get('invoice_type') or 'CIF').upper())
+    inv_type = INVOICE_ALIASES.get(raw_type, 'X-FACTORY' if raw_type == 'XFACTORY' else raw_type)
     if inv_type not in INVOICE_TYPES:
         missing.append('نوع الفاتورة (' + ' / '.join(INVOICE_TYPES) + ')')
     number = str(a.get('invoice_number') or '').strip()
@@ -91,10 +100,64 @@ def plan(a):
             missing.append(label)
     if missing:
         return None, 'ناقص في ورقة الإدخال: ' + '، '.join(missing)
+    transport, err = transport_plan(a, code)
+    if err:
+        return None, err
     auth = re.sub(r'\D', '', str(a.get('authorization') or ''))
-    return {'customs': code, 'importer': importer, 'auth': auth,
+    charges = {k: f'{_number(a.get(k)):.2f}' for k in ('freight', 'insurance') if _number(a.get(k)) > 0}
+    return {'customs': code, 'importer': importer, 'auth': auth, 'transport': transport,
             'invoice': {'type': inv_type, 'number': number[:40], 'total': total, 'currency': currency,
-                        'exporter': exporter[:120]}}, None
+                        'exporter': exporter[:120], **charges}}, None
+
+
+def _date(value):
+    """dd-mm-yyyy (FASAH's date box) from 16/12/2026, 2026-12-16, 16.12.2026 …; '' when unreadable."""
+    t = str(value or '').translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
+    m = re.search(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})', t)
+    if m:
+        y, mo, d = m.groups()
+    else:
+        m = re.search(r'(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})', t)
+        if not m:
+            return ''
+        d, mo, y = m.groups()
+    if not (1 <= int(d) <= 31 and 1 <= int(mo) <= 12):
+        return ''
+    return f'{int(d):02d}-{int(mo):02d}-{y}'
+
+
+def transport_plan(a, code):
+    """How step 2 («تفاصيل بوليصة الشحن») is linked (owner, 25 Dec 2026: «لازم نأهل فيصل للادخال تماما»):
+    air → the delivery order + the 6-digit customs manifest + year (tab «إذن التسليم»; e.g. KKIA 3145305: DO 95859783,
+    manifest 198543); sea → the B/L by carrier + B/L number + date, or by manifest number + year; land (البطحاء) →
+    nothing (vehicle movement). Returns (params, None) or (None, what is missing in Arabic)."""
+    if str(a.get('bill_link') or '').strip().lower() in ('later', 'لاحقا', 'لاحقًا', 'بعدين'):
+        return {'mode': 'none', 'later': True}, None
+    do = re.sub(r'\D', '', str(a.get('delivery_order') or ''))
+    manifest = re.sub(r'\D', '', str(a.get('manifest') or ''))
+    year = re.sub(r'\D', '', str(a.get('manifest_year') or ''))[:4] or time.strftime('%Y')
+    if code in LAND and not do:
+        return {'mode': 'none'}, None
+    if do or code in AIRPORTS:
+        missing = [label for label, v in (('رقم إذن التسليم delivery_order', do), ('رقم مانيفست الجمارك manifest (6 أرقام عادة، مكتوب على إذن التسليم)', manifest)) if not v]
+        if missing:
+            return None, ('البيان الجوي ينربط من تبويب «إذن التسليم» — ناقص: ' + '، '.join(missing)
+                          + '. رقم المرجع في تتبع سال ليس مانيفست الجمارك.')
+        return {'mode': 'do', 'do': do[:12], 'manifest': manifest[:10], 'year': year,
+                'sub': str(a.get('delivery_order_type') or '').strip() in ('فرعي', 'sub', 'house', 'House')}, None
+    bill = re.sub(r'[^A-Za-z0-9]', '', str(a.get('bill_of_lading') or '')).upper()
+    carrier = re.sub(UNSAFE, '', str(a.get('carrier') or '')).strip()[:60]
+    bdate = _date(a.get('bill_date'))
+    if manifest:
+        return {'mode': 'bill', 'manifest': manifest[:10], 'year': year, 'bill': bill[:30], 'carrier': carrier}, None
+    if bill and carrier and bdate:
+        return {'mode': 'bill', 'bill': bill[:30], 'carrier': carrier, 'date': bdate}, None
+    if bill or carrier:
+        missing = [label for label, v in (('شركة النقل carrier (رمزها أو اسمها في فسح)', carrier), ('رقم البوليصة bill_of_lading', bill),
+                                          ('تاريخ البوليصة bill_date', bdate)) if not v]
+        return None, 'ربط البوليصة البحرية في فسح ناقص: ' + '، '.join(missing) + ' — أو أعطني رقم المانيفست manifest والسنة.'
+    return None, ('خطوة البوليصة: البيان البحري يحتاج شركة النقل + رقم البوليصة + تاريخها (أو رقم المانيفست والسنة). '
+                  'لو بري اكتب الجمرك 31.')
 
 
 def _number(value):
@@ -152,9 +215,25 @@ def start(a, actor=''):
         cert_no = sc.parse(sc.pdf_pages(data, max_pages=3, max_mb=40)).get('number') or ''
         lines.append(fasah_items.summary(items, cert_no))
         lines += ['⚠️ ' + n for n in notes]
-    storage = str(a.get('storage') or 'جدة').strip()
-    params.update({'items': items, 'saber': cert_no, 'desc': desc,
+    if items and a.get('invoice_items') and not exempt:  # one SABER certificate for several shipments: this invoice only
+        items, notes = fasah_items.apply_invoice(items, a.get('invoice_items'), a.get('gross'), a.get('packages'))
+        lines += ['⚠️ ' + n for n in notes]
+        if not items:
+            return '\n'.join(lines) + '\nما طابقت ولا صنف من الفاتورة مع موديلات شهادة سابر — راجع invoice_items.'
+        lines.append('🧮 حسب الفاتورة: ' + fasah_items.summary(items, cert_no))
+    qty_mode = 'saber' if str(a.get('quantity_rule') or '').strip().lower() in ('saber', 'سابر') else 'invoice'
+    storage = str(a.get('storage') or ('الرياض' if params['customs'] == '23' else 'جدة')).strip()
+    params.update({'items': items, 'saber': cert_no, 'desc': desc, 'qty_mode': qty_mode,
                    'storage': fasah_items.STORAGE.get(storage, storage if storage.startswith('https://www.google.com/maps/') else fasah_items.STORAGE['جدة'])})
+    tr = params['transport']
+    lines.append({'do': lambda: f"🛬 الربط: إذن التسليم {tr['do']} + مانيفست الجمارك {tr['manifest']}/{tr['year']}",
+                  'bill': lambda: '🚢 الربط: البوليصة ' + (f"بالمانيفست {tr['manifest']}/{tr['year']}" if tr.get('manifest') else
+                                                          f"{tr['bill']} — {tr['carrier']} — {tr['date']}"),
+                  'none': lambda: '🚛 بري: بدون ربط بوليصة' if not tr.get('later') else '⏳ ربط البوليصة/الإذن لاحقًا'}[tr['mode']]())
+    if inv.get('freight') or inv.get('insurance'):
+        lines.append('💶 تكاليف على الفاتورة: ' + '، '.join(f'{lbl} {inv[k]} {inv["currency"]}' for k, lbl in (('freight', 'الشحن'), ('insurance', 'التأمين')) if inv.get(k)))
+    if qty_mode == 'saber':
+        lines.append('📏 الكميات: حسب رصيد شهادة سابر (بطلبك)')
     # documents to archive
     docs = recent_pdfs()
     attachments = []

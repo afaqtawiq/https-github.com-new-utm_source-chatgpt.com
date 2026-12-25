@@ -207,7 +207,7 @@ TOOLS = [
         'vat_number': {'type': 'string'}, 'username': {'type': 'string'}}}},
     {'name': 'team_documents', 'description': 'Manager only. List EVERY file any team member (the owner included) sent to the agent WhatsApp or uploaded in the last 3 days — numbered (#id), with its type read from its content (شهادة سابر، فاتورة، بوليصة شحن، بيان جمركي/تصدير، قائمة تعبئة …), name, size and time. WhatsApp files have no name: use this, then ask_document with doc_id to read each one. Use first for «المستندات وصلت» «أرسلت لك مستندات الشحنة».',
      'input_schema': {'type': 'object', 'properties': {}}},
-    {'name': 'fasah_declaration', 'description': 'Manager only. CREATE A WHOLE NEW FASAH IMPORT DECLARATION on the work computer as a DRAFT (never submitted, never paid) from your entry sheet: page 1 (customs code, import declaration, bank collection, Saudi Arabia, the importer\'s newest broker authorization found by the importer\'s ARABIC name), the invoice (type CIF unless told otherwise, number, currency code, total, exporter as registered in FASAH — often the Arabic name written on the export declaration), the items from the SABER shipment certificate sent in the last 3 days — EXCEPT office-exempt goods (charcoal of any kind, see saber_exemptions): those need NO SABER, the single item comes from the invoice (goods, hs, quantity, goods_value, gross, packages, origin) — never ask for SABER for them — and archiving: the commercial invoice on its invoice row and the bill of lading — or the export declaration of a land shipment — on page 1. The SABER certificate is not uploaded. Read the documents first (ask_document) and fill every field yourself; customs codes: البطحاء 31، ميناء الملك عبد الله 75، ميناء رابغ 96. bill_of_lading = the B/L number or, for land, the export declaration number (used to find that PDF). Use for «دخّل البيان في فسح» «اعمل البيان كامل».',
+    {'name': 'fasah_declaration', 'description': 'Manager only. CREATE A WHOLE NEW FASAH IMPORT DECLARATION on the work computer as a DRAFT (never submitted, never paid) from your entry sheet: page 1 (customs code, import declaration, bank collection, Saudi Arabia, the importer\'s newest broker authorization found by the importer\'s ARABIC name), the invoice (type CIF unless told otherwise, number, currency code, total, exporter as registered in FASAH — often the Arabic name written on the export declaration), the items from the SABER shipment certificate sent in the last 3 days — EXCEPT office-exempt goods (charcoal of any kind, see saber_exemptions): those need NO SABER, the single item comes from the invoice (goods, hs, quantity, goods_value, gross, packages, origin) — never ask for SABER for them — and archiving: the commercial invoice on its invoice row and the bill of lading — or the export declaration of a land shipment — on page 1. The SABER certificate is not uploaded. Read the documents first (ask_document) and fill every field yourself; customs codes: البطحاء 31، ميناء الملك عبد الله 75، ميناء رابغ 96، مطار الملك خالد 23، مطار الملك عبدالعزيز 11 — any other office: write its Arabic name as in FASAH (e.g. ميناء جده الاسلامي). bill_of_lading = the B/L / air waybill number or, for land, the export declaration number (used to find that PDF). STEP 2 LINK (required except land 31): AIR → delivery_order + manifest = the 6-digit CUSTOMS manifest written on the delivery order (NOT the SAL tracking reference) + manifest_year; SEA → carrier (FASAH code or name, e.g. 176 / MSC) + bill_of_lading + bill_date, or manifest + manifest_year; bill_link=later only when the manager says to link later. invoice_type EXW = X-FACTORY; for EXW/FOB invoices put the freight (and insurance) from the B/L / AWB in freight / insurance. QUANTITIES = the invoice quantities: when one SABER certificate covers several shipments, put this invoice\'s lines in invoice_items («MODEL | quantity | value» per line) so only those items are entered; quantity_rule=saber only when the manager says to store on the SABER balance. Use for «دخّل البيان في فسح» «اعمل البيان كامل».',
      'input_schema': {'type': 'object', 'properties': {'customs': {'type': 'string'}, 'importer': {'type': 'string'}, 'authorization': {'type': 'string'},
                       'invoice_type': {'type': 'string'}, 'invoice_number': {'type': 'string'}, 'invoice_total': {'type': 'string'}, 'currency': {'type': 'string'},
                       'exporter': {'type': 'string'}, 'description': {'type': 'string'}, 'gross': {'type': 'string'}, 'packages': {'type': 'string'},
@@ -218,8 +218,21 @@ TOOLS = [
                       'origin': {'type': 'string', 'description': 'country of origin, Arabic (e.g. فيتنام)'},
                       'invoice_doc': {'type': 'string', 'description': '#id of the commercial invoice (team_documents)'},
                       'bill_doc': {'type': 'string', 'description': '#id of the bill of lading / export declaration'},
-                      'saber_doc': {'type': 'string', 'description': '#id of the SABER shipment certificate'}},
+                      'saber_doc': {'type': 'string', 'description': '#id of the SABER shipment certificate'},
+                      'delivery_order': {'type': 'string', 'description': 'air: delivery order number (8 digits)'},
+                      'delivery_order_type': {'type': 'string', 'enum': ['رئيسي', 'فرعي'], 'description': 'master (default) or house DO'},
+                      'manifest': {'type': 'string', 'description': 'customs manifest number (air: 6 digits on the DO)'},
+                      'manifest_year': {'type': 'string'},
+                      'carrier': {'type': 'string', 'description': 'sea: shipping line as in FASAH (code like 176 or name)'},
+                      'bill_date': {'type': 'string', 'description': 'B/L date, e.g. 16/12/2026'},
+                      'bill_link': {'type': 'string', 'enum': ['later'], 'description': 'only when the manager says link the B/L/DO later'},
+                      'freight': {'type': 'string', 'description': 'freight amount in the invoice currency (EXW/FOB)'},
+                      'insurance': {'type': 'string'},
+                      'invoice_items': {'type': 'string', 'description': 'this invoice\'s lines «MODEL | quantity | value», one per line — only when the SABER certificate covers more than this invoice'},
+                      'quantity_rule': {'type': 'string', 'enum': ['invoice', 'saber']}},
                       'required': ['customs', 'importer', 'invoice_number', 'invoice_total', 'currency', 'exporter', 'description']}},
+    {'name': 'fasah_copy', 'description': 'Manager only. COPY AN EARLIER FASAH IMPORT DECLARATION into a new draft on the work computer («إنشاء نسخة» → نعم): same page 1 (customs, importer, authorization). Use when the manager says «انسخ البيان السابق» (e.g. مواقيد). number = the earlier declaration number (or its 14-digit reference). Never submits.',
+     'input_schema': {'type': 'object', 'properties': {'number': {'type': 'string'}}, 'required': ['number']}},
     {'name': 'fasah_items', 'description': 'Manager only. ENTER THE ITEMS of the FASAH declaration draft the broker opened on the work computer («الفواتير و الأصناف», invoice already saved), one item per SABER product certificate («الأصناف حسب شهادات سابر»): reads the SABER shipment certificate PDF sent in the last 3 days (name = part of its file name, optional), takes HS, quantity, value and origin from it, spreads the total gross weight and packages over the items by value, then the work computer uploads 10 items at a time with FASAH multi-items Excel, links each to its SABER product, sets the storage location and the item attestations and SAVES each batch into the draft. Never submits («تقديم») and never pays. description = the goods description for every item (e.g. «ألعاب أطفال»); gross = total gross weight kg; packages = total cartons; storage = city (جدة default); start = item number to continue from after a FASAH session ended. Use for «دخّل الأصناف في فسح حسب سابر» «كمّل الأصناف من 51».',
      'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'description': {'type': 'string'}, 'gross': {'type': 'string'},
                                                        'packages': {'type': 'string'}, 'storage': {'type': 'string'}, 'start': {'type': 'string'}}}},
@@ -1906,6 +1919,14 @@ def tool_team_documents(c, a):
         return 'قائمة ملفات الفريق للمدير فقط.'
     from app import fasah_declaration
     return fasah_declaration.team_documents_text()
+
+
+def tool_fasah_copy(c, a):
+    if not _member().get('manager'):
+        return 'نسخ البيان في فسح للمدير فقط.'
+    from app import agent_runner
+    tid, msg = agent_runner.create_task('fasah_copy', {'number': re.sub(r'\D', '', str(a.get('number') or ''))}, _member().get('name') or 'فيصل')
+    return msg if tid else (msg or 'تعذر إنشاء مهمة النسخ.')
 
 
 def tool_fasah_declaration(c, a):

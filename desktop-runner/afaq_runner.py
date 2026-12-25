@@ -124,7 +124,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-25b'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-25c'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -2055,10 +2055,15 @@ class Task:
   const me = items[k]; const raw = me.i;
   const adj = raw - done.filter(q => items[q] && items[q].h === me.h && items[q].i < raw).length;
   const fits = o => o && o.innerText.trim().endsWith(' - ' + me.q);
-  let idx = fits(opts[adj]) ? adj : (fits(opts[raw]) ? raw : -1);
-  if (idx < 0) return 'qtymismatch ' + (opts[adj] ? opts[adj].innerText.trim() : '?') + ' vs ' + me.q;
+  // Owner (Dec 2026): the quantity is the INVOICE quantity, even when the SABER balance differs (one certificate for
+  // several shipments); «خزنها على كمية شهادة سابر» (qty_mode saber) keeps the SABER balance when it is smaller.
+  let idx = fits(opts[adj]) ? adj : (fits(opts[raw]) ? raw : (opts[adj] ? adj : (opts[raw] ? raw : -1)));
+  if (idx < 0) return 'noopt ' + opts.length + ' vs #' + adj;
   const o = opts[idx]; otext = o.innerText.trim();
-  o.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); o.click(); await S(700);
+  o.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); o.click(); await S(900);
+  const bal = parseFloat((otext.match(/-\s*([\d.]+)\s*$/) || [])[1]);
+  let q = me.q; if (cfg.qty_mode === 'saber' && bal > 0 && bal < q) q = bal;
+  it.itemQunitity = q; it.internationalQuantity = q;
   }
   if (cfg.storage) it.warehouseLocationInfo = { locationURL: cfg.storage };
   if (cfg.desc) it.goodsDesc = cfg.desc;
@@ -2197,6 +2202,21 @@ class Task:
       fd.day = (d) => { const m = fd.modal(); const c = m && [...m.querySelectorAll('span,div,td,button')].find(e => e.childElementCount === 0 && vis(e) && e.textContent.trim() === String(d)); if (c) c.click(); return !!c; };
       fd.files = () => { const m = fd.modal(); return m ? [...m.querySelectorAll('table tbody tr')].map(r => r.innerText.replace(/\s+/g, ' ').trim()) : []; };
       fd.fileInput = (key) => { const m = fd.modal(); return fd.mark(m && m.querySelector('input[type=file]'), key); };
+      fd.tab = (name) => { const t = [...document.querySelectorAll('main [role=tab], main .nav-link, main button, main a')].find(e => vis(e) && e.innerText.trim() === name); if (t) t.click(); return !!t; };
+      fd.rows = () => { const m = fd.modal(); return m ? [...m.querySelectorAll('table tbody tr')].filter(vis).map(r => r.innerText.replace(/\s+/g, ' ').trim()).filter(t => t && !/لا يوجد بيانات/.test(t)) : []; };
+      fd.checkRows = () => { const m = fd.modal(); let n = 0; if (m) [...m.querySelectorAll('table tbody tr')].filter(vis).forEach(r => { const c = r.querySelector('input[type=checkbox],input[type=radio]'); if (c && !c.checked) { c.click(); n++; } else if (c) n++; }); return n; };
+      fd.modalBtns = () => { const m = fd.modal(); return m ? [...m.querySelectorAll('button')].filter(vis).map(b => b.innerText.trim()).filter(Boolean) : []; };
+      fd.option = (pred) => { const m = fd.modal() || document; const o = [...m.querySelectorAll('.vs__dropdown-option, [role=option], li.autocomplete-result')].filter(vis); const hit = o.find(x => pred(x.textContent.trim())); if (hit) { hit.dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); hit.click(); } return hit ? hit.textContent.trim() : null; };
+      fd.optionTexts = () => { const m = fd.modal() || document; return [...m.querySelectorAll('.vs__dropdown-option, [role=option], li.autocomplete-result')].filter(vis).map(x => x.textContent.trim()); };
+      fd.nearRe = (re, inModal, key) => {
+        const rx = new RegExp(re); const l = [...fd.root(inModal).querySelectorAll('label')].find(x => vis(x) && rx.test(x.innerText));
+        let p = l; for (let k = 0; p && k < 5; k++) { p = p.parentElement; const i = p && [...p.querySelectorAll('input,textarea')].find(i => vis(i) && i.type !== 'checkbox' && i.type !== 'radio'); if (i) return fd.mark(i, key); }
+        return '';
+      };
+      fd.radioIn = (label) => { const m = fd.modal(); const l = m && [...m.querySelectorAll('label')].find(x => vis(x) && x.innerText.trim() === label); if (!l) return false; const i = l.querySelector('input') || document.getElementById(l.htmlFor) || (l.parentElement && l.parentElement.querySelector('input[type=radio]')); (i || l).click(); return true; };
+      fd.setVal = (a) => { const el = document.querySelector('[data-afq="' + a[0] + '"]'); if (!el) return false; let p = Object.getPrototypeOf(el), d; while (p && !(d = Object.getOwnPropertyDescriptor(p, 'value'))) p = Object.getPrototypeOf(p); d.set.call(el, a[1]); el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); el.dispatchEvent(new Event('blur', {bubbles: true})); return el.value === a[1]; };
+      fd.checkRow = (text) => { const m = fd.modal(); const r = m && [...m.querySelectorAll('table tbody tr')].filter(vis).find(t => t.innerText.replace(/\s+/g, '').includes(text)); const c = r && r.querySelector('input[type=checkbox],input[type=radio]'); if (c && !c.checked) c.click(); return !!c; };
+      fd.count = (re) => { const m = (fd.text().match(new RegExp(re)) || [])[1]; return m ? +m : -1; };
       window.__fd = fd; return true;
     }"""
 
@@ -2281,6 +2301,91 @@ class Task:
                 return True
         raise ValueError(f'لم يُحفظ المرفق {att["name"]}')
 
+    def fd_transport(self, page, tr):
+        """Step 2 «تفاصيل بوليصة الشحن»: link the delivery order (air: DO + 6-digit customs manifest + year, e.g. KKIA
+        3145305 = DO 95859783 / manifest 198543 / 2026) or the B/L (sea: carrier + number + date, or manifest + year)."""
+        mode = tr.get('mode') or 'none'
+        if mode == 'none':
+            return 'خطوة البوليصة: بدون ربط' + (' (لاحقًا)' if tr.get('later') else ' (بري)')
+        if mode == 'do':
+            self.fd(page, 'tab(a)', 'إذن التسليم')
+            self.wait(page, 2)
+            if not (self.fd_click(page, 'إضافة أذن تسليم') or self.fd_click(page, 'إضافة إذن تسليم')):
+                raise ValueError('ما لقيت زر «إضافة إذن تسليم»')
+            self.wait(page, 2.5)
+            self.fd(page, 'radioIn(a)', 'أذونات التسليم الفرعية' if tr.get('sub') else 'أذونات التسليم الرئيسية')
+            self.wait(page, 1.5)
+            for ph, key, val in (('رقم إذن التسليم', 'dono', tr['do']), ('رقم مانيفست الجمارك', 'doman', tr['manifest']),
+                                 ('سنة ميلادية', 'doyear', tr.get('year') or time.strftime('%Y'))):
+                if not self.fd(page, 'byPh(a[0], true, a[1])', [ph, key]):
+                    raise ValueError(f'ما لقيت خانة «{ph}» في نافذة إذن التسليم')
+                self.fd_type(page, key, val)
+            self.fd_click(page, 'البحث', True)
+            self.wait(page, 6)
+            rows = self.fd(page, 'rows()') or []
+            if not rows:
+                raise ValueError(f'فسح ما لقى إذن التسليم {tr["do"]} بالمانيفست {tr["manifest"]}/{tr.get("year")} — رقم المانيفست '
+                                 'هو رقم مانيفست الجمارك المكتوب على إذن التسليم (ليس مرجع سال). المسودة محفوظة.')
+            self.fd(page, 'checkRows()')
+            label = f'إذن التسليم {tr["do"]} (مانيفست {tr["manifest"]})'
+        else:
+            self.fd(page, 'tab(a)', 'بوليصة الشحن')
+            self.wait(page, 2)
+            if not self.fd_click(page, 'إضافة بوليصة شحن'):
+                raise ValueError('ما لقيت زر «إضافة بوليصة شحن»')
+            self.wait(page, 2.5)
+            carrier = tr.get('carrier') or ''
+            if carrier and self.fd(page, 'byPh(a[0], true, a[1])', ['اسم شركة النقل', 'bcar']):
+                code = re.sub(r'\D', '', carrier)
+                name = re.sub(r'[\d\s-]+', ' ', carrier).strip()
+                self.fd_type(page, 'bcar', code or name)
+                pick = None
+                for _ in range(6):
+                    page.evaluate(self.FASAH_DECL_JS)
+                    pick = page.evaluate('([c, n]) => window.__fd.option(t => (c && t.startsWith(c + " - ")) || (!c && n && t.includes(n)))', [code, name])
+                    if pick:
+                        break
+                    self.wait(page, 1.5)
+                if not pick:
+                    raise ValueError(f'ما لقيت شركة النقل «{carrier}» في فسح (المعروض: {" | ".join((self.fd(page, "optionTexts()") or [])[:6])})')
+                self.wait(page, 1.5)
+            if tr.get('manifest'):
+                for rx, key, val in (('رقم المانيفست', 'bman', tr['manifest']), ('سنة المانيفست', 'byear', tr.get('year') or time.strftime('%Y'))):
+                    if not self.fd(page, 'nearRe(a[0], true, a[1])', [rx, key]):
+                        raise ValueError(f'ما لقيت خانة «{rx}» في نافذة البوليصة')
+                    self.fd_type(page, key, val)
+            else:
+                if not self.fd(page, 'byPh(a[0], true, a[1])', ['رقم بوليصة الشحن', 'bno']):
+                    raise ValueError('ما لقيت خانة رقم البوليصة')
+                self.fd_type(page, 'bno', tr['bill'])
+                if not self.fd(page, 'byPh(a[0], true, a[1])', ['تاريخ بوليصة الشحن', 'bdate']) or not self.fd(page, 'setVal(a)', ['bdate', tr['date']]):
+                    raise ValueError('ما قدرت أكتب تاريخ البوليصة')
+                self.wait(page, 1)
+            self.fd_click(page, 'البحث', True)
+            self.wait(page, 6)
+            rows = self.fd(page, 'rows()') or []
+            if not rows:
+                raise ValueError('فسح ما لقى البوليصة ' + (tr.get('bill') or '') + (f' بالمانيفست {tr["manifest"]}' if tr.get('manifest') else f' بتاريخ {tr.get("date")}')
+                                 + ' — تأكد من شركة النقل والتاريخ (تاريخ البوليصة نفسه). المسودة محفوظة.')
+            if not (tr.get('bill') and self.fd(page, 'checkRow(a)', tr['bill'])):
+                self.fd(page, 'checkRows()')
+            label = 'البوليصة ' + (tr.get('bill') or rows[0][:40])
+        btns = self.fd(page, 'modalBtns()') or []
+        save = next((b for b in btns if b in ('حفظ البوالص المختارة', 'حفظ المختار', 'حفظ')), None) or next((b for b in btns if b.startswith('حفظ')), None)
+        if not save:
+            raise ValueError(f'ظهرت النتيجة ({rows[0][:80]}) لكن ما لقيت زر الحفظ: ' + ' | '.join(btns))
+        self.fd_click(page, save, True)
+        self.fd_confirm(page)
+        self.wait(page, 3)
+        if self.fd(page, 'modal() ? true : false') and (self.fd(page, 'rows()') or []):
+            self.fd_close_modal(page)
+        text = self.fd(page, 'text()') or ''
+        key = tr.get('do') if mode == 'do' else (tr.get('bill') or '')
+        if key and key not in re.sub(r'\s+', '', text):
+            raise ValueError(f'ما ظهر {label} في جدول الخطوة الثانية بعد الحفظ — راجعه في المسودة.')
+        self.step('✅ ربطت ' + label, page=page)
+        return 'ربط ' + label
+
     def fd_close_modal(self, page):
         if not self.fd_click(page, 'إغلاق', True):
             page.keyboard.press('Escape')
@@ -2310,7 +2415,11 @@ class Task:
             if not self.fd(page, 'byPh(a[0], false, a[1])', ['رمز الجمرك', 'customs']):
                 raise ValueError('ما فتحت شاشة البيان الجديد')
             code = str(P['customs'])
-            self.fd_autocomplete(page, 'customs', code, lambda r: next((x for x in r if x.startswith(code + ' - ')), None))
+            if code.isdigit():
+                self.fd_autocomplete(page, 'customs', code, lambda r: next((x for x in r if x.startswith(code + ' - ')), None))
+            else:  # an office given by name (owner, 25 Dec 2026: any port, not only the three saved codes)
+                fold = lambda t: re.sub(r'[\sةه]', '', t).replace('أ', 'ا').replace('إ', 'ا')
+                self.fd_autocomplete(page, 'customs', code, lambda r: next((x for x in r if fold(code) in fold(x)), None))
             self.fd(page, 'radio(a, false)', 'بيان إستيراد')
             self.wait(page, 1)
             self.fd(page, 'radio(a, false)', 'تحصيل بنكي')
@@ -2335,9 +2444,12 @@ class Task:
             if not out['draft']:
                 raise ValueError('لم تُحفظ الصفحة الأولى (لا يوجد رقم مسودة): ' + (self.fd(page, 'text()') or '')[:300])
             self.step(f'✅ الصفحة الأولى محفوظة — مسودة {out["draft"]}', page=page)
-            # transport step: saved as is (owner adds vehicle movement / manifest when it exists)
+            # transport step (owner, 25 Dec 2026): air → delivery order + customs manifest, sea → the B/L, land → as is
+            out['done'].append(self.fd_transport(page, P.get('transport') or {'mode': 'none'}))
             self.fd_click(page, 'حفظ و استمرار')
             self.wait(page, 5)
+            if self.fd(page, 'text()') and 'يرجى إضافة بوليصة شحن أو إذن تسليم' in (self.fd(page, 'text()') or ''):
+                raise ValueError('فسح يطلب بوليصة شحن أو إذن تسليم قبل الفواتير — المسودة محفوظة؛ أعطني بيانات الربط وأكمّل.')
             # invoice
             inv = P['invoice']
             if not self.fd_click(page, 'إضافة فاتورة'):
@@ -2358,6 +2470,15 @@ class Task:
                 exact = [x for x in rows if x.strip() == exp.strip()]
                 return (exact or [x for x in rows if exp.strip() in x] or [None])[0]
             ex_name = self.fd_autocomplete(page, 'iexp', exp, exporter)
+            for k, rx, lbl in (('freight', 'الشحن|النقل', 'الشحن'), ('insurance', 'التأمين', 'التأمين')):
+                if not inv.get(k):
+                    continue
+                if self.fd(page, 'nearRe(a[0], true, a[1])', [rx, 'i' + k]):
+                    self.fd_type(page, 'i' + k, inv[k])
+                    out['done'].append(f'{lbl} {inv[k]} {cur} على الفاتورة')
+                else:
+                    out.setdefault('warn', []).append(f'ما لقيت خانة {lbl} في نافذة الفاتورة — {lbl} {inv[k]} {cur} يحتاج إدخال يدوي')
+                    self.step(f'⚠️ ما لقيت خانة {lbl} في نافذة الفاتورة — أدخل {inv[k]} {cur} يدويًا', False, page=page)
             self.fd_click(page, 'حفظ', True)
             self.fd_confirm(page)  # «لم يتم إضافة تفاصيل الصفقة» → نعم
             self.wait(page, 3)
@@ -2370,7 +2491,8 @@ class Task:
             if items:
                 if not page.evaluate(self.FASAH_STEP3_JS):
                     raise ValueError('شاشة الأصناف غير جاهزة')
-                cfg = {'saber': P.get('saber') or '', 'storage': P.get('storage') or '', 'desc': P.get('desc') or ''}
+                cfg = {'saber': P.get('saber') or '', 'storage': P.get('storage') or '', 'desc': P.get('desc') or '',
+                       'qty_mode': P.get('qty_mode') or 'invoice'}
                 res = self.fasah_enter_items(page, items, cfg, 0)
                 out['done'].append(f'الأصناف {res["saved"]} من {res["total"]}')
                 if res['saved'] < len(items):
@@ -3089,6 +3211,41 @@ class Task:
                 return self.upload(path, page.url)
         raise ValueError('لم أجد البيان ' + number + ' في القائمة')
 
+
+    def do_fasah_copy(self):
+        """Owner rule (Dec 2026, Mawaqid): «انسخ البيان السابق». Opens ONE earlier import declaration and clicks its
+        «إنشاء نسخة» → «نعم»: FASAH makes a new DRAFT with the same page 1. Never clicks «تقديم» or «إلغاء البيان»."""
+        number = str(self.params.get('number') or '')
+        page = self.fasah_list('import')
+        self.keep.add(page)
+        row = self.find_row(page, number, 'import')
+        self.open_details(page, row, number)
+        self.wait(page, 2)
+        btn = page.get_by_role('button', name='إنشاء نسخة', exact=True)
+        if not btn.count():
+            btn = page.get_by_text('إنشاء نسخة', exact=True)
+        if not btn.count():
+            raise ValueError('ما لقيت زر «إنشاء نسخة» في تفاصيل البيان ' + number)
+        before = set(re.findall(r'\b(20\d{12})\b', page.locator('body').inner_text()))
+        btn.first.click(timeout=8000)
+        self.wait(page, 3)
+        self.fd_confirm(page)
+        new = ''
+        for _ in range(10):
+            self.wait(page, 2)
+            text = page.locator('body').inner_text()
+            m = re.search(r'رقمك المرجعي هو:\s*(\d{10,})', text)
+            fresh = [x for x in re.findall(r'\b(20\d{12})\b', text) if x not in before]
+            new = (m.group(1) if m else '') or (fresh[0] if fresh else '')
+            if new:
+                break
+        out = {'source': number, 'draft': new}
+        self.step(('✅ نسخت البيان ' + number + ' — المسودة الجديدة ' + new) if new else
+                  ('⚠️ ضغطت «إنشاء نسخة» للبيان ' + number + ' لكن ما قرأت رقم المسودة الجديدة — شوفها في أعلى القائمة'), bool(new), page=page)
+        path = self.dir / 'fasah_copy.txt'
+        path.write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
+        self.upload(path)
+        return bool(new)
 
     def find_row(self, page, number, which):
         if self.params.get('party'):
