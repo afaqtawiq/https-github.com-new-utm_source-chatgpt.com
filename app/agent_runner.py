@@ -54,6 +54,7 @@ KINDS = {
     'fasah_fill': 'إدخال بيانات البيان في شاشة فسح المفتوحة — بدون ضغط أي زر وبدون تقديم البيان',
     'fasah_items': 'إدخال أصناف البيان المفتوح في فسح حسب شهادة سابر وحفظها في المسودة — بدون تقديم البيان',
     'fasah_declaration': 'إنشاء بيان استيراد جديد كامل في فسح (الصفحة الأولى والفاتورة والأصناف والمرفقات) كمسودة — بدون تقديم البيان',
+    'fasah_copy': 'إنشاء نسخة مسودة من بيان سابق في فسح («إنشاء نسخة») — بدون تقديم البيان',
     'platform_signup': 'تعبئة نموذج التسجيل في منصة نقل ورفع مستندات المؤسسة — بدون كلمة مرور وبدون إرسال',
     'wa_group_post': 'كتابة رسالة المكتب في قروب «آفاق طويق الإدارة والمحاسبة» من واتساب ويب (بطلب المالك)',
     'wa_group_read': 'قراءة آخر رسائل قروبات واتساب ويب (وتنزيل ملفاتها عند طلب قسم) — قراءة فقط بدون كتابة',
@@ -272,13 +273,16 @@ def _clean_items(raw, required=True):
 
 def _clean_declaration(params):
     """Owner (16 Dec 2026): Faisal's full declaration — page 1, invoice and attachments; the runner keeps it a draft."""
-    code = re.sub(r'\D', '', str(params.get('customs') or ''))[:4]
+    raw_code = str(params.get('customs') or '').strip()
+    code = re.sub(r'\D', '', raw_code)[:4] or re.sub(r'[^\u0600-\u06FFA-Za-z ]', '', raw_code).strip()[:60]
     importer = re.sub(r'[<>{}$`]', '', str(params.get('importer') or '')).strip()[:120]
     inv = params.get('invoice') if isinstance(params.get('invoice'), dict) else {}
     inv = {'type': str(inv.get('type') or '').upper(), 'number': re.sub(r'[<>{}$`]', '', str(inv.get('number') or '')).strip()[:40],
            'total': re.sub(r'[^\d.]', '', str(inv.get('total') or ''))[:20],
            'currency': re.sub(r'[^A-Z]', '', str(inv.get('currency') or '').upper())[:3],
            'exporter': re.sub(r'[<>{}$`]', '', str(inv.get('exporter') or '')).strip()[:120]}
+    raw_inv = params.get('invoice') if isinstance(params.get('invoice'), dict) else {}
+    charges = {k: re.sub(r'[^\d.]', '', str(raw_inv.get(k) or ''))[:14] for k in ('freight', 'insurance')}
     if not code or not importer or inv['type'] not in ('X-FACTORY', 'FOB', 'C&I', 'C&F', 'CIF') or not all(inv.values()):
         return None, 'ورقة الإدخال ناقصة (الجمرك، المستورد، الفاتورة: النوع والرقم والإجمالي والعملة والمصدّر).'
     atts = []
@@ -293,8 +297,22 @@ def _clean_declaration(params):
         atts.append({'where': a['where'], 'type': a['type'], 'name': name, 'b64': b64,
                      'number': re.sub(r'[^A-Za-z0-9]', '', str(a.get('number') or ''))[:20] or '1',
                      'notes': re.sub(r'[<>{}$`]', '', str(a.get('notes') or ''))[:150]})
+    tr = params.get('transport') if isinstance(params.get('transport'), dict) else {}
+    mode = tr.get('mode') if tr.get('mode') in ('do', 'bill', 'none') else 'none'
+    transport = {'mode': mode, 'later': bool(tr.get('later')),
+                 'do': re.sub(r'\D', '', str(tr.get('do') or ''))[:12], 'manifest': re.sub(r'\D', '', str(tr.get('manifest') or ''))[:10],
+                 'year': re.sub(r'\D', '', str(tr.get('year') or ''))[:4], 'sub': bool(tr.get('sub')),
+                 'bill': re.sub(r'[^A-Za-z0-9]', '', str(tr.get('bill') or ''))[:30],
+                 'carrier': re.sub(r'[^\u0600-\u06FFA-Za-z0-9 .&-]', '', str(tr.get('carrier') or '')).strip()[:60],
+                 'date': str(tr.get('date') or '') if re.fullmatch(r'\d{2}-\d{2}-\d{4}', str(tr.get('date') or '')) else ''}
+    if mode == 'do' and not (transport['do'] and transport['manifest']):
+        return None, 'إذن التسليم ورقم مانيفست الجمارك مطلوبين للربط.'
+    if mode == 'bill' and not (transport['manifest'] or (transport['bill'] and transport['carrier'] and transport['date'])):
+        return None, 'ربط البوليصة يحتاج شركة النقل والرقم والتاريخ أو رقم المانيفست.'
+    inv.update({k: v for k, v in charges.items() if v})
     return {'customs': code, 'importer': importer, 'auth': re.sub(r'\D', '', str(params.get('auth') or ''))[:10],
-            'invoice': inv, 'attachments': atts}, None
+            'invoice': inv, 'attachments': atts, 'transport': transport,
+            'qty_mode': 'saber' if params.get('qty_mode') == 'saber' else 'invoice'}, None
 
 
 def create_task(kind, params, actor=''):
@@ -437,6 +455,10 @@ def create_task(kind, params, actor=''):
         params['pages'] = max(1, min(int(re.sub(r'\D', '', str(params.get('pages') or '3')) or 3), 20))
         if params.get('party'):
             params['party'] = str(params['party'])[:60]
+    if kind == 'fasah_copy':
+        if not re.fullmatch(r'\d{3,8}|\d{14}', str(params.get('number') or '')):
+            return None, 'اذكر رقم البيان السابق (أو رقمه المرجعي من 14 رقم).'
+        params = {'number': str(params['number']), 'which': 'import'}
     if kind in ('fasah_details', 'fasah_release_notice') and not re.fullmatch(r'\d{3,8}', str(params.get('number') or '')):
         return None, 'اذكر رقم البيان.'
     with db() as c:
@@ -533,7 +555,7 @@ def violation(c, tid, url):
 
 
 _UPDATE_GAP = {}
-RUNNER_REV = '2026-12-25b'
+RUNNER_REV = '2026-12-25c'
 
 
 @router.post('/api/runner/claim')

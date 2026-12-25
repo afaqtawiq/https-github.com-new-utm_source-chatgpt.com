@@ -41,6 +41,22 @@ def origins(pages):
     return out
 
 
+def spread(items, gross, cartons):
+    """The total gross weight and packages spread over the items by value (the largest item takes the rounding)."""
+    total_v = sum(Decimal(str(x['v'])) for x in items) or Decimal(1)
+    for x in items:
+        share = Decimal(str(x['v'])) / total_v
+        x['g'] = float(max(Decimal(1), (gross * share).quantize(Decimal('0.001'), ROUND_HALF_UP))) if gross else 1.0
+        x['c'] = int(max(Decimal(1), (cartons * share).quantize(Decimal('1'), ROUND_HALF_UP))) if cartons else 1
+    if items and gross:  # rounding: the largest item takes the difference so the total is exact
+        big = max(items, key=lambda x: x['v'])
+        big['g'] = float(Decimal(str(big['g'])) + gross - sum(Decimal(str(x['g'])) for x in items))
+    if items and cartons:
+        big = max(items, key=lambda x: x['c'])
+        big['c'] = int(max(1, big['c'] + int(cartons) - sum(x['c'] for x in items)))
+    return items
+
+
 def build(data, desc='', total_gross=None, total_cartons=None):
     """(items, notes) from a SABER shipment certificate PDF. Each item: o origin, h HS, d description, g gross kg,
     c packages, v value, q quantity, i index of its SABER product among the certificate's products of the same HS."""
@@ -73,18 +89,8 @@ def build(data, desc='', total_gross=None, total_cartons=None):
         desc_i = desc or ((prod or {}).get('name') or 'بضائع')
         items.append({'o': org.get(pk) or org.get(k) or '', 'h': hs, 'd': desc_i, 'q': int(qty), 'v': float(val),
                       'i': keys.index(pk), 'model': q['model']})
-    total_v = sum(Decimal(str(x['v'])) for x in items) or Decimal(1)
     gross, cartons = _num(total_gross), _num(total_cartons)
-    for x in items:
-        share = Decimal(str(x['v'])) / total_v
-        x['g'] = float(max(Decimal(1), (gross * share).quantize(Decimal('0.001'), ROUND_HALF_UP))) if gross else 1.0
-        x['c'] = int(max(Decimal(1), (cartons * share).quantize(Decimal('1'), ROUND_HALF_UP))) if cartons else 1
-    if items and gross:  # rounding: the largest item takes the difference so the total is exact
-        big = max(items, key=lambda x: x['v'])
-        big['g'] = float(Decimal(str(big['g'])) + gross - sum(Decimal(str(x['g'])) for x in items))
-    if items and cartons:
-        big = max(items, key=lambda x: x['c'])
-        big['c'] = int(max(1, big['c'] + int(cartons) - sum(x['c'] for x in items)))
+    spread(items, gross, cartons)
     if not gross:
         notes.append('ما وصلني الوزن القائم الإجمالي؛ حطيت 1 كجم لكل صنف — أعطني الوزن لأوزعه على الأصناف.')
     elif items:
@@ -92,6 +98,49 @@ def build(data, desc='', total_gross=None, total_cartons=None):
     if items and not all(x['o'] for x in items):
         notes.append('بعض الأصناف بلا بلد منشأ في الشهادة؛ تحتاج تحديد.')
     return items, notes
+
+
+def _invoice_rows(raw):
+    """[{model, q, v}] from a list of dicts or text lines «MODEL | quantity | value» (one per invoice line)."""
+    rows = []
+    if isinstance(raw, list):
+        for r in raw:
+            r = r if isinstance(r, dict) else {}
+            rows.append({'model': str(r.get('model') or r.get('m') or ''), 'q': _num(r.get('quantity') or r.get('q')),
+                         'v': _num(r.get('value') or r.get('v') or r.get('amount'))})
+    else:
+        for line in str(raw or '').splitlines() + ([] if '\n' in str(raw or '') else str(raw or '').split(';')):
+            parts = [p.strip() for p in re.split(r'[|،,;\t]', line) if p.strip()] if ('|' in line or '\t' in line) else line.split()
+            if len(parts) >= 3:
+                rows.append({'model': ' '.join(parts[:-2]), 'q': _num(parts[-2]), 'v': _num(parts[-1])})
+    return [r for r in rows if _key(r['model']) and r['q']]
+
+
+def apply_invoice(items, raw, total_gross=None, total_cartons=None):
+    """Owner rules (Dec 2026): «الكمية = كمية الفاتورة» and, when one SABER certificate covers several shipments, «خذ أصناف
+    وكميات هذه الفاتورة فقط». Keeps only the certificate items whose model is on the invoice, with the invoice quantity
+    and value; the SABER product link (h, i) stays. Returns (items, notes)."""
+    rows = _invoice_rows(raw)
+    if not rows:
+        return items, ['ما فهمت أصناف الفاتورة (invoice_items) — أدخلت كل أصناف الشهادة.']
+    out, notes, used = [], [], set()
+    for r in rows:
+        k = _key(r['model'])
+        hit = next((x for n, x in enumerate(items) if n not in used and _key(x.get('model')) == k), None) or \
+            next((x for n, x in enumerate(items) if n not in used and k and (_key(x.get('model')).startswith(k) or k.startswith(_key(x.get('model'))))), None)
+        if not hit:
+            notes.append(f"الموديل {r['model']} في الفاتورة وليس في شهادة سابر — ما أدخلته.")
+            continue
+        used.add(items.index(hit))
+        new = dict(hit, q=int(r['q']))
+        if r['v']:
+            new['v'] = float(r['v'])
+        if new['q'] != hit['q']:
+            notes.append(f"الموديل {hit.get('model')}: كمية الفاتورة {new['q']:,} (رصيد سابر في الشهادة {hit['q']:,}).")
+        out.append(new)
+    if out:
+        spread(out, _num(total_gross), _num(total_cartons))
+    return out, notes
 
 
 def summary(items, cert_no):

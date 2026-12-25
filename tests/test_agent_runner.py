@@ -28,7 +28,7 @@ def test_create_task_refusals_before_any_storage():
 
 
 def test_only_known_kinds():
-    assert set(ar.KINDS) == {'download_test', 'read_page', 'download_file', 'fill_form', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'inspect_form', 'fasah_fill', 'fasah_items', 'fasah_declaration', 'platform_signup', 'wa_group_post', 'wa_group_read', 'saber_connect', 'saber_inspect', 'saber_prepare', 'saber_issue'}
+    assert set(ar.KINDS) == {'download_test', 'read_page', 'download_file', 'fill_form', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'inspect_form', 'fasah_fill', 'fasah_items', 'fasah_declaration', 'fasah_copy', 'platform_signup', 'wa_group_post', 'wa_group_read', 'saber_connect', 'saber_inspect', 'saber_prepare', 'saber_issue'}
     assert 'application/x-msdownload' not in ar.FILE_TYPES
 
 
