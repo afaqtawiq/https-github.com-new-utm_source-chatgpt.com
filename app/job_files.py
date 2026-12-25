@@ -390,6 +390,16 @@ def remove(hint, item_no):
         return f"حذفت البند «{it['label']}».\n" + _lines(job, _items(c, job['id']))
 
 
+def _amount_raw(t, detail):
+    """The finance ledger keeps at most 200 characters here; an invoice with many long items (Mada, 6 items, 25 Dec 2026)
+    was refused («قيمة مطلوبة أو طول غير مسموح») — fall back to the totals, the items stay in the notes and on the PDF."""
+    full = format(t['total'], 'f') + ' SAR = ' + detail + f" + VAT {t['vat']}"
+    if len(full) <= 200:
+        return full
+    return (format(t['total'], 'f') + ' SAR = مدفوعات ' + format(t['disbursements'], 'f') + ' + خدمات ' +
+            format(t['services'], 'f') + ' + VAT ' + format(t['vat'], 'f'))[:200]
+
+
 def close(hint, actor_id, make_code):
     """Close: one finance claim draft + PDF; returns the summary and a «نفذ» code that sends it to the customer group."""
     init()
@@ -418,9 +428,9 @@ def close(hint, actor_id, make_code):
             'source_verification': 'recorded', 'owner_id': str(owner), 'counterparty_id': str(party),
             'source_ref': 'مطالبة ' + job['customer'] + ': ' + ref, 'source_locator': 'فاتورة الشحنة المفتوحة #' + str(job['id']),
             'economic_ref': 'JOB:' + str(job['id']) + ':CLAIM:SAR',
-            'source_amount_raw': format(t['total'], 'f') + ' SAR = ' + detail + f" + VAT {t['vat']}",
+            'source_amount_raw': _amount_raw(t, detail),
             'invoice_ref': '', 'customs_ref': job['ref'] if job['ref'].isdigit() else '',
-            'notes': 'فاتورة شحنة مفتوحة أُقفلت: مدفوعات نيابة عن العميل بالتكلفة ' + format(t['disbursements'], 'f') +
+            'notes': ('البنود: ' + detail + '\n')[:1500] + 'فاتورة شحنة مفتوحة أُقفلت: مدفوعات نيابة عن العميل بالتكلفة ' + format(t['disbursements'], 'f') +
                      '، وخدمات آفاق ' + format(t['services'], 'f') + ' + ضريبة 15% ' + format(t['vat'], 'f') + '. مسودة بانتظار المراجعة والترحيل.',
             'idempotency_key': str(uuid.uuid5(uuid.NAMESPACE_URL, 'job-close:' + str(job['id'])))}
     doc_id = service.create_document(form, actor_id)
