@@ -246,3 +246,24 @@ def test_attachments_are_kept_and_merged_after_invoice_and_due_day_reminds_owner
     text = job_files.due_today_text(day)
     assert f'AFT-{jid:05d}' in text and 'شركة المرفقات' in text and '115.00' in text
     assert job_files.due_today_text(day + dt.timedelta(days=1)) == ''
+
+
+def test_attach_team_documents_photos_become_pdf(monkeypatch):
+    """Owner 25 Dec 2026: container-return receipts sent as photos on WhatsApp are attached to the invoice by number."""
+    from io import BytesIO
+    from PIL import Image
+    from app import staff_documents
+    j.init()
+    with j.db() as c:
+        c.execute('DELETE FROM job_attachments'); c.execute('DELETE FROM job_items'); c.execute('DELETE FROM job_files')
+    j.open_job('مدى التطوير', 'BL9', '', 'نورة', True)
+    buf = BytesIO(); Image.new('RGB', (60, 90), 'white').save(buf, 'JPEG')
+    docs = {340: {'filename': '', 'mime': 'image/jpeg', 'data': buf.getvalue()},
+            341: {'filename': 'إيصال إعادة.jpg', 'mime': 'image/jpeg', 'data': buf.getvalue()}}
+    monkeypatch.setattr(staff_documents, 'by_id', lambda i: docs.get(int(i)))
+    out = j.attach_docs('مدى', [340, 341, 999], 'نورة')
+    assert 'مرفق-340.pdf' in out and 'إيصال إعادة.pdf' in out and 'المستند 999 غير موجود' in out
+    with j.db() as c:
+        job = c.execute("SELECT id FROM job_files WHERE status='open'").fetchone()
+        rows = j.attachments(c, job['id'])
+    assert len(rows) == 2 and all(bytes(r['data']).startswith(b'%PDF') for r in rows)

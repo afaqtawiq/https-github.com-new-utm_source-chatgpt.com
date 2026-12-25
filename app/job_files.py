@@ -143,6 +143,48 @@ def attach(job_id, name, data, actor=''):
     return f"📎 أُرفق «{name}» ({pages} صفحة) بفاتورة #{job['id']} — {job['customer']}. عدد المرفقات: {n}."
 
 
+def _as_pdf(data, mime=''):
+    """A PDF unchanged; a photo (a receipt sent on WhatsApp) as a one-page A4 PDF."""
+    data = bytes(data or b'')
+    if data.startswith(b'%PDF'):
+        return data
+    from PIL import Image, ImageOps
+    try:
+        img = ImageOps.exif_transpose(Image.open(BytesIO(data))).convert('RGB')
+    except Exception:
+        raise ValueError('الملف ليس PDF ولا صورة.') from None
+    out = BytesIO()
+    img.save(out, 'PDF', resolution=150)
+    return out.getvalue()
+
+
+def attach_docs(hint, doc_ids, actor=''):
+    """Attach team documents (staff_documents, by number) to the open invoice — owner, 25 Dec 2026: «برسل لك علي
+    الواتساب ايصالات اعادة الحاويات ال٥ لمدى التطوير … خلي الحسابات يرفق الاعادة ويرفع الفاتورة». Photos become PDF pages."""
+    from app import staff_documents
+    ids = [int(x) for x in dict.fromkeys(re.findall(r'\d+', ' '.join(str(i) for i in (doc_ids if isinstance(doc_ids, (list, tuple)) else [doc_ids]))))][:20]
+    if not ids:
+        raise ValueError('حدد أرقام المستندات (doc_ids).')
+    init()
+    with db() as c:
+        job, rows = find(c, hint)
+        if not job:
+            return _which(rows)
+    out = []
+    for i in ids:
+        row = staff_documents.by_id(i)
+        if not row or not row.get('data'):
+            out.append(f'⚠️ المستند {i} غير موجود أو انتهت مدة حفظه.')
+            continue
+        stem = re.sub(r'\.(pdf|jpe?g|png|webp|heic)$', '', str(row.get('filename') or '').strip(), flags=re.I)
+        name = (stem or f'مرفق-{i}') + '.pdf'
+        try:
+            out.append(attach(job['id'], name, _as_pdf(row['data'], row.get('mime') or ''), actor))
+        except ValueError as exc:
+            out.append(f'⚠️ المستند {i}: {exc}')
+    return '\n'.join(out)
+
+
 def merged(invoice_pdf, docs):
     """Invoice first, then every supporting document in the order it was attached."""
     if not docs:
