@@ -124,7 +124,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-25c'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-26a'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -3246,6 +3246,101 @@ class Task:
         path.write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
         self.upload(path)
         return bool(new)
+
+    DO_CHECK_AREAS = ('محطة موانئ دبي جدة', 'محطة بوابة البحر الأحمر رقم 1')
+    DO_CHECK_JS = r"""async ({number, area}) => {
+      const S = ms => new Promise(r => setTimeout(r, ms));
+      const vis = e => e && e.getClientRects().length;
+      const modals = () => [...document.querySelectorAll('.modal.show,[role=dialog]')].filter(vis);
+      const closeAll = async () => { for (const m of modals().reverse()) { const b = [...m.querySelectorAll('button')].find(b => ['إغلاق','اغلاق'].includes(b.innerText.trim())); if (b) { b.click(); await S(700); } } };
+      const pick = async (label, text) => {
+        const l = [...document.querySelectorAll('main label')].find(x => vis(x) && x.innerText.replace('*','').trim() === label);
+        if (!l) return false;
+        let p = l, vs = null; for (let k = 0; k < 5 && p && !vs; k++) { p = p.parentElement; vs = p && p.querySelector('.v-select'); }
+        if (!vs) return false;
+        if (!vs.classList.contains('vs--open')) { vs.querySelector('.vs__dropdown-toggle').dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); await S(1300); }
+        const o = [...vs.querySelectorAll('.vs__dropdown-option')].find(e => e.innerText.trim() === text);
+        if (!o) { const s = vs.querySelector('.vs__search'); s && s.blur(); return false; }
+        o.dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); o.click(); await S(1300); return true;
+      };
+      await closeAll();
+      const nb = [...document.querySelectorAll('main button')].find(b => vis(b) && b.innerText.trim() === 'حجز موعد شاحنة جديد');
+      if (!nb) return {result: 'error', text: 'ما لقيت زر «حجز موعد شاحنة جديد»'};
+      nb.click(); await S(5000);
+      // «حدد المنفذ»: the port is chosen once per session (Jeddah Islamic Port)
+      const pm = modals().find(m => /حدد المنفذ/.test(m.innerText));
+      if (pm) {
+        const vs = pm.querySelector('.v-select');
+        vs.querySelector('.vs__dropdown-toggle').dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); await S(2000);
+        const o = [...vs.querySelectorAll('.vs__dropdown-option')].find(e => /جده الاسلامي|جدة الإسلامي/.test(e.innerText));
+        if (!o) return {result: 'error', text: 'ما لقيت جمرك ميناء جدة في «حدد المنفذ»'};
+        o.dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); o.click(); await S(3000);
+        await closeAll();
+        const nb2 = [...document.querySelectorAll('main button')].find(b => vis(b) && b.innerText.trim() === 'حجز موعد شاحنة جديد');
+        if (nb2) { nb2.click(); await S(5000); }
+      }
+      await closeAll();
+      if (!await pick('الغرض', 'استيراد')) return {result: 'error', text: 'ما قدرت أختار «الغرض: استيراد»'};
+      await S(2500);
+      if (!await pick('المنطقة', area)) return {result: 'error', text: 'ما قدرت أختار المنطقة ' + area};
+      await S(1000);
+      await pick('الشحنة', 'حاويات');
+      await pick('نقطة الإنطلاق', 'داخل المدينة');
+      await S(800);
+      const l = [...document.querySelectorAll('main label')].find(x => vis(x) && x.innerText.trim() === 'رقم البيان الجمركي');
+      let p = l, inp = null; for (let k = 0; l && k < 5 && !inp; k++) { p = p.parentElement; inp = p.querySelector('input'); }
+      if (!inp) return {result: 'error', text: 'ما لقيت خانة رقم البيان'};
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(inp, number);
+      inp.dispatchEvent(new Event('input', {bubbles: true})); await S(500);
+      [...document.querySelectorAll('main button')].find(b => vis(b) && b.innerText.trim() === 'بحث').click();
+      for (let i = 0; i < 20; i++) {
+        await S(1500);
+        const slots = [...document.querySelectorAll('main table tbody tr')].filter(r => vis(r) && /SAR/.test(r.innerText));
+        if (slots.length) return {result: 'linked', text: slots.slice(0, 3).map(r => r.innerText.replace(/\s+/g, ' ').trim()).join(' | ')};
+        const m = modals().map(m => m.innerText.replace(/\s+/g, ' ').trim()).find(t => /تنبيه|لا يوجد|خطأ/.test(t));
+        if (m) { await closeAll(); return {result: /إذن تسليم/.test(m) ? 'no_do' : 'other', text: m.slice(0, 200)}; }
+      }
+      return {result: 'other', text: 'ما ظهرت مواعيد ولا رسالة خلال 30 ثانية'};
+    }"""
+
+    def do_fasah_do_check(self):
+        """سلطان (owner, 26 Dec 2026): «تأخير إذن التسليم تقصير مباشر — المفروض يتابع الفاتورة والسداد وربط الإذن».
+        READ-ONLY proof that a delivery order is linked: on «حجز موعد شاحنة جديد» the declaration search lists slots only when
+        FASAH has the D/O; otherwise it says «لا يوجد إذن تسليم للبوليصة المختارة». No slot is chosen, nothing is submitted."""
+        numbers = [str(n) for n in (self.params.get('numbers') or [])][:15]
+        page = self.fasah_signed_in()
+        out = []
+        for number in numbers:
+            self.poll()
+            row = {'number': number, 'result': 'error', 'terminal': '', 'text': ''}
+            for area in self.DO_CHECK_AREAS:
+                self.click_text(page, ('النقل و المنافذ',))
+                if not self.click_text(page, ('الموانئ البحرية والميناء الجاف و جسر الملك فهد',)):
+                    page.goto(FASAH, wait_until='domcontentloaded', timeout=60000)
+                    self.wait(page, 6)
+                    self.click_text(page, ('النقل و المنافذ',))
+                    self.click_text(page, ('الموانئ البحرية والميناء الجاف و جسر الملك فهد',))
+                self.wait(page, 4)
+                try:
+                    got = page.evaluate(self.DO_CHECK_JS, {'number': number, 'area': area}) or {}
+                except Stop:
+                    raise
+                except Exception as exc:
+                    got = {'result': 'error', 'text': str(exc)[:160]}
+                if got.get('result') == 'linked':
+                    row = {'number': number, 'result': 'linked', 'terminal': area, 'text': got.get('text', '')}
+                    break
+                if got.get('result') == 'no_do':
+                    row = {'number': number, 'result': 'no_do', 'terminal': '', 'text': got.get('text', '')}
+                    continue  # the same answer at both terminals: the D/O is not in FASAH
+                if row['result'] != 'no_do':
+                    row = {'number': number, 'result': got.get('result') or 'error', 'terminal': area, 'text': got.get('text', '')}
+            out.append(row)
+            mark = {'linked': '✅ مربوط', 'no_do': '❌ لا يوجد إذن تسليم'}.get(row['result'], '⚠️ ' + row['text'][:80])
+            self.step(f'البيان {number}: {mark}' + (f' ({row["terminal"]})' if row['result'] == 'linked' else ''), row['result'] in ('linked', 'no_do'), page=page)
+        path = self.dir / 'fasah_do_check.json'
+        path.write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
+        return self.upload(path)
 
     def find_row(self, page, number, which):
         if self.params.get('party'):

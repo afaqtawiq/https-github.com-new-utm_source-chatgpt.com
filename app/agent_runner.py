@@ -55,6 +55,7 @@ KINDS = {
     'fasah_items': 'إدخال أصناف البيان المفتوح في فسح حسب شهادة سابر وحفظها في المسودة — بدون تقديم البيان',
     'fasah_declaration': 'إنشاء بيان استيراد جديد كامل في فسح (الصفحة الأولى والفاتورة والأصناف والمرفقات) كمسودة — بدون تقديم البيان',
     'fasah_copy': 'إنشاء نسخة مسودة من بيان سابق في فسح («إنشاء نسخة») — بدون تقديم البيان',
+    'fasah_do_check': 'فحص ربط إذن التسليم في فسح من شاشة حجز موعد الشاحنة — قراءة فقط بدون اختيار موعد أو تقديم',
     'platform_signup': 'تعبئة نموذج التسجيل في منصة نقل ورفع مستندات المؤسسة — بدون كلمة مرور وبدون إرسال',
     'wa_group_post': 'كتابة رسالة المكتب في قروب «آفاق طويق الإدارة والمحاسبة» من واتساب ويب (بطلب المالك)',
     'wa_group_read': 'قراءة آخر رسائل قروبات واتساب ويب (وتنزيل ملفاتها عند طلب قسم) — قراءة فقط بدون كتابة',
@@ -459,6 +460,12 @@ def create_task(kind, params, actor=''):
         if not re.fullmatch(r'\d{3,8}|\d{14}', str(params.get('number') or '')):
             return None, 'اذكر رقم البيان السابق (أو رقمه المرجعي من 14 رقم).'
         params = {'number': str(params['number']), 'which': 'import'}
+    if kind == 'fasah_do_check':
+        nums = [re.sub(r'\D', '', str(n)) for n in (params.get('numbers') or [])]
+        nums = list(dict.fromkeys(n for n in nums if re.fullmatch(r'\d{6,8}', n)))[:15]
+        if not nums:
+            return None, 'اذكر رقم بيان واحد على الأقل (6–8 أرقام).'
+        params = {'numbers': nums}
     if kind in ('fasah_details', 'fasah_release_notice') and not re.fullmatch(r'\d{3,8}', str(params.get('number') or '')):
         return None, 'اذكر رقم البيان.'
     with db() as c:
@@ -555,7 +562,7 @@ def violation(c, tid, url):
 
 
 _UPDATE_GAP = {}
-RUNNER_REV = '2026-12-25c'
+RUNNER_REV = '2026-12-26a'
 
 
 @router.post('/api/runner/claim')
@@ -779,7 +786,7 @@ async def finish(tid: int, request: Request):
             status = 'stopped'
         if status == 'done':
             verified = c.execute('SELECT COUNT(*) n FROM runner_files WHERE task_id=%s AND verified', (tid,)).fetchone()['n']
-            if task['kind'] in SABER_KINDS + ('download_test', 'download_file', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'read_page', 'inspect_form', 'fasah_fill', 'platform_signup') and not verified:
+            if task['kind'] in SABER_KINDS + ('download_test', 'download_file', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'read_page', 'inspect_form', 'fasah_fill', 'platform_signup', 'fasah_do_check') and not verified:
                 status = 'failed'  # never «done» without a verified result
         c.execute('UPDATE runner_tasks SET status=%s,result_json=%s,finished_at=%s WHERE id=%s',
                   (status, json.dumps(body.get('result') or {}, ensure_ascii=False)[:20000], utcnow(), tid))
@@ -815,6 +822,10 @@ async def finish(tid: int, request: Request):
             else:
                 threading.Thread(target=batch_add, args=(int(params['batch']), str(params.get('number')), None,
                                                          'تعذرت قراءة البيان على فسح' + (': ' + error if error else '')), daemon=True).start()
+    if status == 'done' and task['kind'] == 'fasah_do_check':
+        import threading
+        from app import do_chain
+        threading.Thread(target=do_chain.after_check, args=(tid,), daemon=True).start()
     if status == 'done' and task['kind'] in ('fasah_declarations', 'fasah_details', 'fasah_release_notice'):
         import threading
         threading.Thread(target=after_fasah, args=(tid,), daemon=True).start()

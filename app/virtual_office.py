@@ -188,6 +188,8 @@ DEPARTMENTS = {
                  # Owner 26 Dec 2026: a customer's D/O stayed unlinked two days after its invoice was paid.
                  'متابعة البوليصة حتى الإقفال (قرار المالك 26 ديسمبر 2026): مسؤوليتك لا تنتهي بإرسال طلب الإذن. تابع بالترتيب: صدور الفاتورة، سدادها، '
                  'إرسال الإيصال للوكيل في نفس اليوم، ربط الإذن في فسح، تمديد الحاوية، إعادتها، ثم تقفيل الملف — بأداة delivery_order_chain. '
+                 'لا تعتمد على كلام الوكيل في الربط: تحقق بنفسك بأداة fasah_do_check (جهاز العمل يبحث بالبيان في شاشة حجز موعد الشاحنة). '
+                 'إذا ظهر «لا يوجد إذن تسليم» والفاتورة مسددة، جهّز تذكير الوكيل فورًا مع رقم الفاتورة ورقم السداد. '
                  'كل ما يبلغك المالك أو يثبت مستند أن خطوة تمت سجّلها فورًا، ولا تقل «ننتظر الوكيل» بدون ذكر منذ متى وما الإجراء التالي. '
                  'قبل أي إيميل جديد للوكيل عن بوليصة شغّل line_replies لها: إذا الوكيل رد بطلب مستند أو إجراء، لا تعيد نفس الطلب — '
                  'بلّغ المالك بما طلبه الوكيل ونفّذه أو جهّز المستند المطلوب. '
@@ -198,7 +200,7 @@ DEPARTMENTS = {
                  'العنوان يؤخذ من shipping_agents_directory حرفيًا — لا تكتب عنوان وكيل من الذاكرة.'),
         'tools': ('track_container', 'container_update', 'containers_status', 'container_line', 'line_tariff',
                   'free_time_extension', 'free_time_result', 'detention_claim', 'detention_exposure', 'port_storage',
-                  'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request', 'delivery_order_chain', 'line_replies', 'line_email', 'team_documents',
+                  'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request', 'delivery_order_chain', 'fasah_do_check', 'line_replies', 'line_email', 'team_documents',
                   'port_mail', 'mail_open'),
         'actions': (('⚓ بريد الموانئ', 'وش وصل من موانئ دبي والبحر الأحمر على الإيميل؟'),
                     ('📇 دليل وكلاء الملاحة', 'اعرض دليل وكلاء الملاحة المسجلين'),

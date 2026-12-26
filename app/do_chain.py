@@ -256,7 +256,8 @@ def digest(now=None):
         since = _since(row, done, key)
         free = free_lines(row, returns, now.astimezone(RIYADH).date()) if 'returned' not in done else []
         text = [f"• {(row['customer'] or '؟')[:45]} — {row['bill_no']}",
-                f'   {LABEL[key]}: لم يتم{_age(since, now)} — {TODO[key]}'] + ['   ' + x for x in free]
+                f'   {LABEL[key]}: لم يتم{_age(since, now)} — {TODO[key]}'] + ['   ' + x for x in free] + \
+            (['   ' + check_line(row)] if check_line(row) and key in CHECKED else [])
         items.append((since or now, row, done, key, text))
     if not items:
         return ''
@@ -288,6 +289,103 @@ def tick(now=None):
     return text
 
 
+CHECKED = ('requested', 'invoice', 'paid', 'linked')  # links the FASAH proof can settle
+CHECK_SLOTS = (8, 13)  # 30–60 min before the 9:00 / 14:00 digests, so the digest shows a fresh proof
+CHECK_ACTOR = 'متابعة تلقائية سلطان'
+
+
+def check_line(row):
+    from app import shipment_workflow as sw
+    chk = sw._steps(row).get('do_check') or {}
+    if not chk.get('result'):
+        return ''
+    when = str(chk.get('at') or '')[11:16]
+    return {'no_do': f'❌ فسح ({when}): «لا يوجد إذن تسليم» — الوكيل لم يربط الإذن بعد. أرسل التذكير الآن.',
+            'linked': f'✅ فسح ({when}): الإذن مربوط — تظهر مواعيد الشاحنات.'}.get(chk['result'], f"⚠️ فسح ({when}): {str(chk.get('text') or '')[:80]}")
+
+
+def pending_checks(now=None):
+    """Declaration numbers of open bills whose D/O link is not proven yet (the work computer checks them in FASAH)."""
+    from app import shipment_workflow as sw
+    sw.init()
+    now = now or dt.datetime.now(RIYADH)
+    out = []
+    with db() as c:
+        rows = [(r, _returns(c, r)) for r in open_files(c, now)]
+    for row, returns in rows:
+        number = ''.join(ch for ch in str(row.get('declaration_no') or '') if ch.isdigit())
+        if 6 <= len(number) <= 8 and current(state(row, returns)) in CHECKED:
+            out.append(number)
+    return list(dict.fromkeys(out))[:15]
+
+
+def queue_check(numbers=None, actor=CHECK_ACTOR):
+    """Queue ONE read-only FASAH check (truck-appointment search) for these declarations."""
+    from app import agent_runner
+    numbers = numbers if numbers is not None else pending_checks()
+    if not numbers:
+        return None, 'لا توجد بوليصة مفتوحة برقم بيان تنتظر ربط الإذن.'
+    return agent_runner.create_task('fasah_do_check', {'numbers': numbers}, actor)
+
+
+def check_tick(now=None):
+    now = (now or dt.datetime.now(RIYADH)).astimezone(RIYADH)
+    if now.hour not in CHECK_SLOTS or now.minute < 30:
+        return None
+    with db() as c:
+        c.execute('CREATE TABLE IF NOT EXISTS do_chain_runs(slot TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())')
+        if not c.execute('INSERT INTO do_chain_runs(slot) VALUES(%s) ON CONFLICT DO NOTHING RETURNING slot',
+                         (f'{now.date()}-check-{now.hour}',)).fetchone():
+            return None
+    tid, msg = queue_check()
+    print('DO_CHAIN_CHECK_QUEUED', tid, flush=True)
+    return tid
+
+
+def after_check(tid):
+    """Record the FASAH proof: «linked» closes the link in the chain; «no_do» is kept on the file for the digest."""
+    from app import shipment_workflow as sw
+    try:
+        with db() as c:
+            f = c.execute('SELECT data FROM runner_files WHERE task_id=%s AND verified ORDER BY id DESC LIMIT 1', (tid,)).fetchone()
+            task = c.execute('SELECT created_by FROM runner_tasks WHERE id=%s', (tid,)).fetchone()
+        data = bytes(f['data']).decode('utf-8') if f else '[]'
+        results = json.loads(data)
+    except Exception as exc:
+        print('DO_CHECK_READ', tid, type(exc).__name__, str(exc)[:120], flush=True)
+        return []
+    at = dt.datetime.now(RIYADH).isoformat(timespec='minutes')
+    lines_out, missing = [], []
+    for r in results if isinstance(results, list) else []:
+        number, result = str(r.get('number') or ''), str(r.get('result') or '')
+        with db() as c:
+            rows = c.execute("SELECT * FROM shipment_files WHERE regexp_replace(COALESCE(declaration_no,''),'\\D','','g')=%s", (number,)).fetchall()
+        for row in rows:
+            with db() as c:
+                cur = c.execute('SELECT steps FROM shipment_files WHERE id=%s FOR UPDATE', (row['id'],)).fetchone()
+                steps = dict(sw._steps(cur), do_check={'at': at, 'result': result, 'terminal': r.get('terminal') or '',
+                                                        'text': str(r.get('text') or '')[:200], 'task': tid})
+                c.execute('UPDATE shipment_files SET steps=%s WHERE id=%s', (json.dumps(steps, ensure_ascii=False), row['id']))
+            if result == 'linked':
+                with db() as c:
+                    returns = _returns(c, row)
+                if 'linked' not in state(row, returns):
+                    record(row['bill_no'], 'linked', 'تحقق آلي من فسح: ظهرت مواعيد الشاحنات' +
+                           (f" ({r.get('terminal')})" if r.get('terminal') else ''), 'سلطان')
+            elif result == 'no_do':
+                missing.append(f"• {(row.get('customer') or '؟')[:40]} — {row['bill_no']} (بيان {number})")
+        lines_out.append(f'{number}: {result}')
+    print('DO_CHECK_DONE', tid, ' | '.join(lines_out)[:300], flush=True)
+    if missing and not str((task or {}).get('created_by') or '').startswith('متابعة تلقائية'):
+        try:
+            from app.agent_runner import notify
+            notify('🚢 سلطان — فحص فسح: إذن التسليم غير مربوط في:\n' + '\n'.join(missing) +
+                   '\nسأجهز تذكير الوكيل بفاتورته وإيصال السداد (يُرسل بعد «نفذ»).')
+        except Exception:
+            pass
+    return results
+
+
 def register_worker(app):
     async def loop():
         from starlette.concurrency import run_in_threadpool
@@ -295,6 +393,7 @@ def register_worker(app):
         await asyncio.sleep(300)
         while True:
             try:
+                await run_in_threadpool(check_tick)
                 text = await run_in_threadpool(tick)
                 if text:
                     await deliver(text)
