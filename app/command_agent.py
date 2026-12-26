@@ -233,6 +233,8 @@ TOOLS = [
                       'invoice_items': {'type': 'string', 'description': 'this invoice\'s lines «MODEL | quantity | value», one per line — only when the SABER certificate covers more than this invoice'},
                       'quantity_rule': {'type': 'string', 'enum': ['invoice', 'saber']}},
                       'required': ['customs', 'importer', 'invoice_number', 'invoice_total', 'currency', 'exporter', 'description']}},
+    {'name': 'fasah_do_check', 'description': 'سلطان — PROVE IN FASAH whether the delivery order is linked: the work computer opens «حجز موعد شاحنة جديد», searches each customs declaration number (DP World then RSGT) and reads the answer — slots = linked, «لا يوجد إذن تسليم» = not linked. Read-only: never picks a slot and never submits. numbers = declaration numbers (e.g. 1301641); empty = every open bill whose D/O link is not proven yet. Use for «شيك ربط إذن التسليم» «هل انربط الإذن» and before every truck appointment.',
+     'input_schema': {'type': 'object', 'properties': {'numbers': {'type': 'string', 'description': 'declaration numbers separated by spaces/commas; empty = all open bills'}}}},
     {'name': 'fasah_copy', 'description': 'Manager only. COPY AN EARLIER FASAH IMPORT DECLARATION into a new draft on the work computer («إنشاء نسخة» → نعم): same page 1 (customs, importer, authorization). Use when the manager says «انسخ البيان السابق» (e.g. مواقيد). number = the earlier declaration number (or its 14-digit reference). Never submits.',
      'input_schema': {'type': 'object', 'properties': {'number': {'type': 'string'}}, 'required': ['number']}},
     {'name': 'fasah_items', 'description': 'Manager only. ENTER THE ITEMS of the FASAH declaration draft the broker opened on the work computer («الفواتير و الأصناف», invoice already saved), one item per SABER product certificate («الأصناف حسب شهادات سابر»): reads the SABER shipment certificate PDF sent in the last 3 days (name = part of its file name, optional), takes HS, quantity, value and origin from it, spreads the total gross weight and packages over the items by value, then the work computer uploads 10 items at a time with FASAH multi-items Excel, links each to its SABER product, sets the storage location and the item attestations and SAVES each batch into the draft. Never submits («تقديم») and never pays. description = the goods description for every item (e.g. «ألعاب أطفال»); gross = total gross weight kg; packages = total cartons; storage = city (جدة default); start = item number to continue from after a FASAH session ended. Use for «دخّل الأصناف في فسح حسب سابر» «كمّل الأصناف من 51».',
@@ -1921,6 +1923,13 @@ def tool_team_documents(c, a):
         return 'قائمة ملفات الفريق للمدير فقط.'
     from app import fasah_declaration
     return fasah_declaration.team_documents_text()
+
+
+def tool_fasah_do_check(c, a):
+    from app import do_chain
+    numbers = re.findall(r'\d{6,8}', str(a.get('numbers') or ''))
+    tid, msg = do_chain.queue_check(numbers or None, _member().get('name') or 'سلطان')
+    return msg if tid else (msg or 'تعذر إنشاء مهمة الفحص.')
 
 
 def tool_fasah_copy(c, a):

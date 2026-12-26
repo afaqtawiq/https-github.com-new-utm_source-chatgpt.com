@@ -114,3 +114,37 @@ def test_chain_on_database():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     r = subprocess.run([sys.executable, '-c', SCRIPT], cwd=root, capture_output=True, text=True, timeout=90)
     assert r.stdout.strip().endswith('OK'), r.stderr[-3000:] + r.stdout[-1500:]
+
+
+# ---- FASAH proof of the D/O link (owner, 26 Dec 2026: «تأخير إذن التسليم تقصير مباشر») ----
+def test_check_line_shows_fasah_proof():
+    assert dc.check_line(row()) == ''
+    no = row(steps='{"do_check":{"at":"2026-12-26T08:31+03:00","result":"no_do"}}')
+    assert 'لا يوجد إذن تسليم' in dc.check_line(no) and '08:31' in dc.check_line(no)
+    ok = row(steps='{"do_check":{"at":"2026-12-26T08:31+03:00","result":"linked"}}')
+    assert 'مربوط' in dc.check_line(ok)
+
+
+def test_check_slots_before_digest():
+    assert all(h + 1 in dc.SLOTS for h in dc.CHECK_SLOTS)
+
+
+def test_sultan_has_the_fasah_check():
+    from app import agent_runner, command_agent, virtual_office
+    assert 'fasah_do_check' in virtual_office.DEPARTMENTS['containers']['tools']
+    assert callable(command_agent.tool_fasah_do_check)
+    assert agent_runner.KINDS.get('fasah_do_check')
+
+
+def test_runner_check_is_read_only():
+    src = open('desktop-runner/afaq_runner.py', encoding='utf-8').read()
+    body = src[src.index('DO_CHECK_AREAS'):src.index('def find_row')]
+    assert 'تقديم الطلب' not in body and "type=radio" not in body and 'التالي' not in body
+    assert 'لا يوجد إذن تسليم' in body or 'إذن تسليم' in body
+
+
+@db_only
+def test_create_task_validates_numbers():
+    from app import agent_runner as ar
+    tid, msg = ar.create_task('fasah_do_check', {'numbers': ['abc']}, 'اختبار')
+    assert tid is None and 'رقم بيان' in msg
