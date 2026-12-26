@@ -200,7 +200,7 @@ DEPARTMENTS = {
                  'العنوان يؤخذ من shipping_agents_directory حرفيًا — لا تكتب عنوان وكيل من الذاكرة.'),
         'tools': ('track_container', 'container_update', 'containers_status', 'container_line', 'line_tariff',
                   'free_time_extension', 'free_time_result', 'detention_claim', 'detention_exposure', 'port_storage',
-                  'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request', 'delivery_order_chain', 'fasah_do_check', 'line_replies', 'line_email', 'team_documents',
+                  'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request', 'delivery_order_chain', 'payment_papers', 'fasah_do_check', 'line_replies', 'line_email', 'team_documents',
                   'port_mail', 'mail_open'),
         'actions': (('⚓ بريد الموانئ', 'وش وصل من موانئ دبي والبحر الأحمر على الإيميل؟'),
                     ('📇 دليل وكلاء الملاحة', 'اعرض دليل وكلاء الملاحة المسجلين'),
@@ -240,9 +240,14 @@ DEPARTMENTS = {
                  'حددي الشحنة أو البيان من كلام المالك والحوار أو ملف الشحنة. للعميل غير التعاقدي الذي له فاتورة مفتوحة ببنودها استدعي shipment_invoice(action=issue) لإقفالها وإظهار رابط PDF ورقم المطالبة. '
                  'لعميل العقد استدعي record_declaration_billing برقم البيان: تتحقق الأداة من المسودة أو المطالبة السابقة وتعرض رابطها، أو تقرأ البيان من فسح إذا نقصت بياناته. لا تعيدي القيد ولا تفتحي فاتورة شحنة لعميل عقد. '
                  'إن لم تتحدد الشحنة أو البيان بعد البحث، اسألي عن المعلومة الواحدة الفاصلة. إذا كانت مسودة تنتظر الترحيل فقولي ذلك وأعطي رابطها، ولا تصفي المطالبة بأنها فاتورة ضريبية نظامية؛ إن طلب فاتورة ضريبية تحديدًا فوضحي نوع المستند المتاح ولا تدّعي إصدارها. '
+                 # Owner 26 Dec 2026: «نورة تطلب أي فاتورة وسدادها ابتداء من فاتورة الوكيل … أولًا بأول»
+                 'فواتير الشحنة وسدادها أولًا بأول (قرار المالك 26 ديسمبر 2026): لكل بوليصة تطلبين بالترتيب: فاتورة الوكيل الملاحي وإيصال سدادها، '
+                 'فاتورة المشغل (موانئ دبي أو بوابة البحر الأحمر) وإيصال سدادها، فاتورة الموانئ وإيصال سدادها، ثم الأرضيات وإيصال سدادها. '
+                 'أول ما يصل ملف اقرئيه بـ ask_document وسجليه بـ payment_papers برقم المستند، ثم اطلبي الناقص التالي في نفس الرد. '
+                 'لا تنتظري تقفيل الشحنة، ولا تسجلي سدادًا بلا إيصال، ولا تقولي «لا توجد أرضيات» إلا إذا أكدها المالك أو الفريق. '
                  'جدول كشف استيراد (صورة أو PDF أو Excel) والمطلوب فرزه بين الجهات: شغّلي split_import_statement — تقرأ كل الصفوف '
                  'وتفرز الياسمين (فواتير AB) وAbid Fast Cargo (فواتير AFCT) وعمران (الباقي) وتستبعد البيانات المسجلة لعميل آخر، وتعطي PDF لكل جهة. لا تقولي «تعذر قراءة الصفوف» قبل تشغيلها.'),
-        'tools': ('advance_settlement', 'split_import_statement', 'customer_statement', 'supplier_statement', 'finance_post', 'finance_playbook', 'finance_overview', 'monthly_profit', 'billing_contract', 'shipment_invoice', 'receivables_aging', 'finance_checks', 'documents_total', 'fasah_count', 'billing_gap', 'declaration_info', 'record_declaration_billing', 'customer_balance', 'record_payment', 'record_expense', 'expenses_list', 'collect_invoice', 'collect_in_group', 'collections_followup', 'party_statement', 'fasah_billing',
+        'tools': ('advance_settlement', 'split_import_statement', 'customer_statement', 'supplier_statement', 'finance_post', 'finance_playbook', 'finance_overview', 'monthly_profit', 'billing_contract', 'shipment_invoice', 'payment_papers', 'team_documents', 'receivables_aging', 'finance_checks', 'documents_total', 'fasah_count', 'billing_gap', 'declaration_info', 'record_declaration_billing', 'customer_balance', 'record_payment', 'record_expense', 'expenses_list', 'collect_invoice', 'collect_in_group', 'collections_followup', 'party_statement', 'fasah_billing',
                   'statement_to_group', 'open_fasah', 'runner_status', 'runner_stop', 'runner_deny'),
         'actions': (('🖥️ افتح فسح على جهاز آفاق طويق', 'افتح فسح على جهاز آفاق طويق، وأنا أدخل معلومات الدخول'),
                     ('📋 سجّل كشوفات سلة الرحائب من فسح', 'سجل حسابات سلة الرحائب من فسح'),

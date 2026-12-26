@@ -307,6 +307,8 @@ from app.ops_watch import register_worker as register_ops_watch
 register_ops_watch(app)
 from app.do_chain import register_worker as register_do_chain
 register_do_chain(app)
+from app.payment_papers import register_worker as register_payment_papers
+register_payment_papers(app)
 from app.prospect_followups import register_worker as register_prospect_followups
 register_prospect_followups(app)
 from app.campaign_relaunch import register_worker as register_campaign_relaunch
