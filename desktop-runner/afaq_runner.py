@@ -1248,7 +1248,13 @@ class Task:
         and take it from a real download, from the new tab's blob, or from the preview's own download button."""
         import base64
         downloads = []
-        page.on('download', downloads.append)
+
+        # 23 Dec 2026 (طلبات هند #2–#4): Playwright cannot register a built-in method (list.append) as a handler — it
+        # raised AttributeError before any click, so EVERY PDF/Excel in a group failed while pictures still came through.
+        def on_download(download):
+            downloads.append(download)
+
+        page.on('download', on_download)
         before = set(self.context.pages)
         try:
             arrow = row.locator('[data-icon="audio-download"], [data-icon="media-download"], [data-icon="download"]').first
@@ -1288,7 +1294,7 @@ class Task:
             return None
         finally:
             try:
-                page.remove_listener('download', downloads.append)
+                page.remove_listener('download', on_download)
             except Exception:
                 pass
             try:
