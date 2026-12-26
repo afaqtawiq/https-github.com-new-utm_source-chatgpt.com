@@ -187,6 +187,9 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['download_test', 'read_page', 'download_file', 'fill_form', 'fasah_declarations', 'fasah_details', 'inspect_form']}, 'url': {'type': 'string'}, 'which': {'type': 'string'}, 'party': {'type': 'string'}, 'since': {'type': 'string'}, 'pages': {'type': 'string'}, 'number': {'type': 'string'}, 'fields': {'type': 'array', 'items': {'type': 'object', 'properties': {'label': {'type': 'string'}, 'value': {'type': 'string'}}}}, 'submit_label': {'type': 'string'}}, 'required': ['kind']}},
     {'name': 'delivery_order_chain', 'description': 'سلطان — سلسلة إذن التسليم لبوليصة واحدة: requested → invoice → paid → linked → returned → closed. Without step: shows what is done, the open link and the containers\' free day. With step: records that this link is DONE — only when the owner/team states it or a document proves it (never guess; a D/O is linked only when FASAH shows it). note = invoice number/amount, SADAD or payment reference. Records internally; pays and sends nothing.',
      'input_schema': {'type': 'object', 'properties': {'query': {'type': 'string'}, 'step': {'type': 'string', 'enum': ['requested', 'invoice', 'paid', 'linked', 'returned', 'closed']}, 'note': {'type': 'string'}}, 'required': ['query']}},
+    {'name': 'payment_papers', 'description': 'نورة — فواتير الشحنة وإيصالات سدادها أولًا بأول لبوليصة واحدة، بالترتيب: line (الوكيل الملاحي) → operator (موانئ دبي أو بوابة البحر الأحمر: الفحص والمناولة) → mawani (أجور الهيئة العامة للموانئ) → storage (الأرضيات، تصدر من الهيئة العامة للموانئ). Without side: shows what arrived and what is missing. side=invoice or receipt records one document and REQUIRES doc_id = number of the file the team sent (team_documents); read it with ask_document first and copy amount, ref (invoice number) and receipt_ref (SADAD/transfer reference) exactly. side=none only when the owner/team states that this cost does not exist. Records internally; pays and sends nothing.',
+     'input_schema': {'type': 'object', 'properties': {'query': {'type': 'string', 'description': 'bill, container or customer'}, 'kind': {'type': 'string', 'enum': ['line', 'operator', 'mawani', 'storage']},
+        'side': {'type': 'string', 'enum': ['invoice', 'receipt', 'none']}, 'doc_id': {'type': 'integer'}, 'amount': {'type': 'string'}, 'ref': {'type': 'string'}, 'receipt_ref': {'type': 'string'}, 'note': {'type': 'string'}}, 'required': ['query']}},
     {'name': 'line_replies', 'description': 'WHAT THE SHIPPING LINE ACTUALLY ANSWERED on one B/L or container: reads the bodies of the line\'s emails in the official inbox (without quoted history or auto-acknowledgements) and lists what the line asked us for (original B/L, NCD, authorization, CR, tax certificate…). Run it BEFORE any new email to a line about a B/L, and whenever the owner asks about a D/O, telex or line follow-up.',
      'input_schema': {'type': 'object', 'properties': {'bill': {'type': 'string'}}, 'required': ['bill']}},
     {'name': 'line_email', 'description': 'EMAIL TO A SHIPPING LINE WITH FILES ATTACHED (D/O request, documents, follow-up). to = the line address EXACTLY as in shipping_agents_directory; doc_ids = ids of the team documents to attach (from team_documents / the files the owner sent); shipment_docs=true also attaches the documents kept in the shipment file of bill. Returns the attachment list and the REAL «نفذ» code. Use it instead of send_email whenever the email mentions attachments — send_email cannot attach anything.',
@@ -1231,7 +1234,9 @@ def tool_shipment_invoice(c, a):
         if act == 'cancel':
             return job_files.cancel(a.get('job') or a.get('customer') or a.get('ref') or '', who)
         if act in ('issue', 'close'):
-            return job_files.close(a.get('job') or a.get('customer') or a.get('ref') or '', system_user(), lambda action: _pending(c, action))
+            text = job_files.close(a.get('job') or a.get('customer') or a.get('ref') or '', system_user(), lambda action: _pending(c, action))
+            from app import payment_papers
+            return text + payment_papers.close_warning(text)
         return job_files.show(a.get('job') or a.get('customer') or a.get('ref') or '')
     except ValueError as exc:
         return 'تعذر: ' + str(exc)
@@ -2178,6 +2183,12 @@ def tool_ask_colleague(c, a):
 def tool_delivery_order_chain(c, a):
     from app import do_chain
     return do_chain.record(a.get('query'), a.get('step') or '', a.get('note') or '', _member().get('name') or '')
+
+
+def tool_payment_papers(c, a):
+    from app import payment_papers
+    return payment_papers.record(a.get('query'), a.get('kind') or '', a.get('side') or '', a.get('doc_id'), a.get('amount'),
+                                 a.get('ref') or '', a.get('receipt_ref') or '', a.get('note') or '', _member().get('name') or 'نورة')
 
 
 def tool_line_replies(c, a):
