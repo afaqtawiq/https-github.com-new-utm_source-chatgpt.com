@@ -525,7 +525,8 @@ def run(query, actor=''):
     arriving = row.get('eta') and row['eta'] - now <= dt.timedelta(days=3)
     out.append('\n5️⃣ إذن التسليم (D/O) من الوكيل الملاحي' + (f" ({contact['name']} — {contact['email']})" if contact else '') + ':')
     if (steps.get('delivery_order') or {}).get('status') == 'sent':
-        out.append('   طُلب ✅ — ننتظر رد الوكيل والفاتورة.')
+        from app import do_chain
+        out.append('   طُلب ✅\n   ' + do_chain.card_line(row).replace('\n', '\n   '))
     elif not contact:
         out.append('   ما عندي إيميل الوكيل لهذا الخط — أضفه من صفحة وكلاء الملاحة.')
     elif not arriving:

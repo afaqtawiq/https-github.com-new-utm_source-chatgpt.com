@@ -185,6 +185,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'which': {'type': 'string', 'enum': ['import', 'export']}}}},
     {'name': 'runner_task', 'description': 'Manager only. Create a task for the WORK COMPUTER browser: download_test (first trial), read_page (url), download_file (url), fill_form (url + fields [{label,value}] + optional submit_label; submitting waits for the manager approval), fasah_declarations (which import/export, party = importer/exporter name filter e.g. «سلة», since YYYY-MM-DD, pages 1-20 — read-only list; new unbilled سلة الرحائب declarations are then prepared for billing with a confirmation code), fasah_details (number — read one declaration invoice and fees), inspect_form (describe the FASAH screen the manager already opened, e.g. «بيان جديد»: fields, types, drop-down options, buttons — read-only, no typing or clicking; use for «اقرأ شاشة البيان الجديد في فسح» «افحص خانات البيان»). Allowed sites only; never passwords/OTP.',
      'input_schema': {'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['download_test', 'read_page', 'download_file', 'fill_form', 'fasah_declarations', 'fasah_details', 'inspect_form']}, 'url': {'type': 'string'}, 'which': {'type': 'string'}, 'party': {'type': 'string'}, 'since': {'type': 'string'}, 'pages': {'type': 'string'}, 'number': {'type': 'string'}, 'fields': {'type': 'array', 'items': {'type': 'object', 'properties': {'label': {'type': 'string'}, 'value': {'type': 'string'}}}}, 'submit_label': {'type': 'string'}}, 'required': ['kind']}},
+    {'name': 'delivery_order_chain', 'description': 'سلطان — سلسلة إذن التسليم لبوليصة واحدة: requested → invoice → paid → linked → returned → closed. Without step: shows what is done, the open link and the containers\' free day. With step: records that this link is DONE — only when the owner/team states it or a document proves it (never guess; a D/O is linked only when FASAH shows it). note = invoice number/amount, SADAD or payment reference. Records internally; pays and sends nothing.',
+     'input_schema': {'type': 'object', 'properties': {'query': {'type': 'string'}, 'step': {'type': 'string', 'enum': ['requested', 'invoice', 'paid', 'linked', 'returned', 'closed']}, 'note': {'type': 'string'}}, 'required': ['query']}},
     {'name': 'line_replies', 'description': 'WHAT THE SHIPPING LINE ACTUALLY ANSWERED on one B/L or container: reads the bodies of the line\'s emails in the official inbox (without quoted history or auto-acknowledgements) and lists what the line asked us for (original B/L, NCD, authorization, CR, tax certificate…). Run it BEFORE any new email to a line about a B/L, and whenever the owner asks about a D/O, telex or line follow-up.',
      'input_schema': {'type': 'object', 'properties': {'bill': {'type': 'string'}}, 'required': ['bill']}},
     {'name': 'line_email', 'description': 'EMAIL TO A SHIPPING LINE WITH FILES ATTACHED (D/O request, documents, follow-up). to = the line address EXACTLY as in shipping_agents_directory; doc_ids = ids of the team documents to attach (from team_documents / the files the owner sent); shipment_docs=true also attaches the documents kept in the shipment file of bill. Returns the attachment list and the REAL «نفذ» code. Use it instead of send_email whenever the email mentions attachments — send_email cannot attach anything.',
@@ -2162,6 +2164,11 @@ def tool_ask_colleague(c, a):
     finally:
         COLLEAGUE_DEPTH.reset(depth)
     return f"رد {virtual_office.DEPARTMENTS[key].get('person')}:\n{reply}"
+
+
+def tool_delivery_order_chain(c, a):
+    from app import do_chain
+    return do_chain.record(a.get('query'), a.get('step') or '', a.get('note') or '', _member().get('name') or '')
 
 
 def tool_line_replies(c, a):
