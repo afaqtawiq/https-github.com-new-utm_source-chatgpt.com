@@ -381,7 +381,7 @@ def card(r):
              (f"🧾 البيان: {r['declaration_no']}" if r.get('declaration_no') else '🧾 البيان: لم يُسجل بعد'),
              (f"🏢 المخلص/المكتب المفوّض: {broker_name(r['broker'])}" if r.get('broker') else ''),
              ('📎 المستندات المحفوظة: ' + (documents_text(r['bill_no']) or 'لا يوجد — ارفع البوليصة ليحفظها الملف')),
-             f'📍 المرحلة: {label}', f'➡️ الخطوة التالية: {nxt}', _handoff_line(r),
+             f'📍 المرحلة: {label}', f'➡️ الخطوة التالية: {nxt}', _handoff_line(r), _do_chain(r),
              (f"📝 ملاحظات: {r['notes']}" if r.get('notes') else ''), _activity(r)]
     return '\n'.join(x for x in lines if x)
 
@@ -391,6 +391,11 @@ def _activity(r):
     from app import shipment_activity
     lines = shipment_activity.recent_lines(r, 8)
     return ('🗂 آخر الحركات (الأحدث آخرًا):\n' + '\n'.join('• ' + x for x in lines)) if lines else '🗂 آخر الحركات: لا شيء مسجل بعد'
+
+
+def _do_chain(r):
+    from app import do_chain
+    return do_chain.card_line(r)
 
 
 def _handoff_line(r):

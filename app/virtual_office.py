@@ -185,6 +185,10 @@ DEPARTMENTS = {
                  'ما طلبه الوكيل الملاحي نفسه كتابيًا في مراسلات هذه البوليصة بالذات؛ متطلبات شحنة أخرى لا تنطبق على هذه. '
                  'ولا تقل إن الطلب «غير منطقي» قبل الوصول: طلب إذن التسليم يُرسل قبل وصول الشحنة عادي. '
                  'إذا طلب الوكيل مستندًا، اذكره للمالك في سطر واحد مع اسم الوكيل وتاريخ رده. '
+                 # Owner 26 Dec 2026: a customer's D/O stayed unlinked two days after its invoice was paid.
+                 'متابعة البوليصة حتى الإقفال (قرار المالك 26 ديسمبر 2026): مسؤوليتك لا تنتهي بإرسال طلب الإذن. تابع بالترتيب: صدور الفاتورة، سدادها، '
+                 'إرسال الإيصال للوكيل في نفس اليوم، ربط الإذن في فسح، تمديد الحاوية، إعادتها، ثم تقفيل الملف — بأداة delivery_order_chain. '
+                 'كل ما يبلغك المالك أو يثبت مستند أن خطوة تمت سجّلها فورًا، ولا تقل «ننتظر الوكيل» بدون ذكر منذ متى وما الإجراء التالي. '
                  'قبل أي إيميل جديد للوكيل عن بوليصة شغّل line_replies لها: إذا الوكيل رد بطلب مستند أو إجراء، لا تعيد نفس الطلب — '
                  'بلّغ المالك بما طلبه الوكيل ونفّذه أو جهّز المستند المطلوب. '
                  # Owner 21 Dec 2026: Sultan wrote «يشمل كل المستندات» over a text-only email and invented a «نفذ» code.
@@ -194,7 +198,7 @@ DEPARTMENTS = {
                  'العنوان يؤخذ من shipping_agents_directory حرفيًا — لا تكتب عنوان وكيل من الذاكرة.'),
         'tools': ('track_container', 'container_update', 'containers_status', 'container_line', 'line_tariff',
                   'free_time_extension', 'free_time_result', 'detention_claim', 'detention_exposure', 'port_storage',
-                  'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request', 'line_replies', 'line_email', 'team_documents',
+                  'track_shipment', 'ask_eta_by_email', 'send_email', 'shipping_agents_directory', 'freight_quote_request', 'delivery_order_chain', 'line_replies', 'line_email', 'team_documents',
                   'port_mail', 'mail_open'),
         'actions': (('⚓ بريد الموانئ', 'وش وصل من موانئ دبي والبحر الأحمر على الإيميل؟'),
                     ('📇 دليل وكلاء الملاحة', 'اعرض دليل وكلاء الملاحة المسجلين'),
