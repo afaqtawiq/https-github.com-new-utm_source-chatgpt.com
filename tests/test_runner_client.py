@@ -160,3 +160,44 @@ def test_list_markers_are_written_so_whatsapp_does_not_auto_list():
             {'id': 'n2', 'incoming': False, 'outgoing': False, 'text': 'عنوان\n1) أول\n– بند\n  2) ثاني\nسعر 1.5 ريال'}]
     assert rn.Task.wa_posted(lines, before, rows)
     assert not rn.Task.wa_posted(lines, before, rows[:2])
+
+
+def test_group_read_skips_the_other_spelling_of_a_group_already_read(tmp_path):
+    """26 Dec 2026 logs: ~450 «ما لقيت قروب» a day — the server asks for «سكرتارية آفاق طويق» and «سكرتارية افاق طويق»
+    (and «Abid»/«A bid»); the found spelling was read and the other was searched and reported missing every few minutes."""
+    from unittest.mock import MagicMock
+    key = rn.Task.wa_group_key
+    assert key('سكرتارية آفاق طويق') == key('سكرتارية افاق طويق')
+    assert key('افاق طويق الادارة والمحاسبة') == key('آفاق طويق الإدارة والمحاسبة')
+    assert key('Abid') == key('A bid')
+    assert key('سكرتارية آفاق طويق') != key('افاق طويق الادارة والمحاسبة')
+
+    def run(groups, real):
+        task = object.__new__(rn.Task)
+        task.params = {'groups': groups}
+        task.dir = tmp_path
+        task.steps, task.opened = [], []
+        task.step = lambda text, ok=True, page=None: task.steps.append((text, ok))
+        task.poll = task.wait = lambda *a, **k: None
+        task.wa_type_search = lambda page, v: None
+        task.wa_secretary_rows = lambda page, name, msgs: (msgs, False)
+        task.upload = lambda path: path
+        def open_chat(page, v):
+            task.opened.append(v)
+            return v if v in real else ''
+        task.wa_open_chat = open_chat
+        page = MagicMock(url='https://web.whatsapp.com/')
+        page.locator.return_value.count.return_value = 1
+        page.locator.return_value.first.count.return_value = 0
+        page.evaluate.return_value = [{'id': 'm1', 'text': 'x'}]
+        task.context = MagicMock(pages=[page])
+        task.do_wa_group_read()
+        return task
+
+    t = run(['سكرتارية آفاق طويق', 'سكرتارية افاق طويق'], {'سكرتارية آفاق طويق'})
+    assert [ok for _, ok in t.steps] == [True]
+    assert 'سكرتارية افاق طويق' not in t.opened  # never searched once the group was read
+    t = run(['افاق طويق الادارة والمحاسبة', 'آفاق طويق الإدارة والمحاسبة'], {'آفاق طويق الإدارة والمحاسبة'})
+    assert [ok for _, ok in t.steps] == [True]  # first spelling missing is not reported: the second one is found
+    t = run(['سكرتارية آفاق طويق', 'مجموعة غير موجودة'], {'سكرتارية آفاق طويق'})
+    assert t.steps[-1] == ('ما لقيت قروب «مجموعة غير موجودة» في واتساب ويب', False)  # a really missing group is still reported
