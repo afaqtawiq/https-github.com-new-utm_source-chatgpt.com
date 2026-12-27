@@ -1198,7 +1198,9 @@ class Task:
                         m['shot'] = base64.b64encode(row.screenshot(type='jpeg', quality=70, timeout=8000)).decode()
                 except Exception:
                     pass
-            if self.params.get('collect'):
+            if self.params.get('collect') and self.params.get('files'):  # Lama, 27 Dec 2026: the named files only
+                self.wa_collect_named(page, name, self.params['files'])
+            elif self.params.get('collect'):
                 self.wa_collect_files(page, name, msgs[-40:])
             elif self.params.get('docs'):  # wa_follow: only the new messages' documents (owner, 16 Dec 2026)
                 self.wa_collect_files(page, name, msgs[-8:], limit=4)
@@ -1786,6 +1788,60 @@ class Task:
             if any(r.get('id') not in before for r in rows):
                 return True
         raise ValueError('أرفقت الصوت لكن ما ظهر في القروب')
+
+    @staticmethod
+    def wa_file_key(name):
+        import re as _re
+        base = _re.sub(r'\.(pdf|xlsx?|csv|docx?|jpe?g|png)$', '', str(name or '').strip(), flags=_re.I)
+        return _re.sub(r'[^0-9a-z\u0600-\u06ff]', '', base.casefold())
+
+    @classmethod
+    def wa_file_matches(cls, name, wanted):
+        a, b = cls.wa_file_key(name), cls.wa_file_key(wanted)
+        return bool(a and b and (a == b or (min(len(a), len(b)) >= 8 and (a in b or b in a))))
+
+    def wa_collect_named(self, page, group, wanted, pages=25):
+        """Lama, 27 Dec 2026: «Shipment Certificate No_ OM-26-2587908.pdf» was asked by name and the read brought three
+        other files of the group (or nothing). Only documents whose name matches a requested name are downloaded; older
+        messages are scrolled into view (up to `pages` screens) until every name is found. Read-only."""
+        import re as _re
+        left = [w for w in wanted if self.wa_file_key(w)]
+        seen, moved = set(), False
+        try:
+            for _ in range(pages + 1):
+                for m in (page.evaluate(self.WA_READ_JS) or [])[::-1]:
+                    mid = str(m.get('id') or '').replace('"', '')
+                    if not left or mid in seen or not m.get('media'):
+                        continue
+                    seen.add(mid)
+                    fname = next((ln.strip() for ln in str(m.get('text') or '').splitlines()
+                                  if _re.search(r'\.(pdf|xlsx?|docx?)$', ln.strip(), _re.I) and any(self.wa_file_matches(ln, w) for w in left)), '')
+                    if not fname:
+                        continue
+                    try:
+                        row = page.locator('#main [data-id="' + mid + '"]').first
+                        row.scroll_into_view_if_needed(timeout=4000)
+                        data = self.wa_fetch_document(page, row, fname)
+                        page.keyboard.press('Escape')
+                        if not data:
+                            self.step('ما نزل «' + fname + '» من «' + group + '»', False)
+                            continue
+                        path = self.dir / _re.sub(r'[^\w.\-؀-ۿ ]', '_', fname)[:100]
+                        path.write_bytes(data)
+                        if self.upload(path):
+                            left = [w for w in left if not self.wa_file_matches(fname, w)]
+                    except Exception as exc:
+                        self.step('تعذر تنزيل «' + fname + '» من «' + group + '»: ' + type(exc).__name__, False)
+                if not left or not page.evaluate(self.WA_HISTORY_SCROLL_JS, 'older'):
+                    break
+                moved = True
+                self.wait(page, 1.2)
+        finally:
+            if moved:
+                page.evaluate(self.WA_HISTORY_SCROLL_JS, 'bottom')
+        got = len(wanted) - len(left)
+        self.step('📎 جمعت ' + str(got) + ' من ' + str(len(wanted)) + ' ملف مطلوب بالاسم من «' + group + '»'
+                  + ('' if not left else ' — ما لقيت: ' + '، '.join(left)), not left)
 
     def wa_collect_files(self, page, group, msgs, limit=15):
         """Owner, 15 Dec 2026 (to نورة): «في مجموعة مدى التطوير جمعي لي البيان الجمركي وفاتورة الوكيل والسداد». The files of
