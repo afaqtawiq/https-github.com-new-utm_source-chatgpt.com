@@ -1125,6 +1125,14 @@ class Task:
       return out.slice(0, 6);
     }"""
 
+    @staticmethod
+    def wa_group_key(name):
+        """One key for the spellings of one group name («سكرتارية آفاق طويق» / «سكرتارية افاق طويق», «Abid» / «A bid»)."""
+        import re as _re
+        t = unicodedata.normalize('NFKC', str(name or '')).lower()
+        t = _re.sub('[أإآٱ]', 'ا', t).replace('ى', 'ي').replace('ة', 'ه')
+        return _re.sub(r'[\s\u0640\u064B-\u0652/._-]+', '', t)
+
     def do_wa_group_read(self):
         """Read the latest messages of named WhatsApp groups from WhatsApp Web, read-only (owner, 13 Dec 2026: أمجد
         «لازم يقرا القروبات عشان يقدر يجمع المعلومات»). Nothing is typed in a group; only the group is opened."""
@@ -1152,7 +1160,13 @@ class Task:
                 path = self.dir / 'wa_groups.txt'
                 path.write_text('[]', encoding='utf-8')
                 return self.upload(path)
-        for group in groups:
+        read_keys = set()
+        for gi, group in enumerate(groups):
+            # 26 Dec 2026: the server asks for both spellings of one group; once one is read the other is skipped, and a
+            # spelling that isn't found is only reported when no other spelling of the same group is left to try.
+            key = self.wa_group_key(group)
+            if key in read_keys:
+                continue
             # «مدي التطوير» typed for «مدى التطوير»: try the common Arabic spelling variants of the name too.
             variants = list(dict.fromkeys([group, _re.sub(r'ي(?=\s|$)', 'ى', group), group.replace('ى', 'ي'),
                                            _re.sub(r'ه(?=\s|$)', 'ة', group), group.replace('ة', 'ه')]))
@@ -1172,8 +1186,10 @@ class Task:
                 except Exception:  # one group that can't be found never stops the others
                     name = ''
             if not name:
-                self.step('ما لقيت قروب «' + group + '» في واتساب ويب', False)
+                if not any(self.wa_group_key(g) == key for g in groups[gi + 1:]):
+                    self.step('ما لقيت قروب «' + group + '» في واتساب ويب', False)
                 continue
+            read_keys.add(key)
             msgs = page.evaluate(self.WA_READ_JS) or []
             msgs, verified_secretariat = self.wa_secretary_rows(page, name, msgs)
             history_anchor = str(self.params.get('expected_group_anchor') or '')
