@@ -209,7 +209,7 @@ def start(a, actor=''):
             fname, data = fasah_items.find_certificate(a.get('saber_name') or '')
         if not data:
             return lines[0] + '\nما لقيت شهادة إرسالية سابر (PDF) في آخر 3 أيام — أرسلها على واتساب الوكيل أو ارفعها ثم أعد الطلب.'
-        items, notes = fasah_items.build(data, desc, a.get('gross'), a.get('packages'))
+        items, notes = fasah_items.build(data, desc, a.get('gross'), a.get('packages'), filename=fname)
         if not items:
             return lines[0] + '\nما قدرت أطلع أصناف من شهادة سابر: ' + ' '.join(notes)
         cert_no = sc.parse(sc.pdf_pages(data, max_pages=3, max_mb=40)).get('number') or ''

@@ -284,7 +284,20 @@ def is_question(text):
     return bool(text and _QUESTION.search(str(text)))
 
 
-def _content(row):
+def _saber_text(row, data):
+    """Faisal, 27 Dec 2026: parts 3/4 of a split SABER certificate failed in ask_document. Its own text layer is read
+    first (with the other parts of the same certificate), so products, HS codes and quantities do not depend on the model
+    finding them in a long PDF."""
+    try:
+        from app import saber_certificate
+        text = saber_certificate.read(data, filename=row.get('filename') or '')
+    except Exception as exc:
+        print('ASK_DOC_SABER', type(exc).__name__, str(exc)[:120], flush=True)
+        return []
+    return [{'type': 'text', 'text': 'قراءة نص شهادة سابر من الملف نفسه (مع باقي أجزائها إن وُجدت):\n' + text[:60000]}] if text else []
+
+
+def _content(row, lite=False):
     data = bytes(row['data'])
     kind, mime = kind_of(row.get('filename'), data)
     if kind == 'image':
@@ -292,8 +305,16 @@ def _content(row):
     if kind == 'word':
         return [{'type': 'text', 'text': 'نص ملف الوورد:\n' + word_text(data)[:150000]}]
     from app.statement_import import content_for
-    blocks = content_for(data, row['mime'])
-    if data.startswith(b'%PDF') and _scanned(data):
+    saber = _saber_text(row, data) if data.startswith(b'%PDF') else []
+    if lite and saber:  # second try: the certificate's own text is enough
+        return saber
+    if lite and data.startswith(b'%PDF'):
+        from app.saber_certificate import pdf_pages
+        text = '\n\f'.join(pdf_pages(data, max_pages=100, max_mb=40))
+        if len(text) > 200:
+            return [{'type': 'text', 'text': 'نص الملف (طبقة النص):\n' + text[:150000]}]
+    blocks = saber + content_for(data, row['mime'])
+    if not lite and data.startswith(b'%PDF') and _scanned(data):
         pages = pdf_page_images(data)
         if pages:
             blocks += [{'type': 'text', 'text': 'صور صفحات نفس الملف بدقة كاملة (مقطعة للقراءة) — اقرأ كل جزء منها:'}] + pages
@@ -312,25 +333,41 @@ def companions(row, minutes=10, limit=2):
 
 
 async def _ask_model(row, prompt, max_tokens=900, *, include_companions=True):
+    """The model's answer about the file. Faisal, 27 Dec 2026: parts 3/4 of a SABER certificate always failed — the part
+    went with the earlier parts sent minutes before (companions) and their page pictures, and the request was refused or
+    came back empty. A failed or empty first try is retried once with this file alone and its text layer."""
     key = os.getenv('ANTHROPIC_API_KEY', '')
     if not key:
         raise ValueError('قراءة الملفات غير مفعّلة على الخادم.')
-    content = []
     group = companions(row) + [row] if include_companions and row.get('sender') and row.get('created_at') else [row]
-    for i, item in enumerate(group, 1):
-        if len(group) > 1:
-            content.append({'type': 'text', 'text': f'الملف {i} من {len(group)}: {item.get("filename") or ""}'})
-        content += _content(item)
-    body = {'model': os.getenv('LOAD_VISION_MODEL', 'claude-sonnet-5'), 'max_tokens': max_tokens,
-            'messages': [{'role': 'user', 'content': content + [{'type': 'text', 'text': prompt}]}]}
-    async with httpx.AsyncClient(timeout=120) as client:
-        result = await client.post('https://api.anthropic.com/v1/messages', json=body,
-                                   headers={'x-api-key': key, 'anthropic-version': '2023-06-01'})
-        result.raise_for_status()
-    text = ''.join(p.get('text', '') for p in result.json().get('content', []) if p.get('type') == 'text').strip()
-    if not text:
-        raise ValueError('لم يصل رد من قراءة الملف؛ أعد السؤال بعد قليل.')
-    return text
+    error = ''
+    for lite in (False, True):
+        items = [row] if lite else group
+        content = []
+        for i, item in enumerate(items, 1):
+            if len(items) > 1:
+                content.append({'type': 'text', 'text': f'الملف {i} من {len(items)}: {item.get("filename") or ""}'})
+            content += _content(item, lite=lite)
+        body = {'model': os.getenv('LOAD_VISION_MODEL', 'claude-sonnet-5'), 'max_tokens': max_tokens,
+                'messages': [{'role': 'user', 'content': content + [{'type': 'text', 'text': prompt}]}]}
+        try:
+            async with httpx.AsyncClient(timeout=120) as client:
+                result = await client.post('https://api.anthropic.com/v1/messages', json=body,
+                                           headers={'x-api-key': key, 'anthropic-version': '2023-06-01'})
+                result.raise_for_status()
+            text = ''.join(p.get('text', '') for p in result.json().get('content', []) if p.get('type') == 'text').strip()
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            print('ASK_DOC_HTTP', row.get('id'), code, 'lite' if lite else 'full', exc.response.text[:200], flush=True)
+            if code not in (400, 413, 422, 500, 502, 503, 529):
+                raise
+            error = f'رفض قارئ الملفات الطلب (HTTP {code})'
+            continue
+        if text:
+            return text
+        error = 'وصل رد فارغ من قراءة الملف'
+        print('ASK_DOC_EMPTY', row.get('id'), 'lite' if lite else 'full', flush=True)
+    raise ValueError(error + ' حتى بعد إعادة المحاولة بالملف وحده؛ أعد السؤال بعد قليل أو أرسل الملف مرة ثانية.')
 
 
 async def answer(row, question, *, include_companions=True):
