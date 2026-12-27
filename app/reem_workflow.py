@@ -5,6 +5,8 @@ No marketing send, call, quote, or buyer-intent assertion is made here.
 import asyncio
 import datetime as dt
 import html
+import hashlib
+import json
 import os
 import re
 from urllib.parse import urlencode
@@ -44,6 +46,7 @@ COUNTRY_TERMS = {CHINA: ('china','中国','深圳','上海','广州','ningbo','s
 SERVICE_TERMS = ('freight', 'logistic', 'shipping', 'transport', 'trucking', 'import', 'export', 'trading', 'wholesale',
                  'شحن', 'نقل', 'لوجست', 'استيراد', 'تصدير', 'تجارة', 'توريد', '货运', '物流', '运输', '进出口', '出口', '贸易')
 PHONE = re.compile(r'(?:\+|00)?\d(?:[\s().-]*\d){8,14}')
+BATCH_LIMIT = 15
 
 
 def init():
@@ -62,6 +65,20 @@ def init():
             score INTEGER NOT NULL, stage TEXT NOT NULL DEFAULT 'review', opportunity_id BIGINT REFERENCES opportunities(id), next_due DATE, next_kind TEXT NOT NULL DEFAULT 'review',
             note TEXT NOT NULL DEFAULT '', email_draft_id BIGINT, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL)''')
         c.execute('ALTER TABLE reem_market_leads ADD COLUMN IF NOT EXISTS opportunity_id BIGINT REFERENCES opportunities(id)')
+        c.execute("ALTER TABLE reem_market_leads ADD COLUMN IF NOT EXISTS proposal_kind TEXT NOT NULL DEFAULT ''")
+        c.execute("ALTER TABLE reem_market_leads ADD COLUMN IF NOT EXISTS proposal_subject TEXT NOT NULL DEFAULT ''")
+        c.execute("ALTER TABLE reem_market_leads ADD COLUMN IF NOT EXISTS proposal_body TEXT NOT NULL DEFAULT ''")
+        c.execute('ALTER TABLE reem_market_leads ADD COLUMN IF NOT EXISTS proposal_prepared_at TIMESTAMPTZ')
+        c.execute('''CREATE TABLE IF NOT EXISTS reem_outreach_batches(
+            id BIGSERIAL PRIMARY KEY, approved_by BIGINT NOT NULL REFERENCES users(id),
+            created_at TIMESTAMPTZ NOT NULL)''')
+        c.execute('''CREATE TABLE IF NOT EXISTS reem_outreach_batch_items(
+            id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL REFERENCES reem_outreach_batches(id),
+            lead_id BIGINT NOT NULL REFERENCES reem_market_leads(id), approved_digest TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued', last_error TEXT NOT NULL DEFAULT '',
+            message_id BIGINT, created_at TIMESTAMPTZ NOT NULL, started_at TIMESTAMPTZ, finished_at TIMESTAMPTZ,
+            UNIQUE(batch_id,lead_id))''')
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS reem_one_active_batch_item ON reem_outreach_batch_items(lead_id) WHERE status IN ('queued','running','drafted','needs_review')")
 
 
 def e(v):
@@ -145,6 +162,118 @@ def qualify(item, country, sector, fetch=None):
         return None
 
 
+
+def proposal_for(lead):
+    """A suggested commercial category and neutral introduction; no claim of buying intent."""
+    sector = lead['sector']
+    china = lead['country'] == CHINA
+    partner = sector in (SECTORS[0], SECTORS[1], CHINA_SECTORS[0])
+    kind = ('شريك شحن دولي محتمل' if china else 'شريك نقل ولوجستيات محتمل') if partner else (
+        'مستورد محتمل' if sector == SECTORS[2] else 'مصدّر محتمل')
+    if china:
+        subject = 'Saudi and GCC logistics coordination — Afaq Tuwaiq'
+        opening = ('If your team coordinates international freight to Saudi Arabia or the GCC, we would welcome an introduction to explore local logistics cooperation.'
+                   if partner else 'If your company exports goods to Saudi Arabia or the GCC, we would welcome an introduction to explore whether our local services could assist your shipments.')
+        body = ('Hello,\n\nWe are Afaq Tuwaiq, a Saudi customs clearance and land transportation company. '
+                + opening + ' This is an introduction, not an assumption that you have a current shipment or commitment. '
+                'Please let us know if you prefer not to receive further messages.\n\nAfaq Tuwaiq')
+    else:
+        subject = 'التعاون اللوجستي في السعودية والخليج — آفاق طويق'
+        opening = ('يسعدنا بحث إمكانية التعاون في تنسيق النقل والشحن والخدمات اللوجستية في السعودية والخليج.'
+                   if partner else 'إذا كانت لديكم شحنات واردة أو صادرة إلى السعودية والخليج، يسعدنا بحث إمكانية تقديم الخدمات المناسبة.')
+        body = ('السلام عليكم،\n\nمعكم آفاق طويق للتخليص الجمركي والنقل البري. ' + opening +
+                ' هذه رسالة تعريفية ولا تفترض وجود طلب أو اتفاق قائم. إذا لم ترغبوا في التواصل مستقبلًا يرجى إبلاغنا بذلك.\n\nآفاق طويق')
+    return kind, subject, body
+
+
+def prepare_previews():
+    """Fill the internal review queue from already independently verified leads, without touching email."""
+    with db() as c:
+        rows = c.execute("""SELECT * FROM reem_market_leads
+            WHERE stage='review' AND email<>'' AND email_draft_id IS NULL AND proposal_prepared_at IS NULL
+            ORDER BY CASE WHEN country='الصين' THEN 0 ELSE 1 END,score DESC,id LIMIT 100 FOR UPDATE SKIP LOCKED""").fetchall()
+        for l in rows:
+            kind, subject, body = proposal_for(l)
+            c.execute("""UPDATE reem_market_leads SET proposal_kind=%s,proposal_subject=%s,proposal_body=%s,
+                proposal_prepared_at=%s WHERE id=%s""",(kind,subject,body,utcnow(),l['id']))
+    return len(rows)
+
+
+def proposal_digest(l):
+    # Freeze precisely what the administrator sees and approves, including source and destination.
+    fields = ('id','company_name','country','sector','score','stage','email','source_url',
+              'identity_key','proposal_kind','proposal_subject','proposal_body')
+    snapshot = {k:l.get(k) for k in fields}
+    return hashlib.sha256(json.dumps(snapshot,ensure_ascii=False,sort_keys=True,default=str).encode()).hexdigest()
+
+
+def batch_candidates(c, limit=BATCH_LIMIT):
+    # No initial introduction to withdrawn leads or recipients already present in outreach records.
+    return c.execute("""SELECT l.*,COUNT(*) OVER() AS total_ready FROM reem_market_leads l
+        WHERE l.stage='review' AND l.email<>'' AND l.email_draft_id IS NULL
+        AND l.proposal_prepared_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM reem_outreach_batch_items i WHERE i.lead_id=l.id)
+        AND NOT EXISTS (SELECT 1 FROM marketing_suppressions s WHERE s.channel='email' AND LOWER(s.recipient)=LOWER(l.email))
+        AND NOT EXISTS (SELECT 1 FROM sales_prospects p WHERE LOWER(p.recipient)=LOWER(l.email))
+        AND NOT EXISTS (SELECT 1 FROM outbound_messages m WHERE m.channel='email' AND LOWER(m.recipient)=LOWER(l.email) AND m.status<>'rejected')
+        AND NOT EXISTS (SELECT 1 FROM customer_campaign_recipients q WHERE q.channel='email' AND LOWER(q.recipient)=LOWER(l.email))
+        ORDER BY CASE WHEN l.country='الصين' THEN 0 ELSE 1 END,l.score DESC,l.next_due NULLS LAST,l.id LIMIT %s""",(limit,)).fetchall()
+
+
+def claim_batch_item():
+    with db() as c:
+        c.execute('SELECT pg_advisory_xact_lock(73002983)')
+        # A process interrupted after creating a draft but before recording it is reviewed, never blindly retried.
+        c.execute("""UPDATE reem_outreach_batch_items SET status='needs_review',last_error='انقطع التنفيذ؛ راجع سجل البريد قبل إعادة المحاولة',finished_at=%s
+            WHERE status='running' AND started_at < NOW()-INTERVAL '10 minutes'""",(utcnow(),))
+        return c.execute("""UPDATE reem_outreach_batch_items SET status='running',started_at=%s WHERE id=(
+            SELECT id FROM reem_outreach_batch_items WHERE status='queued'
+            ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",(utcnow(),)).fetchone()
+
+
+def run_batch_item(item):
+    from app.prospect_outreach import create_draft
+    mid = None
+    try:
+        with db() as c:
+            l = c.execute('SELECT * FROM reem_market_leads WHERE id=%s',(item['lead_id'],)).fetchone()
+            actor = c.execute("""SELECT u.id AS user_id,u.role FROM reem_outreach_batches b
+                JOIN users u ON u.id=b.approved_by WHERE b.id=%s""",(item['batch_id'],)).fetchone()
+        if not actor or actor['role']!='admin':
+            raise HTTPException(403,'صلاحية صاحب الاعتماد لم تعد متاحة')
+        if not l or l['stage']!='review' or l['email_draft_id'] or proposal_digest(l)!=item['approved_digest']:
+            raise HTTPException(409,'تغيرت بيانات الشركة بعد الاعتماد؛ لم تُنشأ مسودة جديدة')
+        # Approval authorizes only creation of the internal draft. This function rechecks the source,
+        # mailbox owner permissions, CRM relationship, duplicate and suppression guards itself.
+        mid = create_draft(dict(company_name=l['company_name'],identity_name=l['company_name'],
+            recipient=l['email'],source_url=l['source_url'],subject=l['proposal_subject'],body=l['proposal_body'],
+            official_source_confirmed='yes',confidence='exact_legal'),actor)
+        with db() as c:
+            current = c.execute('SELECT * FROM reem_market_leads WHERE id=%s FOR UPDATE',(item['lead_id'],)).fetchone()
+            if not current or current['stage']!='review' or current['email_draft_id'] or proposal_digest(current)!=item['approved_digest']:
+                # If contact was stopped or the record changed while rechecking the independent source, withdraw this new draft.
+                c.execute("UPDATE sales_prospects SET status='withdrawn',updated_at=%s WHERE id=(SELECT prospect_id FROM outbound_messages WHERE id=%s)",(utcnow(),mid))
+                c.execute("UPDATE outbound_messages SET status='rejected',updated_at=%s WHERE id=%s AND status='draft'",(utcnow(),mid))
+                c.execute("UPDATE reem_outreach_batch_items SET status='blocked',last_error=%s,message_id=%s,finished_at=%s WHERE id=%s",
+                          ('تغيرت حالة الشركة؛ سُحبت المسودة قبل الإرسال',mid,utcnow(),item['id']))
+                return
+            c.execute("UPDATE reem_market_leads SET email_draft_id=%s,updated_at=%s WHERE id=%s",(mid,utcnow(),item['lead_id']))
+            c.execute("UPDATE reem_outreach_batch_items SET status='drafted',message_id=%s,last_error='',finished_at=%s WHERE id=%s",(mid,utcnow(),item['id']))
+    except Exception as exc:
+        # When the source/authorization blocks creation, keep the reason for the administrator.
+        # If creation may have happened, do not try again automatically.
+        status = 'needs_review' if mid else 'blocked'
+        if isinstance(exc,HTTPException):
+            error = str(exc.detail)[:240]
+        else:
+            error = 'تعذر تجهيز المسودة: '+type(exc).__name__
+            # A non-HTTP database or process failure might happen after insertion.
+            status = 'needs_review'
+        with db() as c:
+            c.execute('UPDATE reem_outreach_batch_items SET status=%s,last_error=%s,message_id=%s,finished_at=%s WHERE id=%s',
+                      (status,error,mid,utcnow(),item['id']))
+
+
 def enqueue(country, sector, area='', kind='manual'):
     if (country, sector) not in ROUTES:
         raise ValueError('اختر دولة وقطاعًا واحدًا من المسارات.')
@@ -210,10 +339,13 @@ def save_lead(job, lead):
             VALUES(%s,%s,%s,'reem_review',%s,%s,%s) RETURNING id''',
             (lead['company_name'], lead['country'], lead['website'],
              'ريم: جهة محتملة من موقع رسمي مستقل، للتأهيل فقط. سجل التواصل في مركز ريم: ' + lead['source_url'], now, now)).fetchone()['id']
+        kind, subject, body = proposal_for(lead) if lead['email'] else ('','','')
         c.execute('''INSERT INTO reem_market_leads(account_id,job_id,identity_key,company_name,country,sector,website,source_url,email,phone,
-                   score,next_due,created_at,updated_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
+                   score,next_due,created_at,updated_at,proposal_kind,proposal_subject,proposal_body,proposal_prepared_at)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
             (aid, job['id'], lead['identity_key'], lead['company_name'], lead['country'], lead['sector'], lead['website'],
-             lead['source_url'], lead['email'], lead['phone'], lead['score'], dt.datetime.now(RIYADH).date() + dt.timedelta(days=1), now, now))
+             lead['source_url'], lead['email'], lead['phone'], lead['score'], dt.datetime.now(RIYADH).date() + dt.timedelta(days=1), now, now,
+             kind,subject,body,now if lead['email'] else None))
         return True
 
 
@@ -262,6 +394,24 @@ def register_worker(app):
                 await asyncio.sleep(30)
         app.state.reem_market_worker = asyncio.create_task(loop())
 
+        async def outreach_loop():
+            await asyncio.sleep(3)
+            while True:
+                try:
+                    await run_in_threadpool(prepare_previews)
+                    # Independent queue: a long market research request never blocks approved drafts.
+                    for _ in range(5):
+                        item = await run_in_threadpool(claim_batch_item)
+                        if not item:
+                            break
+                        await run_in_threadpool(run_batch_item,item)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    print('REEM_OUTREACH_DRAFT_WORKER',type(exc).__name__,flush=True)
+                await asyncio.sleep(10)
+        app.state.reem_outreach_worker = asyncio.create_task(outreach_loop())
+
 
 def report(days=1):
     with db() as c:
@@ -288,7 +438,11 @@ def work_link(country='', sector='', area=''):
 def render(session, country='', sector='', area='', note=''):
     from app.social_content import page
     from app.social_publishing import hidden_csrf
+    prepare_previews()
     with db() as c:
+        candidates = batch_candidates(c,1)
+        n_ready = candidates[0]['total_ready'] if candidates else 0
+        active_batch = c.execute("SELECT COUNT(*) n FROM reem_outreach_batch_items WHERE status IN ('queued','running')").fetchone()['n']
         jobs = c.execute('SELECT * FROM reem_research_jobs ORDER BY id DESC LIMIT 20').fetchall()
         leads = c.execute('SELECT * FROM reem_market_leads ORDER BY CASE WHEN stage IN (\'review\',\'contacted\',\'interested\',\'meeting\') THEN 0 ELSE 1 END, next_due NULLS LAST,score DESC,id DESC LIMIT 150').fetchall()
     scope = (country, sector) if (country, sector) in ROUTES else ROUTES[0]
@@ -300,6 +454,9 @@ def render(session, country='', sector='', area='', note=''):
             '.reem-link{color:#bbe5ff}.reem-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.reem-actions a{font-size:14px}</style>'
             '<div class="hero"><a class="reem-link" href="/office/sales">← مكتب ريم</a><h1>ريم — دورة المبيعات والتأهيل</h1>'
             '<p>البحث اليومي في الصين ودول الخليج · تأهيل من المواقع الرسمية · عملاء محتملون ومتابعات ومراجعة التواصل</p></div>'
+            '<div class="card"><h2>دفعة ريم الجاهزة للاعتماد</h2><p>ريم تجهّز التصنيف والنص من الشركات التي تحققت منها. '
+            'جاهزة للاعتماد: <b>' + e(n_ready) + '</b> · قيد تجهيز المسودات: ' + e(active_batch) + '</p>'
+            '<a class="btn" href="/reem-work/batch">مراجعة واعتماد دفعة ريم</a><p class="muted">اعتماد واحد للدفعة لإنشاء مسودات داخلية فقط؛ لا إرسال تلقائي.</p></div>'
             '<div class="card"><p>' + e(report(1)) + '</p><div class="reem-actions"><a class="btn" href="/reem-maps">رادار Google Maps</a> '
             '<a class="btn" href="/accounts">CRM العملاء</a><a class="btn" href="/sales-center">الفرص والمبيعات</a>'
             '<a class="btn" href="/sales-prospects">التواصل بالبريد</a><a class="btn" href="/sales-today">متابعات المبيعات</a>'
@@ -380,6 +537,113 @@ async def research(request: Request):
     return RedirectResponse(PATH + '?' + urlencode({'notice':f'تم تسجيل دورة البحث رقم {jid}. تابع حالتها في السجل.'}), 303)
 
 
+
+@router.get(PATH + '/batch', response_class=HTMLResponse)
+def batch_page(request: Request, notice: str = ''):
+    session = admin(request)
+    prepare_previews()
+    from app.social_content import page
+    from app.social_publishing import hidden_csrf
+    from app.spacemail import connection
+    from app.prospect_outreach import require_owner
+    owner_ok = True
+    try:
+        require_owner(session)
+    except HTTPException:
+        owner_ok = False
+    selected = connection(session['user_id']) if owner_ok else None
+    mailbox_ok = bool(selected and selected.get('status')=='connected')
+    with db() as c:
+        ready = batch_candidates(c)
+        history = c.execute("""SELECT i.*,b.approved_by,l.company_name,l.country FROM reem_outreach_batch_items i
+            JOIN reem_outreach_batches b ON b.id=i.batch_id JOIN reem_market_leads l ON l.id=i.lead_id
+            ORDER BY i.id DESC LIMIT 100""").fetchall()
+        phone_only = c.execute("SELECT COUNT(*) n FROM reem_market_leads WHERE stage='review' AND email='' AND phone<>''").fetchone()['n']
+    total = ready[0]['total_ready'] if ready else 0
+    states = {'queued':'بانتظار تجهيز المسودة','running':'إعادة التحقق من المصدر','drafted':'مسودة جاهزة للمراجعة',
+              'blocked':'لم تُجهّز — راجع السبب','needs_review':'تحتاج مراجعة قبل أي إعادة'}
+    out = ('<style>.reem-batch-item{border:1px solid #42627a;border-radius:14px;padding:14px;margin:10px 0;overflow-wrap:anywhere}'
+           '.reem-batch-item p{margin:7px 0}.reem-batch-item summary{cursor:pointer;color:#bfeaff}'
+           '.reem-batch-item pre{white-space:pre-wrap;font-family:inherit;line-height:1.6}'
+           '.reem-batch-item input[type=checkbox],.reem-confirm input[type=checkbox]{width:auto;min-width:18px;min-height:18px;display:inline-block;margin-inline-end:8px}'
+           '.reem-batch-item a{color:#bfeaff}.reem-history{border-bottom:1px solid #365568;padding:10px 0}</style>'
+           '<div class="hero"><a href="/reem-work">← دورة مبيعات ريم</a><h1>ريم — اعتماد دفعات التواصل</h1>'
+           '<p>ريم جهزت تصنيفًا تجاريًا ومسودة تعريفية من بيانات الشركات المتحقق منها. راجع المجموعة واعتمد الشركات المختارة مرة واحدة.</p></div>'
+           '<div class="card"><h2>الدفعة الجاهزة للاعتماد ('+e(total)+')</h2>'
+           '<p>المراجعة المجمّعة تعرض حتى '+str(BATCH_LIMIT)+' شركة بحسب أولوية الصين ثم الدرجة. '
+           'تُراجع الهوية والبريد مرة أخرى قبل إنشاء كل مسودة، ولا يُرسل أي بريد أو اتصال تلقائيًا.</p>'
+           '<p>جهات لديها هاتف فقط للمراجعة المنفصلة: '+e(phone_only)+'</p>')
+    if notice:
+        out += '<p role="status">'+e(notice[:180])+'</p>'
+    if not mailbox_ok:
+        out += '<p class="muted">البريد الرسمي غير متصل أو لا توجد صلاحية مالك البريد. يمكنك مراجعة المقترحات، لكن تجهيز مسودات البريد ينتظر استكمال الربط.</p>'
+    if ready:
+        out += '<form method="post" action="'+PATH+'/batch/approve">'+hidden_csrf(session)
+        for l in ready:
+            out += ('<div class="reem-batch-item"><label><input type="checkbox" name="selection" value="'+str(l['id'])+':'+proposal_digest(l)+'" checked>'
+                    '<b>'+e(l['company_name'])+'</b></label><p>'+e(l['country']+' · '+l['sector'])+' · '+e(l['score'])+'/100</p>'
+                    '<p>تصنيف ريم: '+e(l['proposal_kind'])+' — لا يثبت وجود طلب</p>'
+                    '<p dir="ltr">'+e(l['email'])+'</p><p><a href="'+e(l['source_url'])+'" rel="noopener noreferrer" target="_blank">مصدر التحقق الرسمي</a></p>'
+                    '<details><summary>عرض نص مسودة التواصل</summary><p><b>'+e(l['proposal_subject'])+'</b></p>'
+                    '<pre dir="'+('ltr' if l['country']==CHINA else 'rtl')+'">'+e(l['proposal_body'])+'</pre></details></div>')
+        out += ('<label class="reem-confirm"><input type="checkbox" name="confirmed" value="yes" required>راجعت الشركات المختارة ومصادرها وأوافق على تجهيز مسودات البريد الداخلية لهذه الدفعة فقط.</label>'
+                '<button class="btn" '+('' if mailbox_ok else 'disabled')+'>اعتماد الدفعة وتجهيز المسودات</button></form>')
+    else:
+        out += '<p>لا توجد شركات جديدة جاهزة لاعتماد دفعة الآن. تُجهّز المقترحات تلقائيًا من نتائج البحث المؤهلة التالية.</p>'
+    out += '</div><div class="card"><h2>سجل الدفعات والمسودات</h2><p><a class="btn" href="'+PATH+'/batch">تحديث حالة الدفعات</a></p>'
+    if not history:
+        out += '<p>لم تُعتمد أي دفعة حتى الآن.</p>'
+    for i in history:
+        out += ('<div class="reem-history"><b>'+e(i['company_name'])+'</b> · '+e(i['country'])+
+                '<p>دفعة '+e(i['batch_id'])+' · '+e(states.get(i['status'],i['status']))+'</p>')
+        if i.get('last_error'):
+            out += '<p class="muted">'+e(i['last_error'])+'</p>'
+        if i['status']=='drafted' and i['message_id'] and i['approved_by']==session['user_id']:
+            out += '<a class="btn" href="/outbound/'+str(i['message_id'])+'">مراجعة المسودة قبل الإرسال</a>'
+        out += '</div>'
+    return HTMLResponse(page(out+'</div>'),headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
+
+
+@router.post(PATH + '/batch/approve')
+async def approve_batch(request: Request):
+    session, data = await checked(request)
+    if data.get('confirmed')!='yes':
+        raise HTTPException(400,'أكد اعتماد الدفعة لتجهيز المسودات الداخلية فقط')
+    from app.prospect_outreach import require_owner
+    from app.spacemail import connection
+    require_owner(session)
+    selected_mailbox=connection(session['user_id'])
+    if not selected_mailbox or selected_mailbox.get('status')!='connected':
+        raise HTTPException(409,'البريد الرسمي غير متصل')
+    selections={}
+    for value in data.getlist('selection'):
+        m=re.fullmatch(r'([1-9]\d*):([0-9a-f]{64})',str(value))
+        if not m or int(m.group(1)) in selections:
+            raise HTTPException(400,'اختيار دفعة غير صالح')
+        selections[int(m.group(1))]=m.group(2)
+    if not selections or len(selections)>BATCH_LIMIT:
+        raise HTTPException(400,'اختر بين شركة واحدة و'+str(BATCH_LIMIT)+' شركة')
+    now=utcnow()
+    with db() as c:
+        c.execute('SELECT pg_advisory_xact_lock(73002984)')
+        # The exact visible selection is frozen. Do not dynamically add recipients or change text after approval.
+        for lid,digest in selections.items():
+            l=c.execute('SELECT * FROM reem_market_leads WHERE id=%s FOR UPDATE',(lid,)).fetchone()
+            if not l or l['stage']!='review' or not l['email'] or l['email_draft_id'] or not l['proposal_prepared_at'] or proposal_digest(l)!=digest:
+                raise HTTPException(409,'تغيرت بيانات إحدى الشركات؛ حدّث صفحة الدفعة وراجع القائمة')
+            if c.execute('SELECT 1 FROM reem_outreach_batch_items WHERE lead_id=%s LIMIT 1',(lid,)).fetchone():
+                raise HTTPException(409,'توجد دفعة سابقة لإحدى الشركات؛ حدّث صفحة الدفعة')
+        bid=c.execute('INSERT INTO reem_outreach_batches(approved_by,created_at) VALUES(%s,%s) RETURNING id',
+                      (session['user_id'],now)).fetchone()['id']
+        for lid,digest in selections.items():
+            c.execute('INSERT INTO reem_outreach_batch_items(batch_id,lead_id,approved_digest,created_at) VALUES(%s,%s,%s,%s)',
+                      (bid,lid,digest,now))
+        c.execute('INSERT INTO activity(user_id,action,entity_type,entity_id,summary,created_at) VALUES(%s,%s,%s,%s,%s,%s)',
+                  (session['user_id'],'reem_batch_draft_approval','reem_outreach_batch',bid,
+                   'Approved '+str(len(selections))+' internal introductions; no send authorization',now))
+    return RedirectResponse(PATH+'/batch?'+urlencode({'notice':f'اعتمدت الدفعة رقم {bid} ({len(selections)} شركة). ريم تعيد التحقق وتجهز المسودات دون إرسال.'}),303)
+
+
 @router.post(PATH + '/{lid}/followup')
 async def followup(lid: int, request: Request):
     session, data = await checked(request)
@@ -420,6 +684,10 @@ async def draft_email(lid: int, request: Request):
         raise HTTPException(409,'لا توجد جهة بريد متاحة للمراجعة.')
     if l['email_draft_id']:
         return RedirectResponse('/outbound/'+str(l['email_draft_id']),303)
+    with db() as c:
+        queued = c.execute("SELECT 1 FROM reem_outreach_batch_items WHERE lead_id=%s AND status IN ('queued','running','needs_review')",(lid,)).fetchone()
+    if queued:
+        return RedirectResponse(PATH+'/batch',303)
     from app.prospect_outreach import create_draft
     if l['country'] == CHINA:
         subject = 'Saudi and GCC logistics coordination — Afaq Tuwaiq'
