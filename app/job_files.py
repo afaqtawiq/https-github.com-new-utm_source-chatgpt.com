@@ -29,6 +29,8 @@ def init():
             label TEXT NOT NULL, amount TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '', added_by TEXT NOT NULL DEFAULT '',
             created_at TIMESTAMPTZ NOT NULL)''')
         c.execute('ALTER TABLE job_files ADD COLUMN IF NOT EXISTS due_date DATE')
+        # Owner 28 Dec 2026: «الفاتورتين عدولهم التخليص ٣٠٠» — an amended claim is re-issued as a new revision.
+        c.execute('ALTER TABLE job_files ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 0')
         # Owner, 24 Dec 2026: «ارفق كل المستندات في الفاتورة ودمجها معها وخلي نورة تحتفظ بالفاتورة وكل المستندات»
         c.execute('''CREATE TABLE IF NOT EXISTS job_attachments(id BIGSERIAL PRIMARY KEY, job_id BIGINT NOT NULL,
             name TEXT NOT NULL, data BYTEA NOT NULL, added_by TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL)''')
@@ -453,7 +455,8 @@ def close(hint, actor_id, make_code, group=''):
             'invoice_ref': '', 'customs_ref': job['ref'] if job['ref'].isdigit() else '',
             'notes': ('البنود: ' + detail + '\n')[:1500] + 'فاتورة شحنة مفتوحة أُقفلت: مدفوعات نيابة عن العميل بالتكلفة ' + format(t['disbursements'], 'f') +
                      '، وخدمات آفاق ' + format(t['services'], 'f') + ' + ضريبة 15% ' + format(t['vat'], 'f') + '. مسودة بانتظار المراجعة والترحيل.',
-            'idempotency_key': str(uuid.uuid5(uuid.NAMESPACE_URL, 'job-close:' + str(job['id'])))}
+            'idempotency_key': str(uuid.uuid5(uuid.NAMESPACE_URL, 'job-close:' + str(job['id'])
+                                              + (f":r{int(job.get('revision') or 0)}" if job.get('revision') else '')))}
     doc_id = service.create_document(form, actor_id)
     with db() as c:
         c.execute("UPDATE job_files SET status='closed',closed_at=%s,finance_id=%s,total=%s WHERE id=%s",
@@ -461,6 +464,80 @@ def close(hint, actor_id, make_code, group=''):
     send = _send_text(job, make_code(_send_action(job, group)), group)
     closed = dict(job, finance_id=doc_id)
     return ('🔒 أُقفلت الفاتورة وسُجّلت مطالبة واحدة مسودة في المالية.\n' + _lines(job, items).replace('فاتورة مفتوحة', 'مطالبة مقفلة', 1) + '\n' + _closed_links(closed) + send)
+
+
+def _claim_status(c, doc_id):
+    row = c.execute('SELECT status FROM finance_documents WHERE id=%s', (doc_id,)).fetchone()
+    return row['status'] if row else None
+
+
+def amend(hint, items, actor, actor_id, make_code):
+    """Owner 28 Dec 2026: «الفاتورتين عدولهم التخليص ٣٠٠». Change an item amount (matched by its label) on a shipment
+    invoice. A closed one whose finance claim is still a draft (not posted) is reopened: the draft claim is voided with
+    a reason, the item is changed and the claim is re-issued as a new revision with a new «نفذ» code. Posted claims are
+    never touched here (they need a reversal decided by the owner)."""
+    from app import finance_service
+    init()
+    clean = []
+    for it in items or []:
+        it = it if isinstance(it, dict) else {}
+        label = ' '.join(str(it.get('label') or '').split())[:120]
+        if not label:
+            return 'حددي البند المراد تعديله (مثل: تخليص) ومبلغه الجديد.'
+        try:
+            amount = money(it.get('amount'))
+        except ValueError as exc:
+            return str(exc)
+        kind = it.get('kind') if it.get('kind') in KINDS else None
+        clean.append((label, amount, kind))
+    if not clean:
+        return 'حددي البند المراد تعديله (مثل: تخليص) ومبلغه الجديد.'
+    with db() as c:
+        job, rows = find(c, hint)
+        was_closed = False
+        if not job:
+            job, matches = find_closed(c, hint)
+            if not job:
+                if matches:
+                    return 'توجد عدة مطالبات مطابقة؛ حددي رقم الفاتورة: ' + '، '.join(f"#{r['id']} ({r['ref'] or r['customer']})" for r in matches[:8])
+                return _which(rows)
+            was_closed = True
+            status = _claim_status(c, job['finance_id'])
+            if status is None:
+                return f"لم أجد مستند المطالبة {job['finance_id']} في المالية للفاتورة #{job['id']}؛ لم يتغير شيء."
+            if status not in ('draft', 'reviewed', 'void'):
+                return (f"⛔ مطالبة الفاتورة #{job['id']} مرحّلة في المالية (المستند {job['finance_id']})؛ لا تُعدل هنا. "
+                        'تعديلها يحتاج عكس القيد بقرار المالك. لم يتغير شيء.')
+        items_now = _items(c, job['id'])
+        plan = []
+        for label, amount, kind in clean:
+            hits = [i for i in items_now if _fold(label) in _fold(i['label']) or _fold(i['label']) in _fold(label)]
+            if len(hits) > 1:
+                return f"البند «{label}» يطابق أكثر من بند في الفاتورة #{job['id']}: " + '، '.join(f"«{i['label']}»" for i in hits) + '. لم يتغير شيء.'
+            plan.append((hits[0] if hits else None, label, amount, kind))
+    if was_closed and job.get('finance_id'):
+        finance_service.void_document(job['finance_id'], actor_id,
+                                      {'reason': f"تعديل فاتورة الشحنة #{job['id']} بطلب المالك ({actor}): " + '، '.join(f'{l} {a}' for _, l, a, _ in plan)})
+    changes = []
+    with db() as c:
+        if was_closed:
+            c.execute("UPDATE job_files SET status='open',closed_at=NULL,finance_id=NULL,total=NULL,revision=revision+1,note=note || %s WHERE id=%s",
+                      (f' | عُدلت بعد الإقفال بواسطة {actor}', job['id']))
+        for hit, label, amount, kind in plan:
+            if hit:
+                c.execute('UPDATE job_items SET amount=%s,kind=%s WHERE id=%s', (str(amount), kind or hit['kind'], hit['id']))
+                changes.append(f"«{hit['label']}» من {Decimal(hit['amount']):,.2f} إلى {amount:,.2f}")
+            else:
+                c.execute('INSERT INTO job_items(job_id,label,amount,kind,ref,added_by,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s)',
+                          (job['id'], label, str(amount), kind or 'service', '', actor, utcnow()))
+                changes.append(f'أُضيف «{label}» {amount:,.2f}')
+        job = c.execute('SELECT * FROM job_files WHERE id=%s', (job['id'],)).fetchone()
+        items = _items(c, job['id'])
+    head = f"✏️ عُدلت فاتورة الشحنة #{job['id']} ({job['customer']}): " + '؛ '.join(changes) + '.'
+    if not was_closed:
+        return head + '\n' + _lines(job, items)
+    out = close('#' + str(job['id']), actor_id, make_code)
+    return (head + '\nأُلغيت مسودة المطالبة السابقة وأُعيد إصدارها بالمبلغ الجديد (النسخة المرسلة سابقًا للعميل — إن أُرسلت — لم تعد صحيحة).\n' + out)
 
 
 LOGO = __import__('pathlib').Path(__file__).resolve().parent / 'assets' / 'afaq-logo-official.png'

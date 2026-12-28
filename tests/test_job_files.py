@@ -331,3 +331,56 @@ def test_deliver_pdf_named_ambiguous_lists_candidates(monkeypatch):
     monkeypatch.setattr(transport_desk, 'run_async', lambda f, timeout=0: found)
     out = cg.deliver_pdf(['ميناء جدة مكتب آفاق طويق'], b'%PDF', 'x.pdf', 'cap', '8', 'المطالبة', named=True)
     assert 'أكثر من قروب' in out[0] and '- 1' in out[0] and '- 2' in out[0]
+
+
+def test_amend_reissues_draft_claim_with_new_clearance(monkeypatch):
+    """Owner 28 Dec 2026: «الفاتورتين عدولهم التخليص ٣٠٠» — an issued (draft) claim is voided and re-issued."""
+    from app import billing_rules, finance_service
+    j.init()
+    with j.db() as c:
+        c.execute('DELETE FROM job_items'); c.execute('DELETE FROM job_files')
+    j.open_job('مواقيد', '1301641', '', 'نورة')
+    j.add('', [{'label': 'رسوم جمركية', 'amount': '169.83', 'kind': 'disbursement'},
+               {'label': 'أتعاب التخليص', 'amount': '500', 'kind': 'service'}], 'نورة')
+    forms, voided, docs = [], [], {}
+    monkeypatch.setattr(billing_rules, 'owner_id', lambda c: 1)
+    monkeypatch.setattr(billing_rules, 'party_id', lambda c, name, actor: 2)
+    monkeypatch.setattr(finance_service, 'create_document', lambda form, actor: forms.append(form) or 100 + len(forms))
+    monkeypatch.setattr(finance_service, 'void_document', lambda doc_id, actor, form: voided.append((doc_id, form['reason'])))
+    j.close('مواقيد', 1, lambda action: 'AB12CD')
+    with j.db() as c:
+        job_id = c.execute('SELECT id FROM job_files').fetchone()['id']
+    monkeypatch.setattr(j, '_claim_status', lambda c, doc_id: 'draft')
+    out = j.amend('#' + str(job_id), [{'label': 'تخليص', 'amount': '٣٠٠'}], 'المالك', 1, lambda action: 'NEW123')
+    assert voided and voided[0][0] == 101 and 'تخليص' in voided[0][1]
+    assert len(forms) == 2 and forms[1]['amount'] == '514.83' and forms[1]['idempotency_key'] != forms[0]['idempotency_key']
+    assert 'من 500.00 إلى 300.00' in out and 'نفذ NEW123' in out
+    with j.db() as c:
+        row = c.execute('SELECT status,revision,finance_id FROM job_files WHERE id=%s', (job_id,)).fetchone()
+    assert row['status'] == 'closed' and row['revision'] == 1 and row['finance_id'] == 102
+
+
+def test_amend_refuses_posted_claim_and_ambiguous_item(monkeypatch):
+    from app import billing_rules, finance_service
+    j.init()
+    with j.db() as c:
+        c.execute('DELETE FROM job_items'); c.execute('DELETE FROM job_files')
+    j.open_job('مواقيد', '777', '', 'نورة')
+    j.add('', [{'label': 'تخليص جمركي', 'amount': '500', 'kind': 'service'}, {'label': 'تخليص إضافي', 'amount': '50', 'kind': 'service'}], 'نورة')
+    assert 'أكثر من بند' in j.amend('777', [{'label': 'تخليص', 'amount': '300'}], 'المالك', 1, None)
+    out = j.amend('777', [{'label': 'تخليص جمركي', 'amount': '300'}], 'المالك', 1, None)
+    assert 'من 500.00 إلى 300.00' in out
+    monkeypatch.setattr(j, '_claim_status', lambda c, doc_id: 'posted')
+    monkeypatch.setattr(billing_rules, 'owner_id', lambda c: 1)
+    monkeypatch.setattr(billing_rules, 'party_id', lambda c, name, actor: 2)
+    monkeypatch.setattr(finance_service, 'create_document', lambda form, actor: 55)
+    monkeypatch.setattr(finance_service, 'void_document', lambda *a: (_ for _ in ()).throw(AssertionError('posted must not be voided')))
+    j.close('777', 1, lambda action: 'X1')
+    assert 'مرحّلة' in j.amend('777', [{'label': 'تخليص جمركي', 'amount': '250'}], 'المالك', 1, None)
+
+
+def test_amend_is_manager_only(monkeypatch):
+    from app import command_agent as ca, prospect_autopilot
+    monkeypatch.setattr(prospect_autopilot, 'system_user', lambda: 1)
+    monkeypatch.setattr(ca, '_member', lambda: {'name': 'نورة'})
+    assert 'المدير فقط' in ca.tool_shipment_invoice(None, {'action': 'amend', 'job': '#8', 'items': [{'label': 'تخليص', 'amount': '300'}]})
