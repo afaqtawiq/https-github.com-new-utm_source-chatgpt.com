@@ -167,6 +167,15 @@ DDL = (
 )
 
 
+def _pg_has_column(connection, table, column):
+    # 27 Dec 2026: ALTER TABLE takes an ACCESS EXCLUSIVE lock even when the column already exists ("IF NOT EXISTS"),
+    # so a new container starting while the old one's worker was reading deadlocked and crashed on boot. Once the
+    # column is there, skip the ALTER entirely: a plain catalogue read takes no table lock.
+    row = connection.execute("""SELECT 1 FROM information_schema.columns
+        WHERE table_schema=current_schema() AND table_name=%s AND column_name=%s""", (table, column)).fetchone()
+    return row is not None
+
+
 def init_storage(*, db_factory=None):
     with (db_factory or database)() as connection:
         for statement in DDL:
@@ -179,14 +188,14 @@ def init_storage(*, db_factory=None):
                 if "authorization_generation" not in names:
                     connection.execute("ALTER TABLE " + table +
                         " ADD COLUMN authorization_generation BIGINT NOT NULL DEFAULT " + str(default))
-            else:
+            elif not _pg_has_column(connection, table, "authorization_generation"):
                 connection.execute("ALTER TABLE " + table +
                     " ADD COLUMN IF NOT EXISTS authorization_generation BIGINT NOT NULL DEFAULT " + str(default))
         if getattr(connection, "dialect", None) == "sqlite":
             names = {row["name"] for row in connection.execute("PRAGMA table_info(whatsapp_agent_jobs)").fetchall()}
             if "review_id" not in names:
                 connection.execute("ALTER TABLE whatsapp_agent_jobs ADD COLUMN review_id TEXT")
-        else:
+        elif not _pg_has_column(connection, "whatsapp_agent_jobs", "review_id"):
             connection.execute("ALTER TABLE whatsapp_agent_jobs ADD COLUMN IF NOT EXISTS review_id TEXT")
         stamp = _stamp(None)
         connection.execute("""UPDATE whatsapp_agent_jobs SET status='blocked',

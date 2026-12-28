@@ -1791,3 +1791,54 @@ def test_quoted_pdf_context_requires_active_target(db):
     ('image',False),('audio',False),('share',False),('video',False),('',False)])
 def test_declared_pdf_rejects_explicit_non_file_kind_conflicts(kind,allowed):
     assert store._pdf_payload(absent_mime_pdf_candidate(mime='application/pdf',kind=kind)) is allowed
+
+
+def test_postgres_boot_skips_alter_when_columns_exist():
+    """A redeploy must not take ACCESS EXCLUSIVE locks on migrated tables (deadlock on boot, 27 Dec 2026)."""
+    seen = []
+
+    class Result:
+        def __init__(self, row=None):
+            self.row = row
+
+        def fetchone(self):
+            return self.row
+
+    class PostgresLike:
+        dialect = 'postgres'
+
+        def execute(self, statement, arguments=()):
+            seen.append(statement)
+            if 'information_schema.columns' in statement:
+                return Result((1,))
+            return Result()
+
+    @contextmanager
+    def factory():
+        yield PostgresLike()
+
+    store.init_storage(db_factory=factory)
+    assert not [s for s in seen if s.lstrip().upper().startswith('ALTER TABLE')]
+    assert sum('information_schema.columns' in s for s in seen) == 3
+
+
+def test_postgres_boot_adds_missing_columns():
+    seen = []
+
+    class Result:
+        def fetchone(self):
+            return None
+
+    class PostgresLike:
+        dialect = 'postgres'
+
+        def execute(self, statement, arguments=()):
+            seen.append(statement)
+            return Result()
+
+    @contextmanager
+    def factory():
+        yield PostgresLike()
+
+    store.init_storage(db_factory=factory)
+    assert len([s for s in seen if s.lstrip().upper().startswith('ALTER TABLE')]) == 3
