@@ -45,6 +45,20 @@ def find(importer, found=None):
     return hits[0] if len(hits) == 1 else None
 
 
+def find_named(hint, found):
+    """Request #11 (28 Dec 2026): a group the manager names explicitly — exact name first, else the single group whose
+    name contains the whole hint. None when none or ambiguous (never a guess)."""
+    h = ' '.join(_fold(hint).split())
+    if not h:
+        return None
+    norm = [(cid, name, ' '.join(_fold(name).split())) for cid, name in found]
+    exact = [(cid, name) for cid, name, n in norm if n == h]
+    if len(exact) == 1:
+        return exact[0]
+    hits = [(cid, name) for cid, name, n in norm if h in n]
+    return hits[0] if len(hits) == 1 else None
+
+
 def send(conversation_id, text):
     """One text into the group conversation. Returns the provider message id; raises on refusal."""
     import hashlib
@@ -135,7 +149,7 @@ def port_group_name(port):
     return ''
 
 
-def deliver_pdf(names, content, filename, caption, number, what):
+def deliver_pdf(names, content, filename, caption, number, what, named=False):
     """Owner (2 Dec 2026): «خلي فيصل يطبع البيان ويرسلو في قروب مواقيد وقروب ميناء جدة». Sends the PDF to each named
     group (customer + port), one single match each. Returns the manager lines."""
     from app import statement_groups
@@ -148,11 +162,17 @@ def deliver_pdf(names, content, filename, caption, number, what):
     for name in names:
         if not name:
             continue
-        hit = find(name, found)
+        hit = find_named(name, found) if named else find(name, found)
         if not hit:
             # Owner 25 Dec 2026 (Mada invoice #4 not sent): say what the agent number actually sees, so the gap is fixable.
             ks = keys(name)
             near = [n for _, n in found if any(k in _fold(n) for k in ks)]
+            if named and len(near) > 1 and any(' '.join(_fold(name).split()) in ' '.join(_fold(n).split()) for n in near):
+                near = [n for n in near if ' '.join(_fold(name).split()) in ' '.join(_fold(n).split())]
+                out.append(f'⚠️ اسم القروب «{name}» يطابق أكثر من قروب — لم يُرسل {what}. حددي جزءًا أدق من الاسم: '
+                           + '، '.join(f'«{n}»' for n in near[:5]) + '.')
+                print('GROUP_MATCH_AMBIGUOUS', name[:60], len(near), flush=True)
+                continue
             seen = ('القروبات القريبة على رقم الوكيل: ' + '، '.join(f'«{n}»' for n in near[:5]) if near else
                     f'رقم الوكيل يرى {len(found)} قروبًا وليس بينها قروب باسم يحتوي «{"» أو «".join(ks)}»')
             out.append(f'⚠️ ما لقيت قروبًا واحدًا واضحًا لـ«{name}» — لم يُرسل {what} له. {seen}.')

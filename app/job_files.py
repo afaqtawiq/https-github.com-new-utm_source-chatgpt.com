@@ -89,17 +89,31 @@ def _closed_text(job, items):
             + _lines(job, items).replace('فاتورة مفتوحة', 'مطالبة مقفلة', 1) + '\n' + _closed_links(job))
 
 
-def _send_line(job, make_code):
-    code = make_code({'tool': 'job_claim_send', 'job': job['id']}) if make_code else None
-    return (f'\nلإرسال المطالبة PDF في قروب {job["customer"]} اكتب: نفذ {code}' if code and len(str(code)) <= 8
+def _send_action(job, group=''):
+    """Request #11: an explicit group name (e.g. «ميناء جدة مكتب آفاق طويق») replaces the search by customer name."""
+    action = {'tool': 'job_claim_send', 'job': job['id']}
+    group = str(group or '').strip()[:120]
+    if group:
+        action['group'] = group
+    return action
+
+
+def _send_text(job, code, group=''):
+    where = f'«{group}»' if group else job['customer']
+    return (f'\nلإرسال المطالبة PDF في قروب {where} اكتب: نفذ {code}' if code and len(str(code)) <= 8
             else ('\n' + str(code) if code else ''))
 
 
-def _closed_or_which(c, hint, open_rows, make_code=None):
+def _send_line(job, make_code, group=''):
+    code = make_code(_send_action(job, group)) if make_code else None
+    return _send_text(job, code, group)
+
+
+def _closed_or_which(c, hint, open_rows, make_code=None, group=''):
     closed, matches = find_closed(c, hint)
     if closed:
         # Owner 25 Dec 2026: the first «نفذ» found no group; a closed claim must be sendable again with a new code.
-        return _closed_text(closed, _items(c, closed['id'])) + _send_line(closed, make_code)
+        return _closed_text(closed, _items(c, closed['id'])) + _send_line(closed, make_code, group)
     if matches:
         return 'توجد عدة مطالبات مقفلة مطابقة؛ حددي رقم المطالبة: ' + '، '.join(f"#{r['id']} ({r['ref'] or r['customer']})" for r in matches[:8])
     return _which(open_rows)
@@ -407,21 +421,21 @@ def _amount_raw(t, detail):
             format(t['services'], 'f') + ' + VAT ' + format(t['vat'], 'f'))[:200]
 
 
-def close(hint, actor_id, make_code):
+def close(hint, actor_id, make_code, group=''):
     """Close: one finance claim draft + PDF; returns the summary and a «نفذ» code that sends it to the customer group."""
     init()
     from app import billing_rules, finance_service as service
     with db() as c:
         job, rows = find(c, hint)
         if not job:
-            return _closed_or_which(c, hint, rows, make_code)
+            return _closed_or_which(c, hint, rows, make_code, group)
         party = contract_customer(job['customer'])
         if party and not str(job.get('note') or '').startswith(EXCEPTION):
             return f'⛔ {party} {CONTRACT_HINT} لم تُقفل الفاتورة ولم يُنشأ قيد.'
         if job['ref']:
             existing = c.execute("SELECT * FROM job_files WHERE status='closed' AND finance_id IS NOT NULL AND lower(trim(customer))=lower(trim(%s)) AND ref=%s ORDER BY id DESC LIMIT 1", (job['customer'], job['ref'])).fetchone()
             if existing:
-                return _closed_text(existing, _items(c, existing['id'])) + _send_line(existing, make_code)
+                return _closed_text(existing, _items(c, existing['id'])) + _send_line(existing, make_code, group)
         items = _items(c, job['id'])
         if not items:
             return 'الفاتورة مفتوحة بلا بنود؛ أضيفي المدفوعات والخدمات المثبتة أولًا، ثم أصدري المطالبة. لم يُنشأ قيد.'
@@ -444,9 +458,7 @@ def close(hint, actor_id, make_code):
     with db() as c:
         c.execute("UPDATE job_files SET status='closed',closed_at=%s,finance_id=%s,total=%s WHERE id=%s",
                   (utcnow(), doc_id, str(t['total']), job['id']))
-    code = make_code({'tool': 'job_claim_send', 'job': job['id']})
-    send = (f'\nلإرسال المطالبة PDF في قروب {job["customer"]} اكتب: نفذ {code}' if code and len(str(code)) <= 8
-            else '\n' + str(code))
+    send = _send_text(job, make_code(_send_action(job, group)), group)
     closed = dict(job, finance_id=doc_id)
     return ('🔒 أُقفلت الفاتورة وسُجّلت مطالبة واحدة مسودة في المالية.\n' + _lines(job, items).replace('فاتورة مفتوحة', 'مطالبة مقفلة', 1) + '\n' + _closed_links(closed) + send)
 
@@ -776,5 +788,7 @@ def execute_send(action):
         docs = attachments(c, job['id'])
     content = merged(pdf(job, items), docs)
     caption = f"مطالبة شحنة {job['customer']}" + (f" — {job['ref']}" if job['ref'] else '') + f" — الإجمالي {Decimal(job['total'] or '0'):,.2f} ريال"
-    out = customer_groups.deliver_pdf([job['customer']], content, f"Afaq-Twiq-Tax-Invoice-AFT-{int(job['id']):05d}.pdf", caption, str(job['id']), 'المطالبة')
+    group = str(action.get('group') or '').strip()
+    out = customer_groups.deliver_pdf([group or job['customer']], content, f"Afaq-Twiq-Tax-Invoice-AFT-{int(job['id']):05d}.pdf",
+                                      caption, str(job['id']), 'المطالبة', named=bool(group))
     return '\n'.join(out).replace('فيصل أرسل', 'نورة أرسلت') or 'لم يُرسل شيء.'
