@@ -168,7 +168,7 @@ def build_xml(doc, sel=None):
         if cat == 'O':
             exempt = ('<cbc:TaxExemptionReasonCode>VATEX-SA-OOS</cbc:TaxExemptionReasonCode>'
                       '<cbc:TaxExemptionReason>رسوم حكومية ومصاريف مدفوعة نيابة عن العميل</cbc:TaxExemptionReason>')
-        pct = f"<cbc:Percent>{c['rate']:.2f}</cbc:Percent>" if cat == 'S' else ''
+        pct = f"<cbc:Percent>{c['rate']:.2f}</cbc:Percent>"  # also 0.00 for O (BR-CO-17)
         subtotals += (f"<cac:TaxSubtotal><cbc:TaxableAmount currencyID=\"SAR\">{money(c['taxable'])}</cbc:TaxableAmount>"
                       f"<cbc:TaxAmount currencyID=\"SAR\">{money(c['tax'])}</cbc:TaxAmount><cac:TaxCategory>"
                       f"<cbc:ID schemeID=\"UN/ECE 5305\" schemeAgencyID=\"6\">{cat}</cbc:ID>{pct}{exempt}"
@@ -176,7 +176,7 @@ def build_xml(doc, sel=None):
                       "</cac:TaxCategory></cac:TaxSubtotal>")
     inv_lines = ''
     for l in lines:
-        pct = f"<cbc:Percent>{l['rate']:.2f}</cbc:Percent>" if l['cat'] == 'S' else ''
+        pct = f"<cbc:Percent>{l['rate']:.2f}</cbc:Percent>"
         inv_lines += (f"<cac:InvoiceLine><cbc:ID>{l['id']}</cbc:ID><cbc:InvoicedQuantity unitCode=\"PCE\">{l['qty']:.6f}"
                       f"</cbc:InvoicedQuantity><cbc:LineExtensionAmount currencyID=\"SAR\">{money(l['net'])}</cbc:LineExtensionAmount>"
                       f"<cac:TaxTotal><cbc:TaxAmount currencyID=\"SAR\">{money(l['tax'])}</cbc:TaxAmount>"
