@@ -47,8 +47,10 @@ NS = {
 SELLER_DEFAULT = {
     'name': 'مؤسسة آفاق طويق للتخليص الجمركي',
     'vat': '300277163600003',
-    'crn': '',            # السجل التجاري (رقم 10 خانات) — required
-    'street': '', 'building': '', 'district': '', 'city': 'الرياض', 'postal': '', 'country': 'SA',
+    # Owner's documents sent 29 Dec 2026 (office docs 374-376): السجل التجاري الرقم الموحد، إثبات العنوان الوطني 1060488955.
+    'crn': '7003232456',
+    'street': 'خديجة بنت خويلد', 'building': '5371', 'district': 'طويق', 'city': 'الرياض', 'postal': '13791',
+    'additional': '8528', 'country': 'SA',
 }
 
 
@@ -125,6 +127,7 @@ def _esc(v):
 def _address(p):
     return (f"<cac:PostalAddress><cbc:StreetName>{_esc(p.get('street'))}</cbc:StreetName>"
             f"<cbc:BuildingNumber>{_esc(p.get('building'))}</cbc:BuildingNumber>"
+            + (f"<cbc:PlotIdentification>{_esc(p['additional'])}</cbc:PlotIdentification>" if p.get('additional') else '') +
             f"<cbc:CitySubdivisionName>{_esc(p.get('district'))}</cbc:CitySubdivisionName>"
             f"<cbc:CityName>{_esc(p.get('city'))}</cbc:CityName><cbc:PostalZone>{_esc(p.get('postal'))}</cbc:PostalZone>"
             f"<cac:Country><cbc:IdentificationCode>{_esc(p.get('country') or 'SA')}</cbc:IdentificationCode></cac:Country>"
