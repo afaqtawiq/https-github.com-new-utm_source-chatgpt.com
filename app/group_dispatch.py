@@ -63,7 +63,7 @@ OTHER_REQUEST = re.compile(r'سداد|كشف حساب|تحويل بنكي|مطا
 
 def saber_evidence(text, docs):
     return bool(SABER.search(str(text or '')) or any(
-        d.get('document_kind') == 'saber_certificate' or SABER.search(str(d.get('file', '')))
+        d.get('document_kind') == 'saber_certificate' or d.get('saber_included') or SABER.search(str(d.get('file', '')))
         for d in (docs or [])))
 
 
@@ -173,7 +173,17 @@ def _read_pdfs(burst, limit=3):
             certificate = saber_certificate.read(data)
         except Exception:
             certificate = ''
+        fields = {}
         if certificate:
+            # Owner, 29 Dec 2026: one PDF often holds the B/L, invoice, packing list AND the SABER certificate — the shipping
+            # pages must still be read, or the shipment never reaches سلطان/فيصل and no shipment file opens.
+            try:
+                fields = asyncio.run(load_vision.extract_pdf(data)) or {}
+            except Exception:
+                fields = {}
+            fields = {k: v for k, v in fields.items() if v not in (None, '', [], {})}
+            if fields.get('bill_no') or fields.get('container_numbers'):
+                return dict(fields, saber_summary=certificate[:12000], saber_included=True)
             return {'document_kind': 'saber_certificate', 'saber_summary': certificate[:12000]}
         fields = asyncio.run(load_vision.extract_pdf(data))
         return {k: v for k, v in (fields or {}).items() if v not in (None, '', [], {})}
