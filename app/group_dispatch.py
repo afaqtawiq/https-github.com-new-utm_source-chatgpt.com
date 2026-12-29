@@ -223,6 +223,23 @@ def _read_pdfs(burst, limit=3):
     return out
 
 
+def _claims_hint(key, group):
+    """A receipt in a client group: نورة gets the open claims followed there (owner, 29 Dec 2026: Promate's receipt)."""
+    if key != 'finance':
+        return ''
+    try:
+        from app import client_groups
+        rows = client_groups.open_claims(group)
+    except Exception:
+        return ''
+    if not rows:
+        return ''
+    lines = '\n'.join(f"- مطالبة {r['invoice_no']} — {r['customer']} — {float(r['amount']):,.2f} ريال" for r in rows[:6])
+    return ('\nمطالبات مفتوحة نتابع تحصيلها في هذا القروب:\n' + lines
+            + '\nإذا المرفق إيصال سداد: طابقي المبلغ والمرجع مع المطالبة، وإذا طابق سجلي القبض (record_payment) '
+              'وأغلقي متابعة المطالبة (collections_followup paid_invoice=رقمها). إذا ما طابق اذكري الفرق ولا تغلقي شيئًا.')
+
+
 def dispatch(burst):
     from app import virtual_office
     head = burst[-1]
@@ -244,6 +261,7 @@ def dispatch(burst):
                + f':\n«{text or "(مرفقات بدون نص)"}»'
                + (f'\nالمرفقات: {files}' if files else '')
                + (('\nما قرأته من المستندات:\n' + json.dumps(docs, ensure_ascii=False)[:2500]) if docs else '')
+               + _claims_hint(key, group)
                + '\n\nالمطلوب منك: ' + ASK[key]
                + '\nلا ترسل أي شيء في القروب؛ أي رسالة لطرف خارجي تُجهّز برمز «نفذ» للمالك. ردك يصل للمالك عن طريق المدير.')
     try:

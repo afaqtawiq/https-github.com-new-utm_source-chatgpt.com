@@ -1086,7 +1086,9 @@ def after_read(tid):
                             (tid,)).fetchone()
             task = c.execute('SELECT params_json FROM runner_tasks WHERE id=%s', (tid,)).fetchone()
         params = json.loads((task or {}).get('params_json') or '{}')
-        asked = [str(g) for g in params.get('groups') or []] if params.get('collect') else []
+        asked = [str(g) for g in params.get('groups') or []] if (params.get('collect') or params.get('client')) else []
+        from app import client_groups
+        clients = [str(g) for g in params.get('groups') or []] if params.get('client') else client_groups.names()
         every = bool(params.get('unread'))  # wa_follow: all groups with new messages go to the departments
         groups = json.loads(bytes(row['data']).decode('utf-8')) if row else []
         new = 0
@@ -1126,7 +1128,8 @@ def after_read(tid):
                 at, who = parse_meta(m.get('meta'))
                 mid = 'waweb:' + str(m['id'])[:200]
                 body = str(m.get('text') or '')
-                if m.get('shot') and work:  # receipt pictures matter only for أمجد's groups
+                client = client_groups.is_client(name, clients)
+                if m.get('shot') and (work or client):  # receipt pictures: أمجد's groups and the client groups (29 Dec 2026)
                     with db() as c:
                         seen = c.execute('SELECT 1 FROM whatsapp_group_messages WHERE message_id=%s', (mid,)).fetchone()
                     if not seen:
