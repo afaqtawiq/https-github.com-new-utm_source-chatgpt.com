@@ -187,6 +187,12 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['download_test', 'read_page', 'download_file', 'fill_form', 'fasah_declarations', 'fasah_details', 'inspect_form']}, 'url': {'type': 'string'}, 'which': {'type': 'string'}, 'party': {'type': 'string'}, 'since': {'type': 'string'}, 'pages': {'type': 'string'}, 'number': {'type': 'string'}, 'fields': {'type': 'array', 'items': {'type': 'object', 'properties': {'label': {'type': 'string'}, 'value': {'type': 'string'}}}}, 'submit_label': {'type': 'string'}}, 'required': ['kind']}},
     {'name': 'delivery_order_chain', 'description': 'سلطان — سلسلة إذن التسليم لبوليصة واحدة: requested → invoice → paid → linked → returned → closed. Without step: shows what is done, the open link and the containers\' free day. With step: records that this link is DONE — only when the owner/team states it or a document proves it (never guess; a D/O is linked only when FASAH shows it). note = invoice number/amount, SADAD or payment reference. Records internally; pays and sends nothing.',
      'input_schema': {'type': 'object', 'properties': {'query': {'type': 'string'}, 'step': {'type': 'string', 'enum': ['requested', 'invoice', 'paid', 'linked', 'returned', 'closed']}, 'note': {'type': 'string'}}, 'required': ['query']}},
+    {'name': 'zatca', 'description': 'نورة — الربط مع هيئة الزكاة (منصة فاتورة، المرحلة الثانية). action: status (حالة الربط والفواتير المعتمدة) | customer (بيانات العميل للفاتورة الضريبية: customer + vat, crn, name, street, building, district, city, postal, additional — بدون حقول تعرض المحفوظ؛ انقليها من شهادة العميل الضريبية وعنوانه الوطني حرفيًا) | clear (اعتماد فاتورة شحنة مقفلة من الهيئة: job = رقمها) | onboard (المدير فقط: otp = رمز 6 أرقام طلّعه المالك من fatoora.zatca.gov.sa «تهيئة وحدة/جهاز حل جديد»، صالح ساعة). الفاتورة الضريبية تُعتمد من الهيئة تلقائيًا عند إقفالها ولا تُرسل للعميل قبل اعتمادها؛ تحتاج الرقم الضريبي للعميل وعنوانه الوطني.',
+     'input_schema': {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ['status', 'customer', 'clear', 'onboard']},
+                      'customer': {'type': 'string'}, 'job': {'type': 'string'}, 'otp': {'type': 'string'},
+                      'name': {'type': 'string'}, 'vat': {'type': 'string'}, 'crn': {'type': 'string'}, 'street': {'type': 'string'},
+                      'building': {'type': 'string'}, 'district': {'type': 'string'}, 'city': {'type': 'string'},
+                      'postal': {'type': 'string'}, 'additional': {'type': 'string'}}}},
     {'name': 'payment_papers', 'description': 'نورة — فواتير الشحنة وإيصالات سدادها أولًا بأول لبوليصة واحدة، بالترتيب: line (الوكيل الملاحي) → operator (موانئ دبي أو بوابة البحر الأحمر: الفحص والمناولة) → mawani (أجور الهيئة العامة للموانئ) → storage (الأرضيات، تصدر من الهيئة العامة للموانئ). Without side: shows what arrived and what is missing. side=invoice or receipt records one document and REQUIRES doc_id = number of the file the team sent (team_documents); read it with ask_document first and copy amount, ref (invoice number) and receipt_ref (SADAD/transfer reference) exactly. side=none only when the owner/team states that this cost does not exist. Records internally; pays and sends nothing.',
      'input_schema': {'type': 'object', 'properties': {'query': {'type': 'string', 'description': 'bill, container or customer'}, 'kind': {'type': 'string', 'enum': ['line', 'operator', 'mawani', 'storage']},
         'side': {'type': 'string', 'enum': ['invoice', 'receipt', 'none']}, 'doc_id': {'type': 'integer'}, 'amount': {'type': 'string'}, 'ref': {'type': 'string'}, 'receipt_ref': {'type': 'string'}, 'note': {'type': 'string'}}, 'required': ['query']}},
@@ -2183,6 +2189,16 @@ def tool_ask_colleague(c, a):
 def tool_delivery_order_chain(c, a):
     from app import do_chain
     return do_chain.record(a.get('query'), a.get('step') or '', a.get('note') or '', _member().get('name') or '')
+
+
+def tool_zatca(c, a):
+    from app import zatca_office
+    if str(a.get('action') or '') == 'onboard' and not _member().get('manager'):
+        return 'تسجيل الوحدة عند الهيئة للمدير فقط.'
+    try:
+        return zatca_office.tool(a)
+    except Exception as exc:
+        return 'تعذر الاتصال بالهيئة الآن: ' + type(exc).__name__ + ' ' + str(exc)[:200]
 
 
 def tool_payment_papers(c, a):

@@ -23,3 +23,16 @@ def test_sign_roundtrip():
     sig=root.findtext('.//{http://www.w3.org/2000/09/xmldsig#}SignatureValue')
     key.public_key().verify(base64.b64decode(sig), base64.b64decode(h), ec.ECDSA(hashes.SHA256()))
     print('sign ok', h[:20], len(qr), z.lines_and_totals(z.SAMPLE_ITEMS)[2])
+
+
+def test_office_customer_data_and_items():
+    from app import zatca_office as zo
+    zo.init()
+    assert 'لم أحفظ' in zo.save_customer('عميل اختبار', {'vat': '123'})
+    msg = zo.save_customer('شركة عميل اختبار', {'name': 'شركة عميل اختبار', 'vat': '399999999800003', 'street': 'طريق',
+                                                 'building': '1234', 'district': 'حي', 'city': 'الرياض', 'postal': '12211'})
+    assert 'مكتملة' in msg
+    assert zo.customer('عميل اختبار')['vat'] == '399999999800003'
+    items = zo.items_of([{'label': 'رسوم', 'amount': '100', 'kind': 'disbursement'}, {'label': 'تخليص', 'amount': '300', 'kind': 'service'}])
+    assert [i['vat'] for i in items] == [False, True]
+    assert not zo.live()  # nothing goes to ZATCA without a production unit
