@@ -434,6 +434,7 @@ def create_task(kind, params, actor=''):
         anchor = str(params.get('expected_group_anchor') or '')
         collect = bool(params.get('collect'))
         unread = bool(params.get('unread'))
+        client = bool(params.get('client'))
         voice = [str(g)[:60] for g in (params.get('voice_groups') or []) if str(g).strip()][:3]
         params = {'groups': [str(g)[:60] for g in (params.get('groups') or []) if str(g).strip()][:6]}
         if anchor and actor == 'متابعة تلقائية سكرتارية' and re.fullmatch(r'anchor:[0-9a-f]{64}:[0-9a-f]{64}', anchor):
@@ -445,6 +446,9 @@ def create_task(kind, params, actor=''):
         if unread:  # every 5 min: the work computer reads the groups with unread messages (wa_follow)
             params['unread'] = True
             params['docs'] = True  # and downloads their documents for the departments (owner, 16 Dec 2026)
+        if client:  # client groups read by title, with their new documents (client_groups, owner 29 Dec 2026)
+            params['client'] = True
+            params['docs'] = True
         if not params['groups'] and not unread:
             return None, 'حدد القروبات المطلوب قراءتها.'
     if kind == 'fasah_authorizations':
