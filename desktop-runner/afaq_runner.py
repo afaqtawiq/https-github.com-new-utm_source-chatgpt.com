@@ -2408,8 +2408,8 @@ class Task:
             self.wait(page, 2)
             # Two cards: «إنشاء بيان جديد» (regular) and «إنشاء بيان مناطق إيداع»: the regular card's arrow button.
             page.evaluate("""() => { const c = [...document.querySelectorAll('main div')].filter(d => d.getClientRects().length
-                && d.innerText.trim().startsWith('إنشاء بيان جديد') && !d.innerText.includes('مناطق') && d.querySelector('button'));
-                const card = c[c.length - 1]; if (card) card.querySelector('button').click(); }""")
+                && d.innerText.trim().startsWith('إنشاء بيان جديد') && !d.innerText.includes('مناطق') && d.querySelector('button, a.btn'));
+                const card = c[c.length - 1]; if (card) card.querySelector('button, a.btn').click(); }""")  # 29 Dec 2026: the arrow is now <a class=btn>
             self.wait(page, 8)
             # page 1
             if not self.fd(page, 'byPh(a[0], false, a[1])', ['رمز الجمرك', 'customs']):
