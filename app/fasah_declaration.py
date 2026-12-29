@@ -212,7 +212,11 @@ def start(a, actor=''):
         items, notes = fasah_items.build(data, desc, a.get('gross'), a.get('packages'))
         if not items:
             return lines[0] + '\nما قدرت أطلع أصناف من شهادة سابر: ' + ' '.join(notes)
-        cert_no = sc.parse(sc.pdf_pages(data, max_pages=3, max_mb=40)).get('number') or ''
+        # a combined PDF (B/L, invoice, packing list, then SABER) has the certificate after page 3 (owner, 29 Dec 2026)
+        cert_no = (sc.parse(sc.pdf_pages(data, max_pages=3, max_mb=40)).get('number')
+                   or sc.parse(sc.pdf_pages(data, max_pages=12, max_mb=40)).get('number')
+                   or (re.sub(r'\s', '', str(a.get('saber_name') or '')) if re.fullmatch(r'[A-Z]{2}-\d{2}-\d{5,10}', re.sub(r'\s', '', str(a.get('saber_name') or ''))) else '')
+                   or '')
         lines.append(fasah_items.summary(items, cert_no))
         lines += ['⚠️ ' + n for n in notes]
     if items and a.get('invoice_items') and not exempt:  # one SABER certificate for several shipments: this invoice only

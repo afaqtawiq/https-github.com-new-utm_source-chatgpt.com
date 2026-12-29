@@ -114,12 +114,17 @@ def _customer_line(burst):
 
 
 TEAM_ASK = {  # owner, 16 Dec 2026: shipment documents the team sends → each department does its part
-    'containers': ('مستندات شحنة من فريق آفاق. شغلك: افتح/حدّث ملف الشحنة بالبوليصة والحاويات والوكيل الملاحي ووصول السفينة، '
-                   'وجهّز طلب فاتورة الوكيل الملاحي (أمر التسليم D/O) للوكيل بالبوليصة واسم المستورد — الرسالة برمز «نفذ» للمالك، '
-                   'ثم سلّم فيصل بـ clearance_handoff.'),
+    # Owner, 29 Dec 2026: «سلطان يشوف التتبع وفاتورة الوكيل، فيصل يخزن البيان — المكتب كلو المفروض يكون شغال».
+    'containers': ('مستندات شحنة من فريق آفاق، وملف الشحنة فُتح/حُدّث تلقائيًا من البوليصة. شغلك كله الآن بدون انتظار: '
+                   '1) تتبّع الشحنة (track_shipment بالبوليصة أو الحاوية) واذكر موعد الوصول؛ إن كان الخط بلا تتبع إلكتروني اسأل الوكيل. '
+                   '2) جهّز طلب فاتورة الوكيل الملاحي وأمر التسليم (D/O) بالبوليصة واسم المستورد، مع سؤال موعد الوصول في نفس الرسالة — '
+                   'أرسلها لإيميل الوكيل المكتوب في المستند نفسه (إشعار الوصول/البوليصة) إن وُجد، وإلا للمسجل في دليل الوكلاء؛ برمز «نفذ» للمالك. '
+                   '3) سلّم فيصل بـ clearance_handoff.'),
     'saber': ('راجعي مستندات سابر الفعلية، وقارني الشهادة مع الفاتورة والبنود والكميات. إن احتاجت إصدارًا جهزي الملف الداخلي وخطة الإصدار وحددي النواقص، ثم سلّمي فيصل النتيجة. لا تقديم أو سداد خارجي.'),
     'clearance': ('مستندات شحنة من فريق آفاق. شغلك: اعرض الملفات بـ team_documents واقرأها، طابق الفاتورة وسابر والبوليصة، '
-                  'جهّز ورقة الإدخال، وقل الناقص بالاسم — ولا تنشئ البيان في فسح إلا إذا طلب المالك.'),
+                  'وجهّز ورقة الإدخال. المنفذ من البوليصة (ميناء التفريغ جدة = ميناء جده الاسلامي) — لا تسأل عنه. '
+                  'إذا اكتملت البيانات خزّن البيان مسودة في فسح بنفسك (fasah_declaration) — مسودة فقط، لا تقديم ولا سداد. '
+                  'إذا نقص شيء (مثل مبلغ الشحن لفاتورة FOB/EXW) قل الناقص بالاسم في سطر واحد، وأكمل الباقي.'),
 }
 SHIPPING = re.compile(r'bill of lading|b/l|بوليص|container|حاوي|vessel|سفينة|msc|maersk|cosco|hapag|cma|one line|evergreen', re.I)
 
@@ -130,11 +135,27 @@ def dispatch_departments(key, team, text, docs):
     if team and key in ('clearance', 'containers', 'saber'):
         other_docs = [d for d in docs if d.get('document_kind') != 'saber_certificate']
         cert = group_dispatch.saber_evidence(text, docs)
-        if SHIPPING.search(json.dumps(other_docs, ensure_ascii=False)):
+        shipping = SHIPPING.search(json.dumps(other_docs, ensure_ascii=False) + ' ' + str(text or ''))
+        if shipping or any(d.get('bill_no') or d.get('container_numbers') for d in docs):
             keys = ['containers', 'saber', 'clearance'] if cert else ['containers', 'clearance']
-        elif cert and key in ('clearance', 'containers'):
-            keys = ['saber', key]  # Sara checks conformity before the responsible desk.
+        elif key in ('clearance', 'containers'):
+            # a shipment document from the team always reaches both desks (owner, 29 Dec 2026)
+            keys = (['saber'] if cert else []) + ['containers', 'clearance']
     return keys
+
+
+def open_files(docs, text=''):
+    """Open/refresh the shipment file from every B/L read in the team's documents, before the desks start."""
+    out = []
+    for d in docs or []:
+        if d.get('bill_no') or d.get('container_numbers'):
+            try:
+                from app import shipping_docs
+                shipping_docs.register(d, text)
+                out.append(str(d.get('bill_no') or ''))
+            except Exception as exc:
+                print('OFFICE_INBOX_FILE', type(exc).__name__, str(exc)[:120], flush=True)
+    return out
 
 
 def dispatch(burst):
@@ -145,6 +166,8 @@ def dispatch(burst):
     docs = group_dispatch._read_pdfs(burst, limit=6 if team else 3) if files else []
     key = group_dispatch.classify(text, docs)
     keys = dispatch_departments(key, team, text, docs)
+    if team and 'containers' in keys:
+        open_files(docs, text)
     if key == 'none':  # owner 16 Dec 2026: not office work → no department run, no owner update
         with db() as c:
             c.execute("UPDATE office_inbox SET dispatched_at=%s, dept='none' WHERE id = ANY(%s)", (utcnow(), [m['id'] for m in burst]))
