@@ -115,13 +115,13 @@ def _customer_line(burst):
 
 TEAM_ASK = {  # owner, 16 Dec 2026: shipment documents the team sends → each department does its part
     # Owner, 29 Dec 2026: «سلطان يشوف التتبع وفاتورة الوكيل، فيصل يخزن البيان — المكتب كلو المفروض يكون شغال».
-    'containers': ('مستندات شحنة من فريق آفاق، وملف الشحنة فُتح/حُدّث تلقائيًا من البوليصة. شغلك كله الآن بدون انتظار: '
+    'containers': ('مستندات شحنة وصلت على واتساب الوكيل، وملف الشحنة فُتح/حُدّث تلقائيًا من البوليصة. شغلك كله الآن بدون انتظار: '
                    '1) تتبّع الشحنة (track_shipment بالبوليصة أو الحاوية) واذكر موعد الوصول؛ إن كان الخط بلا تتبع إلكتروني اسأل الوكيل. '
                    '2) جهّز طلب فاتورة الوكيل الملاحي وأمر التسليم (D/O) بالبوليصة واسم المستورد، مع سؤال موعد الوصول في نفس الرسالة — '
                    'أرسلها لإيميل الوكيل المكتوب في المستند نفسه (إشعار الوصول/البوليصة) إن وُجد، وإلا للمسجل في دليل الوكلاء؛ برمز «نفذ» للمالك. '
                    '3) سلّم فيصل بـ clearance_handoff.'),
     'saber': ('راجعي مستندات سابر الفعلية، وقارني الشهادة مع الفاتورة والبنود والكميات. إن احتاجت إصدارًا جهزي الملف الداخلي وخطة الإصدار وحددي النواقص، ثم سلّمي فيصل النتيجة. لا تقديم أو سداد خارجي.'),
-    'clearance': ('مستندات شحنة من فريق آفاق. شغلك: اعرض الملفات بـ team_documents واقرأها، طابق الفاتورة وسابر والبوليصة، '
+    'clearance': ('مستندات شحنة وصلت على واتساب الوكيل. شغلك: اعرض الملفات بـ team_documents واقرأها، طابق الفاتورة وسابر والبوليصة، '
                   'وجهّز ورقة الإدخال. المنفذ من البوليصة (ميناء التفريغ جدة = ميناء جده الاسلامي) — لا تسأل عنه. '
                   'إذا اكتملت البيانات خزّن البيان مسودة في فسح بنفسك (fasah_declaration) — مسودة فقط، لا تقديم ولا سداد. '
                   'إذا نقص شيء (مثل مبلغ الشحن لفاتورة FOB/EXW) قل الناقص بالاسم في سطر واحد، وأكمل الباقي.'),
@@ -129,9 +129,20 @@ TEAM_ASK = {  # owner, 16 Dec 2026: shipment documents the team sends → each d
 SHIPPING = re.compile(r'bill of lading|b/l|بوليص|container|حاوي|vessel|سفينة|msc|maersk|cosco|hapag|cma|one line|evergreen', re.I)
 
 
+def shipping_docs(docs):
+    return any(d.get('bill_no') or d.get('container_numbers') for d in docs or [])
+
+
 def dispatch_departments(key, team, text, docs):
+    """Which desks work on one burst. Owner, 29 Dec 2026: «أي شي يرد لواتساب الوكيل المكتب يتعامل معاه كعمل ويتوزع
+    المستندات لأصحاب الاختصاص مباشرة» — a shipment document (B/L, containers) from anyone (team, customer, group)
+    goes to سلطان and فيصل (+ سابر when a certificate is there), besides the desk the message itself asked for."""
     from app import group_dispatch
     keys = [key]
+    if shipping_docs(docs) and key != 'none':
+        cert = group_dispatch.saber_evidence(text, docs)
+        desks = ['containers', 'saber', 'clearance'] if cert else ['containers', 'clearance']
+        return ([key] if key not in desks else []) + desks
     if team and key in ('clearance', 'containers', 'saber'):
         other_docs = [d for d in docs if d.get('document_kind') != 'saber_certificate']
         cert = group_dispatch.saber_evidence(text, docs)
@@ -166,7 +177,7 @@ def dispatch(burst):
     docs = group_dispatch._read_pdfs(burst, limit=6 if team else 3) if files else []
     key = group_dispatch.classify(text, docs)
     keys = dispatch_departments(key, team, text, docs)
-    if team and 'containers' in keys:
+    if 'containers' in keys and shipping_docs(docs):
         open_files(docs, text)
     if key == 'none':  # owner 16 Dec 2026: not office work → no department run, no owner update
         with db() as c:
@@ -186,7 +197,8 @@ def dispatch(burst):
             request = (f'رسالة عميل على واتساب آفاق من {who}:\n«{text or "(مرفقات بدون نص)"}»'
                        + (f'\nالمرفقات: {files}' if files else '')
                        + (('\nما قرأته من المستندات:\n' + json.dumps(docs, ensure_ascii=False)[:2500]) if docs else '')
-                       + '\n\nوكيل آفاق رد على العميل تلقائيًا. المطلوب منك الشغل الداخلي الحين: ' + group_dispatch.ASK[k]
+                       + '\n\nوكيل آفاق رد على العميل تلقائيًا. المطلوب منك الشغل الداخلي الحين: '
+                       + (TEAM_ASK.get(k) if shipping_docs(docs) and k in TEAM_ASK else group_dispatch.ASK[k])
                        + '\nجهّز الرد التالي للعميل؛ أي رسالة له تُجهّز برمز «نفذ» للمالك ولا تُرسل بدون موافقته.')
         try:
             reply = virtual_office.ask(k, request, 'هند مديرة المكتب (واتساب العملاء)', manager=True,
