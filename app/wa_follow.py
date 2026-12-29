@@ -76,6 +76,13 @@ def register_worker(app):
     async def loop():
         await asyncio.sleep(240)
         while True:
+            try:  # Lama, 29 Dec 2026 (#12): a stuck group_files collection is reported, never left on «جاري الفتح»
+                from app import group_files
+                await asyncio.to_thread(group_files.sweep)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print('GROUP_FILES_SWEEP', type(exc).__name__, str(exc)[:160], flush=True)
             try:
                 await asyncio.to_thread(tick)
             except asyncio.CancelledError:

@@ -16,11 +16,64 @@ from app.storage import db
 KINDS = {'application/pdf', 'image/jpeg', 'image/png', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
 
 
+QUEUED_LIMIT_MIN = 20   # a collection nobody picked up in 20 minutes: the work computer is off or busy
+RUNNING_LIMIT_MIN = 15  # a read of one group never takes this long: the work computer is stuck on a file
+
+
+def sweep():
+    """Lama, 29 Dec 2026 (request #12): «Abid fast / Afaq twiq» was asked 7 times (#9455…#9477) and every answer was only
+    «جاري الفتح» — a picture without caption kept the read open, the task was later closed as stale without telling
+    anyone, so the department asked again and again. A collection that waits or runs too long is now failed here, ONCE
+    (atomic UPDATE … RETURNING), and the requester gets the reason at once."""
+    with db() as c:
+        rows = c.execute(f"""UPDATE runner_tasks SET status='failed', finished_at=NOW(),
+            result_json=CASE WHEN status='queued'
+                THEN '{{"error":"جهاز العمل لم يستلم المهمة خلال {QUEUED_LIMIT_MIN} دقيقة (مطفأ أو مشغول)"}}'
+                ELSE '{{"error":"توقفت القراءة على جهاز العمل أكثر من {RUNNING_LIMIT_MIN} دقيقة (غالبًا عند تنزيل صورة أو ملف)"}}' END
+            WHERE kind='wa_group_read' AND params_json LIKE '%%"collect": true%%' AND (
+                (status='queued' AND created_at < NOW() - make_interval(mins => %s)) OR
+                (status IN ('running','stopping') AND started_at < NOW() - make_interval(mins => %s)))
+            RETURNING id, result_json""", (QUEUED_LIMIT_MIN, RUNNING_LIMIT_MIN)).fetchall()
+    out = []
+    for r in rows:
+        try:
+            why = json.loads(r['result_json'] or '{}').get('error') or ''
+        except Exception:
+            why = ''
+        failed(r['id'], why)
+        out.append(r['id'])
+    return out
+
+
+def pending(group):
+    """An open collection of the same group (queued or running): (task_id, status) — so a repeat never queues a new read."""
+    with db() as c:
+        rows = c.execute('''SELECT id, status, params_json FROM runner_tasks WHERE kind='wa_group_read'
+            AND status IN ('queued','running') ORDER BY id DESC LIMIT 30''').fetchall()
+    for r in rows:
+        try:
+            p = json.loads(r['params_json'] or '{}')
+        except Exception:
+            continue
+        if p.get('collect') and [str(g) for g in p.get('groups') or []] == [group]:
+            return r['id'], r['status']
+    return None, None
+
+
 def start(group, request, key='finance', author='المدير', owner=None, chat=None):
     from app import agent_runner
     group = ' '.join(str(group or '').split())[:60]
     if len(group) < 3:
         return 'اكتب اسم القروب كما يظهر في واتساب، مثل: مدى التطوير.'
+    try:  # a stuck earlier collection is reported (with its reason) before anything new is queued
+        sweep()
+    except Exception as exc:
+        print('GROUP_FILES_SWEEP', type(exc).__name__, str(exc)[:120], flush=True)
+    busy, status = pending(group)
+    if busy:
+        return (f'⏳ قراءة قروب «{group}» شغالة الآن على جهاز العمل (مهمة #{busy} — ' +
+                ('بالانتظار' if status == 'queued' else 'قيد التنفيذ') +
+                '). لا تكرر الطلب: أول ما تخلص يوصلك الرد هنا وعلى واتساب، ولو تعطلت يوصلك السبب خلال دقائق.')
     tid, error = agent_runner.create_task('wa_group_read', {'groups': [group], 'collect': True}, str(author or 'تلقائي')[:80])
     if not tid:
         return 'تعذر: ' + str(error)
@@ -51,7 +104,9 @@ def _messages(raw, group, limit=40):
                 continue
             who = 'نحن' if m.get('mine') or str(m.get('id') or '').startswith('true_') else ''
             meta = str(m.get('meta') or '').strip()
-            text = ' '.join(str(m.get('text') or ('[رسالة صوتية]' if m.get('voice') else '[مرفق]' if m.get('media') else '')).split())
+            text = ' '.join(str(m.get('text') or ('[رسالة صوتية]' if m.get('voice') else
+                                                  (f'[صورة بلا نص — الملف {m["file"]}]' if m.get('file') else '[مرفق]')
+                                                  if m.get('media') else '')).split())
             if text:
                 lines.append(f'- {meta} {who}: {text[:400]}'.replace('  ', ' '))
     return '\n'.join(lines[-limit:])
