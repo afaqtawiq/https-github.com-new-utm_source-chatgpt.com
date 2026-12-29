@@ -1115,7 +1115,9 @@ async def office_upload(key: str, request: Request):
         # Every shipping document uploaded in the office opens/updates its shipment file (customer, contact, containers).
         try:
             from app import load_vision, shipping_docs
-            fields = await load_vision.extract_pdf(data)
+            # A B/L (or a set carrying one) read as invoice/other still opens its file (owner, 29 Dec 2026: Al-Dayar
+            # NGF587002JVT uploaded in the office and Lama answered «لا يوجد ملف شحنة»).
+            fields = load_vision.promote_bill(await load_vision.extract_pdf(data))
             await run_in_threadpool(staff_documents.set_fields, doc_id, fields)
             if key == 'finance' and na.enabled() and fields.get('document_kind') == 'statement':
                 return await accept_statement()
@@ -1124,7 +1126,9 @@ async def office_upload(key: str, request: Request):
             kept = await run_in_threadpool(shipment_files.keep_document, fields, name, data, mime)
             if kept:
                 text = (text + '\n\n' if text else '') + f'[حُفظ المستند في ملف الشحنة {kept}]'
-            if fields.get('document_kind') == 'shipping_document' and fields.get('bill_no'):
+            bill = re.sub(r'\s', '', str(fields.get('bill_no') or '')).upper()
+            print('OFFICE_DOC_FIELDS', doc_id, fields.get('document_kind'), bill or '-', len(fields.get('container_numbers') or []), flush=True)
+            if bill and (fields.get('document_kind') == 'shipping_document' or load_vision.BILL_RE.match(bill)):
                 registered = await run_in_threadpool(shipping_docs.register, fields, text)
                 text = (text + '\n\n' if text else '') + ('[سُجل المستند في ملف الشحنة ' + str(fields.get('bill_no')) +
                         (' وفي متابعة الحاويات: ' + registered if registered else '') + ' — اعرض الملف بأداة shipment_file.]')
