@@ -248,25 +248,33 @@ def dispatch(burst):
                       (utcnow(), [m['id'] for m in burst]))
         print('OFFICE_IGNORED group', group[:40], text[:80], flush=True)
         return ''
-    person = virtual_office.DEPARTMENTS[key].get('person') or key
+    from app import office_inbox
+    keys = office_inbox.dispatch_departments(key, False, text, docs)
+    opened = office_inbox.open_files(docs, text) if 'containers' in keys and office_inbox.shipping_docs(docs) else []
     answered = all(m['answered_at'] is not None for m in burst)
-    request = (f'طلب وصل في قروب «{group}» من {who}' + (' (رد عليه أحد من الفريق في القروب)' if answered else ' ولم يرد عليه أحد من آفاق')
-               + f':\n«{text or "(مرفقات بدون نص)"}»'
-               + (f'\nالمرفقات: {files}' if files else '')
-               + (('\nما قرأته من المستندات:\n' + json.dumps(docs, ensure_ascii=False)[:2500]) if docs else '')
-               + '\n\nالمطلوب منك: ' + ASK[key]
-               + '\nلا ترسل أي شيء في القروب؛ أي رسالة لطرف خارجي تُجهّز برمز «نفذ» للمالك. ردك يصل للمالك عن طريق المدير.')
-    try:
-        reply = virtual_office.ask(key, request, 'هند مديرة المكتب (متابعة القروبات)', manager=True, channel='قروب',
-                                   chat=virtual_office.owner_chat())
-    except Exception as exc:
-        reply = 'تعذر الحصول على رد الموظف الآن (' + type(exc).__name__ + ').'
+    notes = []
+    for k in keys:
+        person = virtual_office.DEPARTMENTS[k].get('person') or k
+        ask = office_inbox.TEAM_ASK.get(k) if office_inbox.shipping_docs(docs) and k in office_inbox.TEAM_ASK else ASK[k]
+        request = (f'طلب وصل في قروب «{group}» من {who}' + (' (رد عليه أحد من الفريق في القروب)' if answered else ' ولم يرد عليه أحد من آفاق')
+                   + f':\n«{text or "(مرفقات بدون نص)"}»'
+                   + (f'\nالمرفقات: {files}' if files else '')
+                   + (('\nملف الشحنة فُتح/حُدّث: ' + '، '.join(b for b in opened if b)) if any(opened) else '')
+                   + (('\nما قرأته من المستندات:\n' + json.dumps(docs, ensure_ascii=False)[:3500]) if docs else '')
+                   + '\n\nالمطلوب منك: ' + ask
+                   + '\nلا ترسل أي شيء في القروب؛ أي رسالة لطرف خارجي تُجهّز برمز «نفذ» للمالك. ردك يصل للمالك عن طريق المدير.')
+        try:
+            reply = virtual_office.ask(k, request, 'هند مديرة المكتب (متابعة القروبات)', manager=True, channel='قروب',
+                                       chat=virtual_office.owner_chat())
+        except Exception as exc:
+            reply = 'تعذر الحصول على رد الموظف الآن (' + type(exc).__name__ + ').'
+        notes.append(f'➡️ {person}:\n{reply[:1500]}')
     with db() as c:
         c.execute('UPDATE whatsapp_group_messages SET dispatched_at=%s, dispatch_dept=%s WHERE id = ANY(%s)',
-                  (utcnow(), key, [m['id'] for m in burst]))
+                  (utcnow(), ','.join(keys), [m['id'] for m in burst]))
     from app import office_manager
     work = (f'📥 قروب «{group}» — {who}: «{text[:300] or "مرفقات"}»' + (f' (+{files} مرفق)' if files else '')
-            + f'\n➡️ وزّعته على {person}. النتيجة:\n{reply[:1500]}')
+            + '\n' + '\n\n'.join(notes))
     return '👩‍💼 ' + office_manager.NAME + '\n' + office_manager.supervise(work)
 
 

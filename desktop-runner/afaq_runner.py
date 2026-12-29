@@ -1110,20 +1110,52 @@ class Task:
         return 60 if (self.params.get('auto') or self.params.get('track')) else 10 * 60
 
     WA_UNREAD_JS = """() => {
+      // Owner, 29 Dec 2026: «أي شي يرد لواتساب الوكيل المكتب يتعامل معاه كعمل» — the team reads the chats on the phone, so
+      // the unread badge is gone before the office looks. Every group row is returned with its last-activity line; the
+      // runner reads the groups whose line changed since its last look (and any still showing a badge).
       const rows = [...document.querySelectorAll('#pane-side [role="listitem"], #pane-side [role="row"]')];
       const out = [];
       for (const r of rows) {
         const badge = [...r.querySelectorAll('[aria-label]')].some(e => /غير مقروءة|unread/i.test(e.getAttribute('aria-label') || ''));
-        if (!badge) continue;
         const t = r.querySelector('span[title]');
         const name = t ? t.getAttribute('title') : '';
         // a group preview names the sender before the text («أحمد: ...»); a one-to-one chat is the agent's own job
         const prev = [...r.querySelectorAll('span[title]')].slice(1).map(e => e.getAttribute('title') || '').join(' ');
-        const group = r.querySelector('[data-icon*="default-group"]') || /^[^:]{1,40}:\\s/.test(prev) || /^[^:]{1,40}:\\s/.test(r.innerText.split('\\n').slice(1).join(' '));
-        if (name && group) out.push(name);
+        const group = r.querySelector('[data-icon*="default-group"], [data-icon*="group"]') || /^[^:]{1,40}:\\s/.test(prev) || /^[^:]{1,40}:\\s/.test(r.innerText.split('\\n').slice(1).join(' '));
+        if (name && group) out.push({name: name, unread: badge, sig: (r.innerText || '').replace(/\\s+/g, ' ').slice(0, 300)});
       }
-      return out.slice(0, 6);
+      return out.slice(0, 40);
     }"""
+
+    def wa_active_groups(self, rows):
+        """Groups with new activity since the last look: a badge, or a changed last-message line (time/preview).
+        The first look on a computer only records the lines (no flood of old chats); at most 6 groups per round."""
+        state_path = self.dir.parent / 'wa_seen.json'
+        try:
+            seen = json.loads(state_path.read_text(encoding='utf-8'))
+        except Exception:
+            seen = None
+        first = not isinstance(seen, dict)
+        seen = {} if first else seen
+        picked = []
+        for row in rows:
+            if isinstance(row, str):
+                row = {'name': row, 'unread': True, 'sig': ''}
+            name = str(row.get('name') or '')[:60]
+            if not name.strip():
+                continue
+            sig = str(row.get('sig') or '')
+            changed = (not first) and seen.get(name) != sig
+            if (row.get('unread') or changed) and len(picked) < 6:
+                picked.append(name)
+                seen[name] = sig
+            elif first or name not in seen or not changed:
+                seen[name] = sig
+        try:
+            state_path.write_text(json.dumps(seen, ensure_ascii=False), encoding='utf-8')
+        except Exception:
+            pass
+        return picked
 
     def do_wa_group_read(self):
         """Read the latest messages of named WhatsApp groups from WhatsApp Web, read-only (owner, 13 Dec 2026: أمجد
@@ -1146,8 +1178,7 @@ class Task:
         result = []
         import re as _re
         if self.params.get('unread'):  # owner 15 Dec 2026: all the work is on WhatsApp — follow every group with new messages
-            names = page.evaluate(self.WA_UNREAD_JS) or []
-            groups = [str(n)[:60] for n in names if str(n).strip()][:6]
+            groups = self.wa_active_groups(page.evaluate(self.WA_UNREAD_JS) or [])
             if not groups:
                 path = self.dir / 'wa_groups.txt'
                 path.write_text('[]', encoding='utf-8')
