@@ -211,6 +211,7 @@ class Task:
 
     # control
     def poll(self, force=False):
+        _BEAT[0] = time.time()
         if self.stopped.is_set():
             raise Stop()
         if force or time.time() - self.last_poll > 2:
@@ -278,6 +279,7 @@ class Task:
             return False
 
     def step(self, text, ok=True, page=None):
+        _BEAT[0] = time.time()
         shot = None
         if page is not None and self.safe_for_screenshot(page):
             try:
@@ -3555,6 +3557,23 @@ def start_chrome():
 
 
 RESTART_AFTER_UPDATE = 75
+WATCHDOG_RESTART = 76
+_BEAT = [time.time()]
+
+
+def start_watchdog(limit=15 * 60):
+    """Owner, 29 Dec 2026: the work computer went silent twice (15:57 and 19:03) — the loop hung in a browser call with no
+    timeout, nothing was read from WhatsApp for hours. When the loop and the running task have not moved for 15 minutes,
+    the worker exits and the supervisor (start.cmd) starts it again."""
+    import threading
+
+    def watch():
+        while True:
+            time.sleep(30)
+            if time.time() - _BEAT[0] > limit:
+                print('Runner watchdog: no progress for 15 minutes; restarting the worker.', flush=True)
+                os._exit(WATCHDOG_RESTART)
+    threading.Thread(target=watch, daemon=True).start()
 SUPERVISED = 'AFAQ_RUNNER_SUPERVISED'
 
 
@@ -3588,8 +3607,8 @@ def supervise_windows_runner():
             return 0
         if code == 0:
             return 0
-        if code == RESTART_AFTER_UPDATE:
-            print('Runner supervisor: update installed; restarting worker.', flush=True)
+        if code in (RESTART_AFTER_UPDATE, WATCHDOG_RESTART):
+            print('Runner supervisor: restarting worker (' + ('update' if code == RESTART_AFTER_UPDATE else 'watchdog') + ').', flush=True)
             crashes = 0
             continue
         # A Windows control-C exit (including signed representation) is intentional.
@@ -3713,7 +3732,10 @@ def main():
             restore_fasah_session(context)
             open_whatsapp(context)
         last_check = last_ping = time.time()
+        if os.getenv(SUPERVISED) == '1':
+            start_watchdog()
         while True:
+            _BEAT[0] = time.time()
             try:
                 got = api.post('/api/runner/claim')
             except Exception as exc:
