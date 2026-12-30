@@ -300,6 +300,24 @@ async def send_now(text):
     return await deliver_email(text)
 
 
+async def warn_outage():
+    """The group is stuck: only this short warning goes to the owner's own WhatsApp (email if refused). The notices
+    themselves stay in the group's queue."""
+    from app import secretary_group, zernio_whatsapp as z
+    text = await run_in_threadpool(secretary_group.outage)
+    if not text:
+        return ''
+    owner = os.getenv('WHATSAPP_COMMAND_OWNER', '').strip()
+    print('SECRETARY_GROUP_OUTAGE_WARNED', flush=True)
+    if owner:
+        try:
+            await z.send(owner, text)
+            return 'whatsapp'
+        except Exception as exc:
+            print('SECRETARY_GROUP_OUTAGE_WHATSAPP_FAILED', type(exc).__name__, flush=True)
+    return await deliver_email(text)
+
+
 async def deliver_email(text):
     """Existing fallback, kept separate so new WhatsApp-only sections cannot leak."""
     try:
@@ -352,12 +370,16 @@ def register_worker(app):
 
     async def digest_loop():
         await asyncio.sleep(20)
+        rounds = 0
         while True:
+            rounds += 1
             try:
                 await flush_outbox()
                 from app import secretary_group
                 await run_in_threadpool(secretary_group.process)
                 await run_in_threadpool(secretary_group.flush)
+                if rounds % 20 == 0:  # every 10 minutes, never right after a restart
+                    await warn_outage()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

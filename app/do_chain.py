@@ -144,7 +144,7 @@ def card_line(row):
         return ''
 
 
-def record(query, step='', note='', actor=''):
+def record(query, step='', note='', actor='', announce=True):
     """Show the chain of one bill, or record that one link is done."""
     from app import shipment_files as sf, shipment_workflow as sw
     sw.init()
@@ -163,6 +163,7 @@ def record(query, step='', note='', actor=''):
     if not key:
         return 'الخطوة غير واضحة. الخطوات: ' + '، '.join(LABEL.values())
     done = state(row, returns)
+    fresh = key not in done
     if key == 'returned' and 'returned' not in done:
         return 'الإعادة تُسجل بإثبات من سجل الحاويات: «رجعت الحاوية <الرقم>» مع إيصال الإرجاع. لم أسجل شيئًا.'
     if key == 'closed' and 'returned' not in done:
@@ -180,9 +181,47 @@ def record(query, step='', note='', actor=''):
              log=(f'{actor}: ' if actor else '') + f'{LABEL[key]} ✅' + (f" — {chain[key]['note']}" if chain[key]['note'] else ''))
     with db() as c:
         row = c.execute('SELECT * FROM shipment_files WHERE id=%s', (row['id'],)).fetchone()
+    if announce and fresh and key in SHARED:
+        share(row, key, chain[key]['note'], actor)
     tail = ['📤 أرسل إيصال السداد للوكيل اليوم واطلب اعتماد الربط.'] if key == 'paid' else \
         ['تأكد أن نورة أصدرت مطالبة العميل.'] if key == 'closed' else []
     return '\n'.join([f'✅ سجّلت «{LABEL[key]}».', head] + lines(row, returns) + tail)
+
+
+SHARED = {'paid': 'نورة: احفظي الإيصال. سلطان: أرسله للخط واطلب الربط.',
+          'linked': 'فيصل/خالد: احجزوا موعد الشاحنة. سلطان: تابع آخر يوم مجاني. دانة: أوقفي مطالبة الخط.',
+          'closed': 'انتهت الشحنة. لا متابعة بعد الآن.'}
+
+
+def share(row, key, note='', actor=''):
+    """One line to the whole office when a shipment moves (owner, 30 Dec 2026: «المفروض موظفي المكتب يكون عندهم علم
+    بما يحدث في العمل»). Internal only: it goes where every office notice goes, never to a customer."""
+    try:
+        from app.owner_briefing import _outbox
+        text = (f"📢 تحديث شحنة: {LABEL[key]} ✅\n• {(row.get('customer') or '؟')[:45]} — {row['bill_no']}"
+                + (f"\n• الحاويات: {'، '.join(_boxes(row))}" if _boxes(row) else '')
+                + (f'\n• المصدر: {note}' if note else '') + (f' ({actor})' if actor else '') + f'\n➡️ {SHARED[key]}')
+        with db() as c:
+            _outbox(c)
+            c.execute('INSERT INTO owner_outbox(body) VALUES(%s)', (text,))
+    except Exception as exc:
+        print('DO_CHAIN_SHARE', type(exc).__name__, str(exc)[:120], flush=True)
+
+
+def check_failed(error=''):
+    """The automatic FASAH check could not run: say so once a day instead of failing silently (27–29 Dec 2026)."""
+    login = 'تسجيل الدخول' in str(error)
+    with db() as c:
+        c.execute('CREATE TABLE IF NOT EXISTS do_chain_runs(slot TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())')
+        if not c.execute('INSERT INTO do_chain_runs(slot) VALUES(%s) ON CONFLICT DO NOTHING RETURNING slot',
+                         (f'{dt.datetime.now(RIYADH).date()}-check-failed',)).fetchone():
+            return ''
+    text = ('⚠️ سلطان: لم أستطع فحص إذن التسليم في فسح اليوم.\n' +
+            ('السبب: فسح يحتاج تسجيل دخول على جهاز العمل. سجّلوا الدخول ثم اكتبوا «سلطان: افحص الإذن في فسح».' if login
+             else 'السبب: ' + (str(error)[:160] or 'غير معروف')))
+    from app.agent_runner import notify
+    notify(text)
+    return text
 
 
 def reminder(row, done):

@@ -822,6 +822,11 @@ async def finish(tid: int, request: Request):
             else:
                 threading.Thread(target=batch_add, args=(int(params['batch']), str(params.get('number')), None,
                                                          'تعذرت قراءة البيان على فسح' + (': ' + error if error else '')), daemon=True).start()
+    if status == 'failed' and task['kind'] == 'fasah_do_check' and str(task.get('created_by') or '').startswith('متابعة تلقائية'):
+        import threading
+        from app import do_chain
+        why = str((body.get('result') or {}).get('error') or (body.get('result') or {}).get('note') or '')
+        threading.Thread(target=do_chain.check_failed, args=(why,), daemon=True).start()
     if status == 'done' and task['kind'] == 'fasah_do_check':
         import threading
         from app import do_chain
