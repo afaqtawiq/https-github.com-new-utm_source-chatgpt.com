@@ -3,7 +3,7 @@
 «مروان مدير مجموعة شدرة يرتبط بالقروب دا مباشرة ويبدا يجمع كل البيانات التي تخص اعماله ويحسب كل شي بالريال السعودي
 وسعر الصرف بيحصلو عند امجد يوميا» — the WhatsApp group «شدرة الانتاج الزراعي والحيواني».
 
-The work computer reads the group in WhatsApp Web (read-only: nothing is ever written there). Text, receipt pictures and
+The work computer reads the group in WhatsApp Web (reading only; what مروان writes there is in shadra_talk). Text, receipt pictures and
 voice notes are stored by shadrisi_exchange.after_read; every message is read once by the model and becomes entries:
 expense, income, funding or a quantity (production, stock, animals) per activity. Pounds become riyals with the daily
 rate أمجد collects (shadrisi_rate): the rate of the entry's day, else the latest one before it — the report says which.
@@ -22,10 +22,13 @@ from app.shadra_group import UNITS
 
 GROUP = 'شدرة الانتاج الزراعي'  # the part of the title WhatsApp Web is searched for
 ACTOR = 'متابعة مروان'
-READ_EVERY = dt.timedelta(minutes=int(os.getenv('SHADRA_READ_MINUTES', '15')))
+READ_EVERY = dt.timedelta(minutes=int(os.getenv('SHADRA_READ_MINUTES', '5')))
 GENERAL = 'عام'
-KINDS = {'expense': 'مصروف', 'income': 'إيراد', 'funding': 'تمويل', 'quantity': 'كمية'}
+KINDS = {'expense': 'مصروف', 'income': 'إيراد', 'funding': 'تمويل', 'quantity': 'كمية',
+         'material': 'سعر مادة تصنيع', 'cost': 'تكلفة إنتاج', 'price': 'سعر بيع'}
 MONEY = ('expense', 'income', 'funding')
+FIGURES = ('material', 'cost', 'price')  # unit prices (owner, 30 Dec 2026: the feed ton first) — never part of the totals
+FEED = 'مصنع شدرة للأعلاف'
 PICTURE = '[صورة]'
 VOICE = '[رسالة صوتية]'
 DOCUMENT = re.compile(r'\.(pdf|xlsx?|docx?)\b', re.I)
@@ -113,14 +116,21 @@ kind:
 - income: مبيعات أو تحصيل من مشترٍ. due=true إذا كان المبلغ لم يُستلم بعد.
 - funding: مبلغ وصل للمشروع من المالك أو شريك أو حُوّل لمسؤول المزرعة ليصرف منه (إشعار بنكك أو فوري بلا غرض صرف مكتوب = funding).
 - quantity: إنتاج أو محصول أو مخزون أو أعداد حيوانات أو نفوق أو مساحة، بلا مبلغ.
+- material: سعر مادة تدخل في تصنيع العلف أو تكلفة تصنيع للطن (ذرة، أمباز، نخالة، مركزات، أملاح، جوالات، كهرباء، عمالة الطن).
+  item اسم المادة، amount سعر الوحدة، quantity_unit وحدة السعر (طن، جوال، كيلو)، quantity الكمية الداخلة في طن العلف الواحد
+  بنفس الوحدة إذا كُتبت. شراء كمية دُفع ثمنها فعلًا = expense أيضًا إذا كُتب إجمالي المدفوع.
+- cost: تكلفة إنتاج الوحدة كاملة (مثل تكلفة طن العلف). price: سعر بيع الوحدة. item نوع العلف أو المنتج، quantity_unit الوحدة،
+  والأعلاف unit = «مصنع شدرة للأعلاف». النطاق مثل «من 900 إلى 950» اتركه بلا amount.
 القواعد:
 - unit من القائمة: {units}. الأغنام والأبقار والإبل وكل ما لا يخص نشاطًا محددًا = «عام».
 - المبلغ بعملته: SDG إذا كُتب جنيه أو ج أو كان إشعار بنكك أو فوري، SAR إذا كُتب ريال أو ر.س أو بنك سعودي، USD للدولار.
   العملة غير مكتوبة وغير واضحة من الرسالة نفسها = اتركها فارغة. لا تحوّل العملات.
-- «مليون» و«ألف» و«الف» تُكتب رقمًا كاملًا. سعر الوحدة وحده ليس مبلغًا؛ اضربه في الكمية فقط إذا كانت الكمية مكتوبة.
+- «مليون» و«ألف» و«الف» تُكتب رقمًا كاملًا. سعر الوحدة وحده ليس مصروفًا ولا إيرادًا؛ اضربه في الكمية فقط إذا كانت الكمية مكتوبة.
 - إذا ذُكر إجمالي وتفاصيله معًا سجّل التفاصيل فقط ولا تسجل الإجمالي معها.
-- الأسعار المعروضة والخطط والأسئلة والميزانيات المقترحة ليست قيودًا.
+- الخطط والأسئلة وأسعار السوق التي يذكرها غير المنتج والميزانيات المقترحة ليست قيودًا.
 - date فقط إذا كُتب تاريخ العملية في الرسالة أو الإشعار بصيغة YYYY-MM-DD.
+- رسالة توضح عملة أو مبلغ قيد من «القيود الناقصة» لا تُسجل قيدًا جديدًا: entries: [].
+- كلام مروان المقتبس داخل رسالة عضو ليس قيدًا.
 - أي شيء غير مكتوب اتركه فارغًا ولا تخمّن. أعد كل رقم رسالة مرة واحدة، ورسالة بلا قيد entries: []."""
 
 TOOL = {'name': 'record', 'description': 'Record the ledger entries found in each message.', 'input_schema': {
@@ -142,6 +152,7 @@ def _model(messages):
         return None
     user = json.dumps([{'id': m['id'], 'date': str(m['at'].astimezone(sx.RIYADH))[:16], 'from': m['sender_name'],
                         'text': m['text'][:2500]} for m in messages], ensure_ascii=False)
+    user = 'القيود الناقصة:\n' + (open_text() or 'لا يوجد') + '\n\nالرسائل:\n' + user
     with httpx.Client(timeout=90) as client:
         r = client.post('https://api.anthropic.com/v1/messages', headers={'x-api-key': key, 'anthropic-version': '2023-06-01'},
                         json={'model': sx.MODEL, 'max_tokens': 6000, 'system': SYSTEM.format(units='، '.join([*UNITS, GENERAL])),
@@ -206,7 +217,7 @@ def sync(model=None, limit=200):
         names = [r['group_name'] for r in c.execute("SELECT DISTINCT group_name FROM whatsapp_group_messages WHERE group_name LIKE %s",
                                                     ('%شدر%',)).fetchall() if is_group(r['group_name'])]
         rows = [dict(r) for r in c.execute('''SELECT m.id, m.sender_name, m.text, m.received_at AS at FROM whatsapp_group_messages m
-            WHERE m.group_name = ANY(%s) AND m.text <> ''
+            WHERE m.group_name = ANY(%s) AND m.text <> '' AND NOT (m.direction <> 'incoming' AND left(m.text, 20) LIKE '%%مروان:%%')
               AND NOT EXISTS (SELECT 1 FROM shadra_ledger_reads r WHERE r.group_message_id=m.id)
             ORDER BY m.id LIMIT %s''', (names, limit)).fetchall()]
     done = stored = 0
@@ -291,10 +302,27 @@ def accounts(month=''):
             review.append((e, f"نفس مبلغ القيد #{twin['id']}، ممكن مكرر"))
         seen.setdefault((e['amount'], e['currency']), []).append(e)
     total = {k: sum((u[k] for u in units.values()), Decimal(0)) for k in MONEY}
-    return {'month': start.strftime('%Y-%m'), 'rows': rows, 'units': units, 'total': total, 'due': due, 'review': review,
+    latest = {}
+    with db() as c:  # a price stays valid until a newer one, whatever its month
+        for e in c.execute('SELECT * FROM shadra_ledger WHERE NOT cancelled AND kind = ANY(%s) AND amount IS NOT NULL ORDER BY entry_date, id',
+                           (list(FIGURES),)).fetchall():
+            e = dict(e)
+            e['sar'] = to_sar(e, rates)
+            latest[(e['kind'], e['unit'], sx._norm_name(e['item']), e['quantity_unit'])] = e
+    return {'month': start.strftime('%Y-%m'), 'figures': sorted(latest.values(), key=lambda e: FIGURES.index(e['kind'])), 'rows': rows, 'units': units, 'total': total, 'due': due, 'review': review,
             'stale': sorted(stale), 'rates': rates, 'messages': len(messages),
             'last': max((m['received_at'] for m in messages), default=None),
             'unread': sum(1 for m in messages if (m['media'] and not m['text']) or DOCUMENT.search(m['text'] or ''))}
+
+
+def open_text(limit=15):
+    """The money entries that miss their amount or currency, for the group questions."""
+    from app.storage import db
+    init()
+    with db() as c:
+        rows = c.execute('''SELECT * FROM shadra_ledger WHERE NOT cancelled AND kind <> 'quantity' AND (amount IS NULL OR currency='')
+            ORDER BY id DESC LIMIT %s''', (limit,)).fetchall()
+    return '\n'.join(f"{_line(e)} ← {'المبلغ؟' if e['amount'] is None else 'العملة؟'}" for e in rows)
 
 
 def _line(e):
@@ -303,6 +331,31 @@ def _line(e):
     qty = f" | {sx._m(e['quantity'])} {e['quantity_unit']}".rstrip() if e['quantity'] is not None else ''
     return (f"#{e['id']} | {e['entry_date']} | {KINDS[e['kind']]}{' آجل' if e['due'] else ''} | {e['unit']} | {e['item'] or '-'}"
             f"{' | ' + e['party'] if e['party'] else ''}{qty}{amount}{sar}")
+
+
+def figures_text(figures):
+    """The latest unit prices, the materials of one feed ton, and the margin when both sides are per ton."""
+    if not figures:
+        return ''
+    m = sx._m
+    names = {'SDG': 'جنيه', 'SAR': 'ريال', 'USD': 'دولار'}
+    out = ['🏭 التكلفة والأسعار (آخر رقم وصل):']
+    for e in figures:
+        sar = f" = {m(e['sar'])} ريال" if e['sar'] is not None and e['currency'] != 'SAR' else ''
+        need = f"، يدخل في طن العلف {m(e['quantity'])}" if e['kind'] == 'material' and e['quantity'] is not None else ''
+        out.append(f"• {KINDS[e['kind']]} | {e['item'] or '-'}: {m(e['amount'])} {names.get(e['currency'], '(عملة؟)')} / {e['quantity_unit'] or '(وحدة؟)'}"
+                   f"{sar}{need} — {e['entry_date']}")
+    materials = [e for e in figures if e['kind'] == 'material' and e['unit'] == FEED]
+    if materials and all(e['quantity'] is not None and e['sar'] is not None for e in materials):
+        out.append(f"مجموع المواد المسجلة لطن العلف: {m(sum((e['sar'] * e['quantity'] for e in materials), Decimal(0)).quantize(Decimal('0.01')))} ريال")
+    tons = {k: [e for e in figures if e['kind'] == k and e['unit'] == FEED and 'طن' in e['quantity_unit'] and e['sar'] is not None]
+            for k in ('cost', 'price')}
+    for p in tons['price']:
+        c = next((c for c in tons['cost'] if sx._norm_name(c['item']) == sx._norm_name(p['item'])), None) \
+            or (tons['cost'][0] if len(tons['cost']) == len(tons['price']) == 1 else None)
+        if c:
+            out.append(f"هامش الطن ({p['item'] or 'علف'}): {m(p['sar'] - c['sar'])} ريال")
+    return '\n'.join(out)
 
 
 def rate_text(rates):
@@ -326,6 +379,8 @@ def text(a):
         out.append(f"منها آجل: علينا {m(a['due']['expense'])} | لنا {m(a['due']['income'])}")
     out += [f"• {u}: مصروف {m(v['expense'])} | إيراد {m(v['income'])} | تمويل {m(v['funding'])}"
             for u, v in a['units'].items() if any(v.values())]
+    if a['figures']:
+        out.append(figures_text(a['figures']))
     quantities = [e for e in a['rows'] if e['kind'] == 'quantity']
     if quantities:
         out += ['الإنتاج والكميات:'] + ['  ' + _line(e) for e in quantities[-10:]]
@@ -399,11 +454,13 @@ def register_worker(app):
         while True:
             try:
                 await asyncio.to_thread(request_read)
+                from app import shadra_talk
+                await asyncio.to_thread(shadra_talk.ask_round)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 print('SHADRA_LEDGER', type(exc).__name__, str(exc)[:160], flush=True)
-            await asyncio.sleep(300)
+            await asyncio.sleep(120)
 
     @app.on_event('startup')
     async def start():
