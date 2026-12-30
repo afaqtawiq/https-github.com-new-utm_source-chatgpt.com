@@ -127,7 +127,7 @@ def fresh(messages, now=None):
         mid = 'waweb:' + str(m['id'])[:200]
         with db() as c:
             row = c.execute('SELECT text, sender_name, received_at FROM whatsapp_group_messages WHERE message_id=%s', (mid,)).fetchone()
-        if not row or not row['text'] or now - row['received_at'] > MAX_AGE:
+        if not row or not row['text'] or sl.own(row['text']) or now - row['received_at'] > MAX_AGE:
             continue
         out.append({'id': mid, 'who': row['sender_name'] or 'عضو', 'text': row['text']})
     return out
@@ -178,7 +178,7 @@ def handle(group, messages, model=None):
         mark('rate_limited')
         return None
     try:
-        context = ('آخر المحادثة:\n' + '\n'.join(f"{'نحن' if p['direction'] != 'incoming' else p['sender_name'] or 'عضو'}: {p['text'][:400]}"
+        context = ('آخر المحادثة:\n' + '\n'.join(f"{'مروان (أنت)' if sl.own(p['text']) else 'نحن' if p['direction'] != 'incoming' else p['sender_name'] or 'عضو'}: {p['text'][:400]}"
                                                  for p in reversed(past) if p['text'])
                    + '\n\nالحسابات والقيود:\n' + sl.brief() + '\n\nالقيود الناقصة:\n' + (sl.open_text() or 'لا يوجد')
                    + '\n\nالرسائل الجديدة المطلوب الرد عليها:\n'
@@ -203,8 +203,8 @@ def handle(group, messages, model=None):
 
 def _answered(c, group, since):
     """Did مأمون write since the question? When WhatsApp has never shown his name, any member's message counts."""
-    rows = c.execute("""SELECT sender_name, received_at FROM whatsapp_group_messages WHERE group_name=%s AND direction='incoming'""",
-                     (group,)).fetchall()
+    rows = c.execute("""SELECT sender_name, received_at FROM whatsapp_group_messages WHERE group_name=%s AND direction='incoming' AND text !~ %s""",
+                     (group, sl.OWN)).fetchall()
     known = any(MAMOUN.search(r['sender_name'] or '') for r in rows)
     return any(r['received_at'] >= since and (not known or MAMOUN.search(r['sender_name'] or '')) for r in rows)
 

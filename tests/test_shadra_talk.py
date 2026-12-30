@@ -124,3 +124,12 @@ def test_switch_off(talk, monkeypatch):
     monkeypatch.setenv('SHADRA_TALK_ENABLED', '0')
     say(talk, 'مرحبا', dt.date(2031, 5, 1))
     assert st.ask_round(dt.datetime(2031, 5, 4, 10, tzinfo=sx.RIYADH)) is None and st.handle(TITLE, []) is None
+
+
+def test_never_answers_or_counts_his_own_message_stored_as_incoming(talk):
+    """30 Dec 2026: WhatsApp Web gave his introduction back without the «ours» mark, and he answered himself twice."""
+    for i, text in enumerate((st.SIGN + st.INTRO, 'مروان: كم سعر الذرة؟', '\u200f🌱 مروان: شكرا')):
+        msg = write(talk, f'ABC{i}', text, who='')
+        assert st.handle(TITLE, [msg], model=lambda ctx: {'reply': 'x'}) is None
+    assert not posts(talk) and sl.sync(model=lambda part: {m['id']: [] for m in part}) == (0, 0)
+    assert not sl.own('يا مروان: التكلفة 5') and st.handle(TITLE, [write(talk, 'ABC9', 'يا مروان: التكلفة 5')], model=lambda ctx: {'reply': 'x'})

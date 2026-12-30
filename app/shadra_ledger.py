@@ -34,7 +34,14 @@ VOICE = '[رسالة صوتية]'
 DOCUMENT = re.compile(r'\.(pdf|xlsx?|docx?)\b', re.I)
 PICTURE_PROMPT = ('انسخ كل النص المكتوب في هذه الصورة كما هو سطرًا بسطر (إشعار تحويل، فاتورة أو ورقة حساب): المبلغ والعملة '
                   'والتاريخ والأسماء والتعليق. إذا ما فيها نص فاكتب في سطر واحد ما يظهر فيها، بلا تقدير أعداد أو أوزان.')
+# His own messages start with «🌱 مروان:». WhatsApp Web no longer marks our bubbles reliably (30 Dec 2026: he answered his own
+# introduction), so the signature decides, whatever direction was stored; the emoji may be missing from the text.
+OWN = r'^\W{0,6}مروان\s*:'
 _READY = False
+
+
+def own(text):
+    return bool(re.match(OWN, str(text or '')))
 
 
 def is_group(name):
@@ -217,9 +224,9 @@ def sync(model=None, limit=200):
         names = [r['group_name'] for r in c.execute("SELECT DISTINCT group_name FROM whatsapp_group_messages WHERE group_name LIKE %s",
                                                     ('%شدر%',)).fetchall() if is_group(r['group_name'])]
         rows = [dict(r) for r in c.execute('''SELECT m.id, m.sender_name, m.text, m.received_at AS at FROM whatsapp_group_messages m
-            WHERE m.group_name = ANY(%s) AND m.text <> '' AND NOT (m.direction <> 'incoming' AND left(m.text, 20) LIKE '%%مروان:%%')
+            WHERE m.group_name = ANY(%s) AND m.text <> '' AND m.text !~ %s
               AND NOT EXISTS (SELECT 1 FROM shadra_ledger_reads r WHERE r.group_message_id=m.id)
-            ORDER BY m.id LIMIT %s''', (names, limit)).fetchall()]
+            ORDER BY m.id LIMIT %s''', (names, OWN, limit)).fetchall()]
     done = stored = 0
 
     def read(part):
