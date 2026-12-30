@@ -124,7 +124,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-30b'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Exact-Group': '1', 'X-Afaq-Runner-Rev': '2026-12-30c'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -638,6 +638,11 @@ class Task:
             self.wait(page, 2.5)
             if not self.wa_open_chat(page, group):
                 raise ValueError('ما لقيت قروب «' + group + '» في واتساب ويب.')
+        if self.params.get('exact_group'):
+            # A client group by name (طلبا لمى #14/#19): «افاق طويق» must never land in «افاق طويق لوجستيك».
+            header = page.locator('#main header').first.inner_text(timeout=5000).split('\n')[0].strip()
+            if ' '.join(header.split()) != ' '.join(group.split()):
+                raise ValueError('القروب المفتوح «' + header[:60] + '» ليس «' + group + '» بالضبط؛ لم أرسل شيئًا.')
         expected = str(self.params.get('expected_group_jid') or '')
         if expected:
             # Match stable WhatsApp group identity in the actual open chat, not a title or preview.

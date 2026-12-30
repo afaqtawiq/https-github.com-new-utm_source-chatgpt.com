@@ -381,7 +381,7 @@ def post(text, kind='notice', group=None, purpose=''):
 
 def fallback(params):
     """A group post failed: send the same text privately (thread context)."""
-    if (params or {}).get('purpose') in (WEB_REPLY_PURPOSE, 'secretary_group'):
+    if (params or {}).get('purpose') in (WEB_REPLY_PURPOSE, 'secretary_group', 'client_group'):
         return
     try:
         asyncio.run(notify(str((params or {}).get('text') or ''), allow_group=False))

@@ -380,8 +380,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'phone': {'type': 'string'}, 'title': {'type': 'string'}}, 'required': ['name', 'phone']}},
     {'name': 'remove_employee', 'description': "Stop an employee's WhatsApp team access (by name or phone). Manager only; needs the confirmation code.",
      'input_schema': {'type': 'object', 'properties': {'who': {'type': 'string'}}, 'required': ['who']}},
-    {'name': 'send_whatsapp', 'description': 'Prepare a WhatsApp message to a team member (by name/department) or any phone number. It is sent only after the manager confirms with the code.',
-     'input_schema': {'type': 'object', 'properties': {'to': {'type': 'string'}, 'text': {'type': 'string'}}, 'required': ['to', 'text']}},
+    {'name': 'send_whatsapp', 'description': 'Prepare a WhatsApp message to a team member (by name/department), any phone number, or a WhatsApp GROUP of the agent number by its name as the employee wrote it (e.g. «افاق طويق لوجستيك», «تخليص معاملات الديار» — the same names group_files reads; طلبا لمى #14 و#19). A group message is written by the work computer from WhatsApp Web; file = optional name of ONE PDF the requester sent (a guarantee letter, a status update) to post before the text. Nothing is sent until the manager confirms with the code «نفذ». The management group has send_management_group; the secretariat group is never written from here.',
+     'input_schema': {'type': 'object', 'properties': {'to': {'type': 'string'}, 'text': {'type': 'string'}, 'file': {'type': 'string'}}, 'required': ['to', 'text']}},
     {'name': 'send_management_group', 'description': 'Prepare a normal written message for the exact internal WhatsApp group آفاق طويق الإدارة والمحاسبة only, for Noura or verified management. Requires the verified manager confirmation code. If already replying within that group, put the intended message in the reply instead; never use this tool for another group, private recipient, actual message pinning, transfers or financial actions. Ask for exact group if unclear.',
      'input_schema': {'type': 'object', 'properties': {'group': {'type': 'string'}, 'text': {'type': 'string'}}, 'required': ['group', 'text']}},
     {'name': 'dana_research', 'description': 'Dana only, verified manager or Hind delegation: read-only research of public technology documentation. Pass a short generic topic, never internal email, contact details, IDs, private URLs, credentials or customer data. Use only for a requested technology research task, not ordinary email.',
@@ -2091,8 +2091,19 @@ def tool_send_whatsapp(c, a):
         return 'لا أرسل كلمات مرور أو رموز تحقق أو أرقام حسابات وبطاقات عبر واتساب.'
     from app.manager_actions import resolve
     number, label = resolve(a.get('to'))
-    if not number:
-        return f'لم أتعرف على المستلم «{label}». اكتب رقمه أو اسمه كما في فريق آفاق.'
+    if not number or a.get('file'):
+        # طلبا لمى #14 و#19: a WhatsApp group by its name (the work computer posts it after «نفذ»).
+        from app import client_group_send, staff_documents
+        chat = CHAT.get()
+        sender = staff_documents.SENDER.get() or (chat[0] if chat else None)
+        handled, reply = client_group_send.prepare(c, a.get('to'), text, _clean(a.get('file'), 120), sender,
+                                                   lambda action: _pending(c, action))
+        if handled:
+            return reply
+        if a.get('file') and number:
+            return 'إرفاق ملف متاح للإرسال في قروبات واتساب فقط؛ أرسل النص وحده للرقم أو الموظف.'
+        return (f'لم أتعرف على المستلم «{label}». اكتب رقمه، أو اسمه كما في فريق آفاق، أو اسم القروب كما يظهر في واتساب '
+                '(القروب يجب أن يكون قرأه الوكيل من قبل؛ اقرأه أولًا بـ group_files).')
     token = _pending(c, {'tool': 'send_whatsapp', 'to': a.get('to'), 'text': text})
     return f'جاهزة للإرسال إلى {label} (+{number.lstrip("+")}): «{text}». رمز التأكيد: {token}'
 
@@ -2302,6 +2313,11 @@ def _execute_action(c, action, member):
     if action.get('tool') == 'remove_employee':
         c.execute('UPDATE team_employees SET active=FALSE,updated_at=NOW() WHERE id=%s', (action['id'],))
         return f"✅ أُوقفت صلاحية {action['name']} على واتساب."
+    if action.get('tool') == 'send_whatsapp_group':
+        from app import client_group_send
+        if SECRET.search(str(action.get('text') or '')):
+            return 'النص يتضمن بيانات سرية؛ لم يُرسل شيء.'
+        return client_group_send.execute(action)
     if action.get('tool') == 'send_whatsapp':
         from app.manager_actions import send_message
         return send_message(c, {'to': action['to'], 'text': action['text']})
