@@ -124,7 +124,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-26a'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-30a'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -3567,22 +3567,37 @@ def start_chrome():
     return False
 
 
+def close_frozen_whatsapp():
+    """30 Dec 2026: the WhatsApp Web tab froze at 10:02. Every restart attached to the same Chrome and hung on the same tab,
+    so no group was read for hours. Chrome's own local address closes the tab without the page's help; the next start opens a
+    new one. The FASAH tab and both sign-ins stay."""
+    base, closed = f'http://127.0.0.1:{CDP_PORT}/json', 0
+    try:
+        for tab in requests.get(base + '/list', timeout=5).json():
+            if tab.get('type') == 'page' and urlparse(tab.get('url') or '').hostname == 'web.whatsapp.com':
+                closed += requests.get(base + '/close/' + str(tab['id']), timeout=5).ok
+    except Exception as exc:
+        print('Runner watchdog: could not close the WhatsApp tab:', type(exc).__name__, flush=True)
+    return closed
+
+
 RESTART_AFTER_UPDATE = 75
 WATCHDOG_RESTART = 76
 _BEAT = [time.time()]
 
 
-def start_watchdog(limit=15 * 60):
+def start_watchdog(limit=6 * 60):
     """Owner, 29 Dec 2026: the work computer went silent twice (15:57 and 19:03) — the loop hung in a browser call with no
-    timeout, nothing was read from WhatsApp for hours. When the loop and the running task have not moved for 15 minutes,
-    the worker exits and the supervisor (start.cmd) starts it again."""
+    timeout, nothing was read from WhatsApp for hours. When the loop and the running task have not moved for 6 minutes
+    (every wait of a task reports progress), the frozen WhatsApp tab is closed, the worker exits and the supervisor (start.cmd) starts it again."""
     import threading
 
     def watch():
         while True:
             time.sleep(30)
             if time.time() - _BEAT[0] > limit:
-                print('Runner watchdog: no progress for 15 minutes; restarting the worker.', flush=True)
+                print('Runner watchdog: no progress for ' + str(limit // 60) + ' minutes; restarting the worker.', flush=True)
+                close_frozen_whatsapp()
                 os._exit(WATCHDOG_RESTART)
     threading.Thread(target=watch, daemon=True).start()
 SUPERVISED = 'AFAQ_RUNNER_SUPERVISED'
@@ -3738,13 +3753,13 @@ def main():
                 return True
             except Exception:
                 return False
+        if os.getenv(SUPERVISED) == '1':
+            start_watchdog()  # before attaching: that can hang on a frozen tab too
         context = launch()
         if cdp['browser'] is None:
             restore_fasah_session(context)
             open_whatsapp(context)
         last_check = last_ping = time.time()
-        if os.getenv(SUPERVISED) == '1':
-            start_watchdog()
         while True:
             _BEAT[0] = time.time()
             try:
