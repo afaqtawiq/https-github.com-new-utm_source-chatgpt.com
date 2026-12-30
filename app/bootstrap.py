@@ -301,6 +301,8 @@ from app.daily_statements import register_worker as register_daily_statements
 register_daily_statements(app)
 from app.shadrisi_exchange import register_worker as register_shadrisi
 register_shadrisi(app)
+from app.shadra_ledger import register_worker as register_shadra_ledger
+register_shadra_ledger(app)
 from app.marketing_desk import register_worker as register_marketing_desk
 register_marketing_desk(app)
 from app.ops_watch import register_worker as register_ops_watch
