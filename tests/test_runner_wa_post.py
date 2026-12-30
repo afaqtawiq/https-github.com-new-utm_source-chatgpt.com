@@ -307,6 +307,44 @@ class BrowserDOMTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ما ظهر'):
             task.wa_send_file(self.page, self.PDF, 'a.pdf')
 
+    def _preview(self, task, button):
+        """A sent-file page whose preview draws its send button as given (window.sent counts the presses)."""
+        self.page.evaluate("""button => {
+          window.sent = 0;
+          const old = document.body.append.bind(document.body);
+          document.body.append = el => { window.name_ = window.got[window.got.length - 1];
+            const p = document.createElement('div'); p.id = 'preview';
+            p.innerHTML = '<span>' + window.name_ + '</span><div contenteditable="true"></div>' + button; old(p);
+            const done = () => { window.sent++; p.remove(); document.querySelector('footer').insertAdjacentHTML('beforebegin',
+              '<div data-id="3EB0NEW"><div>' + window.name_ + '</div></div>'); };
+            p.querySelectorAll('.go').forEach(b => b.onclick = done);
+            document.addEventListener('keydown', e => { if (e.key === 'Enter' && p.isConnected) done(); }); };
+        }""", button)
+
+    def test_pdf_send_button_is_found_by_meaning(self):
+        # 23 and 30 Dec 2026: the preview opened and the fixed names matched no visible button, so no statement arrived.
+        for button in ('<div role="button" class="go" aria-label="إرسال ملف واحد"><i>x</i></div>',
+                       '<button class="go" aria-label="Send 1 selected">x</button>',
+                       '<button class="go"><svg width="24" height="24"><title>wds-ic-send-filled</title></svg></button>',
+                       '<span style="display:none" data-icon="send"></span><div role="button" class="go"><span data-icon="ic-send-new">x</span></div>'):
+            with self.subTest(button=button):
+                task = self._attach_page(self.PHOTOS + '<li id="doc"><span>مستند</span></li>')
+                self._preview(task, button)
+                self.assertTrue(task.wa_send_file(self.page, self.PDF, 'كشف الشدريسي 2026-12.pdf'))
+                self.assertEqual(self.page.evaluate('window.sent'), 1)
+
+    def test_pdf_enter_only_when_the_preview_is_open(self):
+        task = self._attach_page('<li id="doc"><span>مستند</span></li>')
+        steps = []
+        task.step = lambda text, ok=True: steps.append(text)
+        self._preview(task, '<button data-icon="odd-arrow">x</button>')
+        self.assertTrue(task.wa_send_file(self.page, self.PDF, 'a.pdf'))
+        self.assertEqual((self.page.evaluate('window.sent'), 'odd-arrow' in steps[0]), (1, True))
+        task = self._attach_page('<li id="doc"><span>مستند</span></li>')
+        self.page.evaluate("document.body.append = () => {}")  # the preview never opens
+        with self.assertRaisesRegex(ValueError, 'ما أُرسل الكشف.*plus-rounded'):
+            task.wa_send_file(self.page, self.PDF, 'a.pdf')
+
     def test_real_dom_read_more_uses_full_body_and_never_expands_incoming(self):
         self.page.set_content("""
           <main id="main">

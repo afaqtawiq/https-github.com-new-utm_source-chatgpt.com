@@ -419,6 +419,19 @@ def recover_unsent(c):
     return len(rows)
 
 
+def report_failed_files(c):
+    """A file that will not be retried is reported in the group once; before 30 Dec 2026 it just disappeared."""
+    rows = c.execute("""UPDATE secretary_group_outbox o SET state='file_failed' FROM runner_tasks t
+        WHERE o.task_id=t.id AND o.state='uncertain' AND o.attachment_json IS NOT NULL AND t.status IN ('failed','stopped')
+          AND t.finished_at>NOW()-INTERVAL '24 hours' RETURNING o.body""").fetchall()
+    for r in rows:
+        c.execute('INSERT INTO secretary_group_outbox(body) VALUES(%s)',
+                  (f"⚠️ {r['body']} — ما تأكد وصوله للقروب بعد عدة محاولات من جهاز العمل. راجعوا القروب، وإذا ما وصل اكتبوا: امجد ارسل الكشف للقروب",))
+    if rows:
+        print('SECRETARY_GROUP_FILE_FAILED', len(rows), flush=True)
+    return len(rows)
+
+
 UNCERTAIN_CONFIRMATION_ERROR = 'توقفت المهمة: كتبت الرسالة لكن تعذّر تأكيد ظهورها في القروب؛ تحقّق قبل إعادة الإرسال.'
 
 
@@ -545,6 +558,7 @@ def flush(limit=5):
             accept_owner_confirmed_test(c, jid)
             recover_test_preflight(c)
             recover_unsent(c)
+            report_failed_files(c)
             bundle_stale(c)
             row = c.execute("""SELECT id,body,attachment_json FROM secretary_group_outbox WHERE state='pending'
                 ORDER BY (body=%s) DESC,(attachment_json IS NOT NULL),id LIMIT 1 FOR UPDATE SKIP LOCKED""", (TEST_NOTICE,)).fetchone()
@@ -567,7 +581,7 @@ def flush(limit=5):
         with db() as c:
             c.execute('UPDATE secretary_group_outbox SET state=%s,task_id=%s WHERE id=%s', (state, tid, row['id']))
         if tid:
-            print('SECRETARY_GROUP_OUTBOX_QUEUED', tid, 'test' if row['body'] == TEST_NOTICE else 'notice', flush=True)
+            print('SECRETARY_GROUP_OUTBOX_QUEUED', tid, 'test' if row['body'] == TEST_NOTICE else 'file' if attachment else 'notice', flush=True)
         sent += bool(tid)
         if not tid:
             break
