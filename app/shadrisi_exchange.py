@@ -897,7 +897,7 @@ def prepare_send(month_text, make_code):
     return warning + f"📤 كشف الشدريسي لشهر {s['month']} جاهز PDF لقروب «{statement_target()}».\nللإرسال اكتب: نفذ {code}"
 
 
-DEFERRED = 'بانتظار تأكيد هوية قروب السكرتارية؛ الكشف محفوظ ويُرسل تلقائيًا فور التأكيد'
+DEFERRED = 'الكشف في دور الإرسال لقروب السكرتارية'
 
 
 def post_to_group(s):
@@ -909,10 +909,8 @@ def post_to_group(s):
     from app import secretary_group
     if secretary_group.enabled():
         name, data = f"كشف الشدريسي {s['month']}.pdf", base64.b64encode(pdf(s)).decode()
-        tid = secretary_group.post(file_name=name, file_b64=data)
-        if tid:
-            return tid, ''
-        # Verification lapsed between reads: keep the approved PDF and send it once the group is re-verified.
+        # 30 Dec 2026: a statement queued directly was dropped for good when WhatsApp Web failed, and nobody was told. It
+        # always goes through the outbox now: sent once the group is verified, retried when nothing left, reported if it fails.
         if secretary_group.defer_file(name, data):
             return None, DEFERRED
         return None, 'قروب السكرتارية لم يُتحقق منه بعد؛ لم يُرسل الكشف.'
@@ -941,8 +939,8 @@ def execute(action):
     s = statement(action['month'])
     tid, err = post_to_group(s)
     if not tid and err == DEFERRED:
-        return (f"⏳ كشف الشدريسي لشهر {s['month']} محفوظ، وطلبت من جهاز العمل قراءة قروب «{statement_target()}» لتأكيد هويته. "
-                'يُرسل الكشف PDF تلقائيًا فور التأكيد بدون رمز جديد. إذا ما وصل، يوصلك تنبيه.')
+        return (f"⏳ كشف الشدريسي لشهر {s['month']} جاهز في دور الإرسال لقروب «{statement_target()}». "
+                'يرسله جهاز العمل PDF تلقائيًا خلال دقائق بعد التأكد من القروب، بدون رمز جديد. إذا ما وصل، ينزل تنبيه في القروب.')
     if not tid:
         return f"⚠️ ما قدرت أجهز إرسال الكشف للقروب ({err}). ما أُرسل شيء."
     return (f"✅ أمجد بيرسل كشف الشدريسي لشهر {s['month']} PDF في قروب «{statement_target()}» من واتساب ويب على جهاز العمل (مهمة {tid}). "

@@ -124,7 +124,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-30a'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-30b'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -1721,6 +1721,57 @@ class Task:
             || r.querySelector('.message-in')) return false;
         return (r.innerText || '').includes(stem); }); }"""
 
+    # The send button of the file preview. 23 and 30 Dec 2026: the fixed list of names matched nothing visible and no statement
+    # reached the group. Now by meaning: an icon, an svg title or a label that says «send», outside the chat list and messages.
+    WA_PREVIEW_SEND_JS = r"""(token) => {
+      document.querySelectorAll('[data-afaq-send]').forEach(e => e.removeAttribute('data-afaq-send'));
+      const skip = '#pane-side, #side, header, [data-id], [contenteditable="true"]';
+      const shown = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+        return r.width > 4 && r.height > 4 && s.visibility !== 'hidden' && s.display !== 'none'; };
+      const icon = v => /(^|[-_])send([-_]|$)/i.test(v || '');
+      const label = v => /^(إرسال|ارسال|أرسل|send)(?=$|[\s\d(])/i.test((v || '').replace(/[\u200e\u200f]/g, '').trim());
+      const hits = [];
+      for (const e of document.querySelectorAll('[data-icon], [aria-label], svg title')) {
+        if (e.closest(skip)) continue;
+        const ok = e.tagName.toLowerCase() === 'title' ? icon(e.textContent)
+          : icon(e.getAttribute('data-icon')) || label(e.getAttribute('aria-label'));
+        if (!ok) continue;
+        const b = e.closest('button, [role="button"]') || (e.tagName.toLowerCase() === 'title' ? e.closest('svg') : e);
+        if (!b || !shown(b) || b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+        hits.push({b, footer: !!b.closest('#main footer'), y: b.getBoundingClientRect().bottom});
+      }
+      hits.sort((p, q) => (p.footer - q.footer) || (q.y - p.y));
+      if (!hits.length) return false;
+      hits[0].b.setAttribute('data-afaq-send', token);
+      return true; }"""
+
+    # The preview shows the file's name outside the chat list and the messages.
+    WA_PREVIEW_OPEN_JS = """(stem) => [...document.querySelectorAll('span, div, p')].some(e => !e.children.length
+      && (e.textContent || '').includes(stem) && !e.closest('#pane-side, #side, [data-id], [contenteditable="true"]')
+      && e.getBoundingClientRect().height > 0)"""
+
+    # Names of the visible controls only (no message, contact or chat text), so a failure says what the page offered.
+    WA_CONTROLS_JS = """() => [...new Set([...document.querySelectorAll('[data-icon], svg title')]
+      .filter(e => !e.closest('#pane-side, #side, header, [data-id]'))
+      .map(e => (e.getAttribute('data-icon') || e.textContent || '').trim()).filter(v => /^[a-z0-9_-]{2,40}$/i.test(v)))].slice(0, 25)"""
+
+    def wa_press_preview_send(self, page, stem):
+        """Press the preview's send button, waiting up to 20 s for it; Enter when the preview is open without a known button."""
+        import uuid
+        token = uuid.uuid4().hex
+        for _ in range(20):
+            if page.evaluate(self.WA_PREVIEW_SEND_JS, token):
+                page.locator('[data-afaq-send="' + token + '"]').first.click(timeout=10000)
+                return
+            self.wait(page, 1)
+        if page.evaluate(self.WA_PREVIEW_OPEN_JS, stem):
+            self.step('زر الإرسال غير معروف في معاينة الملف؛ أرسلت بمفتاح Enter. عناصر الصفحة: '
+                      + '، '.join(page.evaluate(self.WA_CONTROLS_JS) or [])[:300])
+            page.keyboard.press('Enter')
+            return
+        raise ValueError('ما ظهر زر الإرسال في معاينة الملف؛ ما أُرسل الكشف. عناصر الصفحة: '
+                         + '، '.join(page.evaluate(self.WA_CONTROLS_JS) or [])[:300])
+
     def wa_send_file(self, page, b64, name):
         """Send a document (the statement PDF) in the open chat, with no caption — nothing else is clicked.
         16 Dec 2026: WhatsApp Web no longer keeps a document input in the page; «مستند» in the attach menu opens the
@@ -1739,13 +1790,7 @@ class Task:
             if not self.wa_attach_document(page, str(path)):
                 raise ValueError('ما لقيت خانة إرفاق المستند في واتساب ويب')
             self.wait(page, 3)
-            # 22 Dec 2026: `.last` matched a hidden send icon and the click timed out; click the visible one only.
-            sends = page.locator('[data-icon="send"], [data-icon="wds-ic-send-filled"], [aria-label="إرسال"], '
-                                 '[aria-label="Send"]')
-            visible = [sends.nth(i) for i in range(sends.count()) if sends.nth(i).is_visible()]
-            if not visible:
-                raise ValueError('ما ظهر زر الإرسال في معاينة الملف؛ ما أُرسل الكشف.')
-            visible[-1].click(timeout=10000)
+            self.wa_press_preview_send(page, path.stem)
             sent = True
         finally:
             if not sent:  # an attach menu or preview left open made the next group reads fail
@@ -1755,6 +1800,12 @@ class Task:
                         page.wait_for_timeout(400)
                     except Exception:
                         break
+                try:  # closing a preview can ask «discard the file?»; left open it covered the page for every later task
+                    discard = page.get_by_role('button', name=re.compile(r'^\s*(تجاهل|حذف المحدد|Discard)\s*$', re.I))
+                    if discard.count() and discard.first.is_visible():
+                        discard.first.click(timeout=3000)
+                except Exception:
+                    pass
         stem = path.stem
         for _ in range(15):
             self.wait(page, 2)
