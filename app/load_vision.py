@@ -403,9 +403,60 @@ async def extract_pdf(data):
     text = ''.join(part.get('text', '') for part in result.json().get('content', []) if part.get('type') == 'text')
     match = re.search(r'\{.*\}', text, re.S)
     try:
-        return json.loads(match.group(0)) if match else {'document_kind': 'other'}
+        fields = json.loads(match.group(0)) if match else {'document_kind': 'other'}
     except json.JSONDecodeError:
-        return {'document_kind': 'other'}  # still kept: questions about the file are answered from the file itself
+        fields = {'document_kind': 'other'}  # still kept: questions about the file are answered from the file itself
+    if not isinstance(fields, dict):
+        fields = {'document_kind': 'other'}
+    if not fields.get('bill_no'):
+        if fields.get('document_kind') == 'other':
+            print('PDF_EXTRACT_OTHER', result.json().get('stop_reason'), len(text), flush=True)
+        fields = bill_from_text_layer(data, fields)
+    return fields
+
+
+CONTAINER_RE = re.compile(r'\b([A-Z]{3}U)\s*(\d{6})\s*(\d)\b')
+_BL_LABEL = re.compile(r'(?:B/?L|BILL\s+OF\s+LADING)\s*(?:-|\.)?\s*(?:NO\.?|NUMBER|#)?\s*:?\s*([A-Z]{4}[A-Z0-9]{6,14})\b', re.I)
+_CARRIER_BILL = re.compile(r'\b((?:HLCU|MAEU|MEDU|MSCU|COSU|ONEY|CMDU|EGLV|OOLU|ZIMU|HDMU|YMLU|SMLM|APLU|ANNU|WHLC)[A-Z0-9]{6,14})\b')
+
+
+def bill_from_text_layer(data, fields=None):
+    """30 Dec 2026: a Hapag-Lloyd B/L with a full text layer (Mawaqid HLCUSGN2611RDBI4) came back from the reader as
+    «other» with no bill number, so no shipment file opened, twice. When the reader finds no bill, the PDF's own
+    text is searched: a B/L label or a carrier-prefixed number, and the container numbers (ABCU 1234567)."""
+    fields = dict(fields or {})
+    try:
+        import io
+        from pypdf import PdfReader
+        text = '\n'.join((page.extract_text() or '') for page in PdfReader(io.BytesIO(data)).pages[:12])
+    except Exception:
+        return fields
+    up = text.upper()
+    bill = ''
+    m = _CARRIER_BILL.search(up)
+    if m:
+        bill = m.group(1)
+    else:
+        for m in _BL_LABEL.finditer(up):
+            cand = m.group(1).upper()
+            if BILL_RE.match(cand) and not CONTAINER_RE.fullmatch(cand):
+                bill = cand
+                break
+    if not bill:
+        return fields
+    boxes = []
+    for a, b, c in CONTAINER_RE.findall(up):
+        cno = a + b + c
+        if cno not in boxes and not bill.startswith(cno):
+            boxes.append(cno)
+    fields['bill_no'] = bill
+    if boxes and not fields.get('container_numbers'):
+        fields['container_numbers'] = boxes[:40]
+    if 'BILL OF LADING' in up:
+        fields['document_kind'] = 'shipping_document'
+    fields.setdefault('read_from', 'text_layer')
+    print('PDF_BILL_FROM_TEXT', bill, len(boxes), flush=True)
+    return fields
 
 
 def declaration_billing_reply(fields, caption):
