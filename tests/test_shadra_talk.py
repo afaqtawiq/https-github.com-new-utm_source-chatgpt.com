@@ -50,7 +50,30 @@ def test_introduces_once_then_asks_daily_and_reminds_only_without_an_answer(talk
     assert st.ask_round(next_day)
     say(talk, 'لا يوجد', next_day.date())                  # an answer at 12:00
     assert st.ask_round(next_day.replace(hour=17)) is None
-    assert [p['text'].split('\n')[0][:30] for p in posts(talk)][1:] == [(st.SIGN + x)[:30] for x in (st.REMINDER, st.DAILY)]
+    texts = [p['text'] for p in posts(talk)]
+    assert texts[1] == st.SIGN + st.REMINDER and all(q in texts[0] and q in texts[2] for q in st.NEEDS.values())
+    assert not any('سابق' in t or 'أمس' in t or 'بداية الشهر' in t for t in texts + [st.DAILY])  # nothing about the past
+
+
+def test_feed_figures_in_riyals_and_only_the_missing_ones_are_asked(talk):
+    with talk() as c:
+        c.execute("INSERT INTO shadrisi_rate(day,rate) VALUES('2020-03-10',3000)")
+    ref, day = say(talk, 'أرقام العلف'), dt.datetime(2031, 5, 4, 10, tzinfo=sx.RIYADH)
+    feed = {'unit': sl.FEED, 'quantity_unit': 'طن', 'currency': 'SDG'}
+    sl.sync(model=lambda part: {ref: [{**feed, 'kind': 'cost', 'item': 'علف تسمين', 'amount': 1500000},
+                                      {**feed, 'kind': 'material', 'item': 'ذرة', 'amount': 1200000, 'quantity': 0.6}]})
+    st.ask_round(day)
+    st.ask_round(day + dt.timedelta(days=1))
+    asked = posts(talk)[1]['text']
+    assert st.NEEDS['price'] in asked and st.NEEDS['cost'] not in asked and st.NEEDS['material'] not in asked
+    ref = say(talk, 'البيع 1650000')
+    sl.sync(model=lambda part: {ref: [{**feed, 'kind': 'price', 'item': 'علف تسمين', 'amount': 1650000}]})
+    a = sl.accounts()
+    out = sl.text(a)
+    assert '1,500,000 جنيه / طن = 500 ريال' in out and 'مجموع المواد المسجلة لطن العلف: 240 ريال' in out
+    assert 'هامش الطن (علف تسمين): 50 ريال' in out and not any(a['total'].values())
+    st.ask_round(day + dt.timedelta(days=2))
+    assert posts(talk)[2]['text'] == st.SIGN + st.DAILY
 
 
 def test_answers_new_messages_once_and_retries_after_a_failure(talk):

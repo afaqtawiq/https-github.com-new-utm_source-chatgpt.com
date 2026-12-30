@@ -24,8 +24,11 @@ GROUP = 'شدرة الانتاج الزراعي'  # the part of the title WhatsA
 ACTOR = 'متابعة مروان'
 READ_EVERY = dt.timedelta(minutes=int(os.getenv('SHADRA_READ_MINUTES', '5')))
 GENERAL = 'عام'
-KINDS = {'expense': 'مصروف', 'income': 'إيراد', 'funding': 'تمويل', 'quantity': 'كمية'}
+KINDS = {'expense': 'مصروف', 'income': 'إيراد', 'funding': 'تمويل', 'quantity': 'كمية',
+         'material': 'سعر مادة تصنيع', 'cost': 'تكلفة إنتاج', 'price': 'سعر بيع'}
 MONEY = ('expense', 'income', 'funding')
+FIGURES = ('material', 'cost', 'price')  # unit prices (owner, 30 Dec 2026: the feed ton first) — never part of the totals
+FEED = 'مصنع شدرة للأعلاف'
 PICTURE = '[صورة]'
 VOICE = '[رسالة صوتية]'
 DOCUMENT = re.compile(r'\.(pdf|xlsx?|docx?)\b', re.I)
@@ -113,13 +116,18 @@ kind:
 - income: مبيعات أو تحصيل من مشترٍ. due=true إذا كان المبلغ لم يُستلم بعد.
 - funding: مبلغ وصل للمشروع من المالك أو شريك أو حُوّل لمسؤول المزرعة ليصرف منه (إشعار بنكك أو فوري بلا غرض صرف مكتوب = funding).
 - quantity: إنتاج أو محصول أو مخزون أو أعداد حيوانات أو نفوق أو مساحة، بلا مبلغ.
+- material: سعر مادة تدخل في تصنيع العلف أو تكلفة تصنيع للطن (ذرة، أمباز، نخالة، مركزات، أملاح، جوالات، كهرباء، عمالة الطن).
+  item اسم المادة، amount سعر الوحدة، quantity_unit وحدة السعر (طن، جوال، كيلو)، quantity الكمية الداخلة في طن العلف الواحد
+  بنفس الوحدة إذا كُتبت. شراء كمية دُفع ثمنها فعلًا = expense أيضًا إذا كُتب إجمالي المدفوع.
+- cost: تكلفة إنتاج الوحدة كاملة (مثل تكلفة طن العلف). price: سعر بيع الوحدة. item نوع العلف أو المنتج، quantity_unit الوحدة،
+  والأعلاف unit = «مصنع شدرة للأعلاف». النطاق مثل «من 900 إلى 950» اتركه بلا amount.
 القواعد:
 - unit من القائمة: {units}. الأغنام والأبقار والإبل وكل ما لا يخص نشاطًا محددًا = «عام».
 - المبلغ بعملته: SDG إذا كُتب جنيه أو ج أو كان إشعار بنكك أو فوري، SAR إذا كُتب ريال أو ر.س أو بنك سعودي، USD للدولار.
   العملة غير مكتوبة وغير واضحة من الرسالة نفسها = اتركها فارغة. لا تحوّل العملات.
-- «مليون» و«ألف» و«الف» تُكتب رقمًا كاملًا. سعر الوحدة وحده ليس مبلغًا؛ اضربه في الكمية فقط إذا كانت الكمية مكتوبة.
+- «مليون» و«ألف» و«الف» تُكتب رقمًا كاملًا. سعر الوحدة وحده ليس مصروفًا ولا إيرادًا؛ اضربه في الكمية فقط إذا كانت الكمية مكتوبة.
 - إذا ذُكر إجمالي وتفاصيله معًا سجّل التفاصيل فقط ولا تسجل الإجمالي معها.
-- الأسعار المعروضة والخطط والأسئلة والميزانيات المقترحة ليست قيودًا.
+- الخطط والأسئلة وأسعار السوق التي يذكرها غير المنتج والميزانيات المقترحة ليست قيودًا.
 - date فقط إذا كُتب تاريخ العملية في الرسالة أو الإشعار بصيغة YYYY-MM-DD.
 - رسالة توضح عملة أو مبلغ قيد من «القيود الناقصة» لا تُسجل قيدًا جديدًا: entries: [].
 - كلام مروان المقتبس داخل رسالة عضو ليس قيدًا.
@@ -294,7 +302,14 @@ def accounts(month=''):
             review.append((e, f"نفس مبلغ القيد #{twin['id']}، ممكن مكرر"))
         seen.setdefault((e['amount'], e['currency']), []).append(e)
     total = {k: sum((u[k] for u in units.values()), Decimal(0)) for k in MONEY}
-    return {'month': start.strftime('%Y-%m'), 'rows': rows, 'units': units, 'total': total, 'due': due, 'review': review,
+    latest = {}
+    with db() as c:  # a price stays valid until a newer one, whatever its month
+        for e in c.execute('SELECT * FROM shadra_ledger WHERE NOT cancelled AND kind = ANY(%s) AND amount IS NOT NULL ORDER BY entry_date, id',
+                           (list(FIGURES),)).fetchall():
+            e = dict(e)
+            e['sar'] = to_sar(e, rates)
+            latest[(e['kind'], e['unit'], sx._norm_name(e['item']), e['quantity_unit'])] = e
+    return {'month': start.strftime('%Y-%m'), 'figures': sorted(latest.values(), key=lambda e: FIGURES.index(e['kind'])), 'rows': rows, 'units': units, 'total': total, 'due': due, 'review': review,
             'stale': sorted(stale), 'rates': rates, 'messages': len(messages),
             'last': max((m['received_at'] for m in messages), default=None),
             'unread': sum(1 for m in messages if (m['media'] and not m['text']) or DOCUMENT.search(m['text'] or ''))}
@@ -318,6 +333,31 @@ def _line(e):
             f"{' | ' + e['party'] if e['party'] else ''}{qty}{amount}{sar}")
 
 
+def figures_text(figures):
+    """The latest unit prices, the materials of one feed ton, and the margin when both sides are per ton."""
+    if not figures:
+        return ''
+    m = sx._m
+    names = {'SDG': 'جنيه', 'SAR': 'ريال', 'USD': 'دولار'}
+    out = ['🏭 التكلفة والأسعار (آخر رقم وصل):']
+    for e in figures:
+        sar = f" = {m(e['sar'])} ريال" if e['sar'] is not None and e['currency'] != 'SAR' else ''
+        need = f"، يدخل في طن العلف {m(e['quantity'])}" if e['kind'] == 'material' and e['quantity'] is not None else ''
+        out.append(f"• {KINDS[e['kind']]} | {e['item'] or '-'}: {m(e['amount'])} {names.get(e['currency'], '(عملة؟)')} / {e['quantity_unit'] or '(وحدة؟)'}"
+                   f"{sar}{need} — {e['entry_date']}")
+    materials = [e for e in figures if e['kind'] == 'material' and e['unit'] == FEED]
+    if materials and all(e['quantity'] is not None and e['sar'] is not None for e in materials):
+        out.append(f"مجموع المواد المسجلة لطن العلف: {m(sum((e['sar'] * e['quantity'] for e in materials), Decimal(0)).quantize(Decimal('0.01')))} ريال")
+    tons = {k: [e for e in figures if e['kind'] == k and e['unit'] == FEED and 'طن' in e['quantity_unit'] and e['sar'] is not None]
+            for k in ('cost', 'price')}
+    for p in tons['price']:
+        c = next((c for c in tons['cost'] if sx._norm_name(c['item']) == sx._norm_name(p['item'])), None) \
+            or (tons['cost'][0] if len(tons['cost']) == len(tons['price']) == 1 else None)
+        if c:
+            out.append(f"هامش الطن ({p['item'] or 'علف'}): {m(p['sar'] - c['sar'])} ريال")
+    return '\n'.join(out)
+
+
 def rate_text(rates):
     if not rates:
         return 'سعر الصرف: ما وصل من أمجد أي سعر بعد.'
@@ -339,6 +379,8 @@ def text(a):
         out.append(f"منها آجل: علينا {m(a['due']['expense'])} | لنا {m(a['due']['income'])}")
     out += [f"• {u}: مصروف {m(v['expense'])} | إيراد {m(v['income'])} | تمويل {m(v['funding'])}"
             for u, v in a['units'].items() if any(v.values())]
+    if a['figures']:
+        out.append(figures_text(a['figures']))
     quantities = [e for e in a['rows'] if e['kind'] == 'quantity']
     if quantities:
         out += ['الإنتاج والكميات:'] + ['  ' + _line(e) for e in quantities[-10:]]

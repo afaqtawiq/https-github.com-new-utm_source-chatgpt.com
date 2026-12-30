@@ -2,8 +2,9 @@
 
 «مروان ما يرد ولا يتواصل ولا يسأل في القروب — مطلوب من مروان التواصل في القروب وجمع كل ما يخص عمله بالذات من مامون».
 
-- Once: he introduces himself (as an automated assistant) and asks مأمون for the opening data.
-- 09:00 Riyadh, daily: yesterday's movement, plus what is incomplete in the ledger. 17:00: one reminder when nobody answered.
+- Once: he introduces himself (as an automated assistant) and asks مأمون for the feed figures: cost of
+  producing a ton, its sale price and the cost of the materials (owner: «اول شي ما حيطلب حسابات سابقة ولا اعمال سابقة»).
+- 09:00 Riyadh, daily: whichever of the three is still missing, else what changed; plus incomplete ledger entries. 17:00: one reminder when nobody answered.
 - After every read of the group: one short answer to the new messages; an answer that completes an incomplete entry
   (a missing currency or amount) fills that field only — an existing figure is never changed from the group.
 Every message starts with «مروان:», so the ledger never counts his own words. He can only write in this group: no
@@ -24,18 +25,16 @@ MAMOUN = re.compile(r'م[اأآ]مون|mam[o]*u?n', re.I)
 MAX_AGE = dt.timedelta(hours=2)
 PER_HOUR = int(os.getenv('SHADRA_REPLIES_PER_HOUR', '12'))
 ASK_HOUR, REMIND_HOUR, LAST_HOUR = 9, 17, 21
-INTRO = ('السلام عليكم. أنا مروان، المساعد الآلي لإدارة مجموعة شدرة، وأجمع بيانات العمل وحساباته من هذا القروب.\n'
-         'يا مأمون، أحتاج منك للبداية:\n'
-         '1. المصروفات من بداية الشهر: البند والمبلغ والعملة والتاريخ، وهل اندفعت أو باقية.\n'
-         '2. المبالغ التي وصلتك للصرف: من مين، وكم، ومتى.\n'
-         '3. الزراعة: المحصول والمساحة ومرحلته الآن.\n'
-         '4. الحيوانات: النوع والعدد، والمواليد والنفوق.\n'
-         '5. المبيعات: الكمية والسعر والمبلغ المستلم.\n'
-         '6. المخزون: الأعلاف والسماد والوقود.\n'
-         'اكتبها أو أرسلها صوت أو صور فواتير، وعلى دفعات براحتك.')
-DAILY = ('السلام عليكم يا مأمون. أحتاج حركة أمس: المصروفات والمبالغ الواصلة والمبيعات (بالمبلغ والعملة)، '
-         'وأي جديد في الزراعة والحيوانات والمخزون. وإذا ما فيه حركة اكتب «لا يوجد».')
-REMINDER = 'يا مأمون، أنتظر حركة العمل التي طلبتها اليوم. اكتبها أو أرسلها صوت أو صور فواتير، وإذا ما فيه حركة اكتب «لا يوجد».'
+NEEDS = {'cost': 'تكلفة إنتاج طن العلف: كم تطلع الآن؟ وإذا عندكم أكثر من نوع، كل نوع لوحده.',
+         'price': 'سعر بيع طن العلف: كم تبيعونه الآن؟ وإذا البيع بالجوال، كم سعره وكم وزنه؟',
+         'material': 'تكلفة مواد التصنيع: كل مادة وسعرها، وكم يدخل منها في طن العلف الواحد، ومعها الجوالات والعمالة والكهرباء.'}
+INTRO = ('السلام عليكم. أنا مروان، المساعد الآلي لإدارة مجموعة شدرة، وأتابع أرقام العمل من هذا القروب.\n'
+         'يا مأمون، أحتاج منك أرقام مصنع الأعلاف الحالية:\n'
+         + '\n'.join(f'{n}. {q}' for n, q in enumerate(NEEDS.values(), 1)) +
+         '\nاكتب العملة مع كل رقم. وتقدر ترسلها كتابة أو صوت أو صورة.')
+DAILY = ('السلام عليكم يا مأمون. هل تغيّر اليوم شيء في تكلفة طن العلف أو سعر البيع أو أسعار المواد؟ '
+         'وكم طن أنتجتم وكم بعتم؟ وإذا ما فيه جديد اكتب «لا يوجد».')
+REMINDER = 'يا مأمون، أنتظر الأرقام التي طلبتها اليوم. اكتبها أو أرسلها صوت أو صورة، وإذا ما فيه جديد اكتب «لا يوجد».'
 _READY = False
 
 
@@ -81,7 +80,9 @@ def post(group, words):
 # ---- answering ----
 
 SYSTEM = """أنت مروان، المساعد الآلي لإدارة مجموعة شدرة للإنتاج الزراعي والحيواني، وتكتب في قروب واتساب العمل.
-هدفك جمع كل بيانات العمل كاملة، خصوصًا من مأمون: المصروفات والمبالغ الواصلة والمبيعات والزراعة والحيوانات والمخزون.
+هدفك جمع بيانات العمل الحالية كاملة، خصوصًا من مأمون. الأولوية الآن لمصنع الأعلاف: تكلفة إنتاج الطن، وسعر البيع، وتكلفة مواد التصنيع
+(سعر كل مادة وكميتها في الطن). لا تسأل عن أنشطة أخرى حتى تكتمل هذه الأرقام.
+لا تطلب حسابات سابقة ولا أعمالًا سابقة أبدًا؛ إذا أرسلها أحد من نفسه فاقبلها.
 اكتب ردًا واحدًا قصيرًا (سطر إلى أربعة) على الرسائل الجديدة، بعربية بسيطة مهذبة:
 - بيانات وصلت: أكد باختصار ما سُجل، ولا تقل «سجلت» إلا لما تراه في القيود أدناه. ثم اسأل عن الناقص فقط: المبلغ أو العملة أو التاريخ أو الكمية.
 - سؤال لك: أجب من القيود أدناه فقط. إذا ما عندك الجواب فقل إنك سترفعه للإدارة.
@@ -238,6 +239,10 @@ def ask_round(now=None):
                          (day, slot, now)).fetchone():
             return None
     if slot == 'daily':
+        have = {e['kind'] for e in sl.accounts()['figures'] if e['unit'] == sl.FEED}
+        needs = [q for k, q in NEEDS.items() if k not in have]
+        if needs:
+            words = 'السلام عليكم يا مأمون. باقي أحتاج منك أرقام العلف الحالية:\n' + '\n'.join('• ' + q for q in needs)
         missing = sl.open_text(limit=4)
         words += ('\nوهذه قيود ناقصة أحتاج توضيحها:\n' + missing) if missing else ''
     tid = post(group, words)
