@@ -260,8 +260,11 @@ def sync(limit=200, model=None):
     init()
     model = model or _model
     with db() as c:
+        # Messages of the statement group and of مروان's farm group never become entries here: left out in SQL, or
+        # 200 of them would fill the limit and hide every newer sale (30 Dec 2026).
         rows = c.execute('''SELECT m.id, m.group_name, m.sender_name, m.text, m.received_at AS at FROM whatsapp_group_messages m
             WHERE m.group_name ~* 'شدري|شدره|شدرة|shad' AND COALESCE(m.text,'') <> ''
+              AND m.group_name !~ 'زراع|حيوان|حساب.*(تحاويل|تحويل|حوال)'
               AND NOT EXISTS (SELECT 1 FROM shadrisi_entries e WHERE e.group_message_id=m.id)
             ORDER BY m.id LIMIT %s''', (limit,)).fetchall()
     rows = [dict(r) for r in rows if group_kind(r['group_name']) in ('sales', 'transfers')]
@@ -1055,7 +1058,7 @@ def management_message_time(meta, now=None):
     return min(values, key=lambda at: abs((now-at).total_seconds())) if values else None
 
 
-def read_picture(b64):
+def read_picture(b64, prompt=''):
     """The text of a receipt picture from WhatsApp Web (owner, 14 Dec 2026: transfers in «تحاويل شدرة» are pictures)."""
     import httpx
     key = os.getenv('ANTHROPIC_API_KEY', '')
@@ -1063,7 +1066,7 @@ def read_picture(b64):
         return ''
     body = {'model': MODEL, 'max_tokens': 800, 'messages': [{'role': 'user', 'content': [
         {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': b64}},
-        {'type': 'text', 'text': 'انسخ كل النص المكتوب في هذه الصورة (إشعار تحويل بنكي غالبًا) كما هو، سطرًا بسطر: '
+        {'type': 'text', 'text': prompt or 'انسخ كل النص المكتوب في هذه الصورة (إشعار تحويل بنكي غالبًا) كما هو، سطرًا بسطر: '
                                  'رقم العملية، التاريخ والوقت، المبلغ، من، إلى، اسم المرسل إليه، التعليق. بدون أي شرح.'}]}]}
     try:
         with httpx.Client(timeout=60) as client:
@@ -1078,7 +1081,7 @@ def read_picture(b64):
 
 def after_read(tid):
     """A finished WhatsApp Web read: store the messages as group messages (once each), then record the entries."""
-    from app import group_watch, mgmt_group, secretary_group
+    from app import group_watch, mgmt_group, secretary_group, shadra_ledger
     from app.storage import db
     try:
         with db() as c:
@@ -1095,6 +1098,7 @@ def after_read(tid):
         secretary_verified = False
         targeted_secretary = any(secretary_group.is_target(g) for g in params.get('groups') or [])
         replies = []
+        farm = 0
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
             secretariat = secretary_group.is_target(name) and (every or any(
@@ -1106,7 +1110,8 @@ def after_read(tid):
             work = any(w in name for w in READ_GROUPS)
             management = mgmt_group.enabled() and mgmt_group.is_mgmt(name) and (every or any(
                 mgmt_group.is_mgmt(g) for g in params.get('groups') or []))
-            if not work and not every and not management and not secretariat and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
+            marwan = shadra_ledger.is_group(name)  # the Shadra farm group (owner, 30 Dec 2026)
+            if not work and not every and not management and not secretariat and not marwan and not any(w.lower() in name.lower() for w in tuple(WATCH_GROUPS) + tuple(asked)):
                 continue  # only the work groups asked for (14 Dec 2026: a chat preview matched)
             if work:
                 try:  # أمجد answers new messages of the transfers accounts group (owner, 15 Dec 2026)
@@ -1133,6 +1138,9 @@ def after_read(tid):
                         pic = read_picture(m['shot'])
                         if pic:
                             body = (body + '\n' if body else '') + '[صورة إشعار تحويل]\n' + pic
+                if marwan:
+                    farm += 1
+                    body = shadra_ledger.enrich(m, mid)
                 if management:
                     mgmt_read += 1
                 mine = bool(m.get('mine')) or str(m.get('id')).startswith('true_')  # our own message is not a request
@@ -1162,6 +1170,11 @@ def after_read(tid):
             print('SHADRISI_READ', tid, new, read, stored, flush=True)
         except Exception as exc:  # the accounts are retried on the next read; the management group must still be answered
             print('SHADRISI_READ', tid, type(exc).__name__, str(exc)[:160], flush=True)
+        if farm:
+            try:
+                print('SHADRA_LEDGER_READ', tid, 'seen', farm, 'read/entries', *shadra_ledger.sync(), flush=True)
+            except Exception as exc:
+                print('SHADRA_LEDGER_READ', tid, type(exc).__name__, str(exc)[:160], flush=True)
         if mgmt_read or any(mgmt_group.is_mgmt(g) for g in params.get('groups') or []):
             print('MGMT_GROUP_READ_RESULT', tid, mgmt_read, flush=True)
             # This is a background thread; send authorised, queued web replies immediately
