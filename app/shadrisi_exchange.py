@@ -1081,6 +1081,7 @@ def after_read(tid):
     """A finished WhatsApp Web read: store the messages as group messages (once each), then record the entries."""
     from app import group_watch, mgmt_group, secretary_group, shadra_ledger
     from app.storage import db
+    collected = False
     try:
         with db() as c:
             row = c.execute("""SELECT data FROM runner_files WHERE task_id=%s AND mime='text/plain' ORDER BY id DESC LIMIT 1""",
@@ -1192,9 +1193,21 @@ def after_read(tid):
             amjad_replies.handle(name, items)
         if params.get('collect'):  # a department asked for this group's files (group_files)
             from app import group_files
+            collected = True
             group_files.after(tid)
     except Exception as exc:
         print('SHADRISI_READ', tid, type(exc).__name__, str(exc)[:160], flush=True)
+    if not collected:
+        # 30 Dec 2026 (هند): an error while recording the group's messages skipped group_files.after, so the department
+        # that asked for the files never got an answer. The collection is finished on its own, whatever happened above.
+        try:
+            with db() as c:
+                task = c.execute('SELECT params_json FROM runner_tasks WHERE id=%s', (tid,)).fetchone()
+            if json.loads((task or {}).get('params_json') or '{}').get('collect'):
+                from app import group_files
+                group_files.after(tid)
+        except Exception as exc:
+            print('SHADRISI_READ_COLLECT', tid, type(exc).__name__, str(exc)[:160], flush=True)
 
 
 # Owner (14 Dec 2026): «عايز امجد يوميا يسال عن سعر البيع الي ان يتلقي الرد من ابوعوض».
