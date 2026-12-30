@@ -2151,6 +2151,22 @@ def tool_mail_sent(c, a):
 
 
 COLLEAGUE_DEPTH = contextvars.ContextVar('afaq_colleague_depth', default=0)
+COLLEAGUE_DB_ATTEMPTS = 2
+COLLEAGUE_RETRY_DELAY = 2.0
+
+
+def _colleague_sleep(seconds):
+    import time
+    time.sleep(seconds)
+
+
+def _db_connection_errors():
+    """Errors that mean the colleague's database connection dropped, not that the request was wrong."""
+    try:
+        import psycopg
+        return (psycopg.OperationalError, psycopg.errors.IdleInTransactionSessionTimeout)
+    except Exception:
+        return ()
 
 
 def tool_ask_colleague(c, a):
@@ -2172,12 +2188,25 @@ def tool_ask_colleague(c, a):
     mine = virtual_office.DEPARTMENTS.get(me.get('key'), {})
     author = (mine.get('person') or 'الوكيل') + ' (زميل)'
     depth = COLLEAGUE_DEPTH.set(1)
+    person = virtual_office.DEPARTMENTS[key].get('person')
     try:
-        reply = virtual_office.ask(key, request, author, manager=bool(_member().get('manager')), channel='زميل',
-                                   owner=staff_documents.SENDER.get(), chat=CHAT.get())
+        # Hind (30 Dec 2026): an urgent free-time alert to Sultan failed once with OperationalError and only a
+        # manual retry got his answer. The colleague runs on its own database connection, so a dropped or
+        # timed-out connection is retried once on a fresh one before the caller is told it failed.
+        for attempt in range(COLLEAGUE_DB_ATTEMPTS):
+            try:
+                reply = virtual_office.ask(key, request, author, manager=bool(_member().get('manager')), channel='زميل',
+                                           owner=staff_documents.SENDER.get(), chat=CHAT.get())
+                break
+            except _db_connection_errors() as exc:
+                print('ASK_COLLEAGUE_DB_RETRY', key, attempt + 1, type(exc).__name__, str(exc)[:160], flush=True)
+                if attempt + 1 >= COLLEAGUE_DB_ATTEMPTS:
+                    return (f'تعذر الوصول إلى {person} الآن بعد محاولتين بسبب انقطاع مؤقت في الاتصال بقاعدة البيانات، '
+                            'ولم يصل رده. أعد الطلب بعد دقيقة، وإن كان عاجلًا فبلّغ المالك الآن بما لديك.')
+                _colleague_sleep(COLLEAGUE_RETRY_DELAY * (attempt + 1))
     finally:
         COLLEAGUE_DEPTH.reset(depth)
-    return f"رد {virtual_office.DEPARTMENTS[key].get('person')}:\n{reply}"
+    return f"رد {person}:\n{reply}"
 
 
 def tool_delivery_order_chain(c, a):
