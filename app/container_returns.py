@@ -138,6 +138,48 @@ def card(row):
     return '\n'.join(lines)
 
 
+CNO = re.compile(r'\b([A-Z]{4}\d{7})\b')
+
+
+def _fold(text):
+    t = str(text or '')
+    for a, b in (('أ', 'ا'), ('إ', 'ا'), ('آ', 'ا'), ('ة', 'ه'), ('ى', 'ي')):
+        t = t.replace(a, b)
+    return re.sub(r'\s+', ' ', t).strip().lower()
+
+
+def known_containers(c, hint=''):
+    """Containers the office already knows from its customer files (job files / invoices) and shipment files, even when
+    nobody registered them for return tracking. Owner, 30 Dec 2026: «معقول المكتب ما يعرف حاوية مواقيد الراحت الدمام»
+    — HAMU2158242 was on the Mawaqid invoice («نقل الحاوية … إلى الدمام») but the return desk had no row for it.
+    Returns [{'container', 'customer', 'bill', 'where'}]; every word of the hint must match the customer/line."""
+    words = [w for w in _fold(hint).split() if len(w) > 1 and not CNO.fullmatch(w.upper())]
+    want = {m for m in CNO.findall(str(hint or '').upper())}
+    found = {}
+    try:
+        rows = c.execute("""SELECT j.customer, j.ref, i.label, i.ref AS iref FROM job_items i JOIN job_files j ON j.id=i.job_id
+                            WHERE j.opened_at > now() - interval '120 days'""").fetchall()
+    except Exception:
+        rows = []
+    for r in rows:
+        blob = ' '.join(str(r.get(k) or '') for k in ('label', 'iref', 'ref'))
+        for cno in CNO.findall(blob.upper()):
+            hay = _fold(r['customer'] + ' ' + r['label'])
+            if (want and cno in want) or (words and all(w in hay for w in words)):
+                found.setdefault(cno, {'container': cno, 'customer': r['customer'], 'bill': '', 'where': r['label']})
+    try:
+        rows = c.execute("SELECT bill_no, customer, containers, pod FROM shipment_files WHERE updated_at > now() - interval '120 days'").fetchall()
+    except Exception:
+        rows = []
+    for r in rows:
+        for cno in CNO.findall(str(r.get('containers') or '').upper()):
+            hay = _fold(str(r['customer']) + ' ' + str(r['bill_no']) + ' ' + str(r.get('pod') or ''))
+            if (want and cno in want) or (words and all(w in hay for w in words)):
+                item = found.setdefault(cno, {'container': cno, 'customer': r['customer'], 'bill': r['bill_no'], 'where': ''})
+                item['bill'] = item['bill'] or r['bill_no']
+    return list(found.values())
+
+
 def update(args, actor='', proof=None):
     """Status change. Closing needs proof (photo/EIR ref) or the responsible party's confirmation."""
     init()
@@ -145,6 +187,14 @@ def update(args, actor='', proof=None):
     kind = args.get('event')
     with db() as c:
         row = c.execute('SELECT * FROM container_returns WHERE container=%s', (cno,)).fetchone() if cno else None
+        if not row and cno:
+            known = known_containers(c, cno)
+            if known:
+                k = known[0]
+                row = c.execute('''INSERT INTO container_returns(container,customer,bill,notes,created_by,created_at,updated_at)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *''', (cno, k['customer'] or None, k['bill'] or None,
+                    ('من ملف العميل: ' + k['where'])[:300] if k['where'] else None, actor, utcnow(), utcnow())).fetchone()
+                event(c, row['id'], 'created', 'سُجّلت تلقائيًا من ملفات المكتب', actor)
         if not row:
             return 'الحاوية غير مسجلة؛ سجلها أولًا مع آخر يوم مجاني ومكان الإرجاع.'
         note = str(args.get('note') or '')
@@ -181,7 +231,18 @@ def status_text(filter_text=''):
     with db() as c:
         rows = c.execute("SELECT * FROM container_returns WHERE status IN ('open','delivered','driver_reported') ORDER BY free_until NULLS LAST").fetchall()
     if filter_text:
-        rows = [r for r in rows if filter_text in r['container'] or filter_text in str(r.get('customer') or '')]
+        f = _fold(filter_text)
+        rows = [r for r in rows if filter_text.upper() in r['container'] or all(w in _fold(r.get('customer')) for w in f.split())]
+    if not rows and filter_text:
+        with db() as c:
+            known = known_containers(c, filter_text)
+            done = {r['container']: r['status'] for r in c.execute(
+                'SELECT container, status FROM container_returns WHERE container = ANY(%s)', ([k['container'] for k in known],)).fetchall()}
+        if known:
+            return ('ليست مسجلة في متابعة الإرجاع، لكنها في ملفات المكتب:\n' + '\n'.join(
+                f"• {k['container']} — {k['customer']}" + (f" — {k['where']}" if k['where'] else '') + (f" — بوليصة {k['bill']}" if k['bill'] else '')
+                + (f" (حالتها في المتابعة: {done[k['container']]})" if k['container'] in done else '') for k in known)
+                + '\nلتحديثها استعمل container_update برقم الحاوية مباشرة (تُسجّل تلقائيًا).')
     if not rows:
         return 'لا توجد حاويات مفتوحة.'
     return '\n\n'.join(card(r) for r in rows[:20])
