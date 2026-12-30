@@ -3,7 +3,7 @@
 «مروان مدير مجموعة شدرة يرتبط بالقروب دا مباشرة ويبدا يجمع كل البيانات التي تخص اعماله ويحسب كل شي بالريال السعودي
 وسعر الصرف بيحصلو عند امجد يوميا» — the WhatsApp group «شدرة الانتاج الزراعي والحيواني».
 
-The work computer reads the group in WhatsApp Web (read-only: nothing is ever written there). Text, receipt pictures and
+The work computer reads the group in WhatsApp Web (reading only; what مروان writes there is in shadra_talk). Text, receipt pictures and
 voice notes are stored by shadrisi_exchange.after_read; every message is read once by the model and becomes entries:
 expense, income, funding or a quantity (production, stock, animals) per activity. Pounds become riyals with the daily
 rate أمجد collects (shadrisi_rate): the rate of the entry's day, else the latest one before it — the report says which.
@@ -22,7 +22,7 @@ from app.shadra_group import UNITS
 
 GROUP = 'شدرة الانتاج الزراعي'  # the part of the title WhatsApp Web is searched for
 ACTOR = 'متابعة مروان'
-READ_EVERY = dt.timedelta(minutes=int(os.getenv('SHADRA_READ_MINUTES', '15')))
+READ_EVERY = dt.timedelta(minutes=int(os.getenv('SHADRA_READ_MINUTES', '5')))
 GENERAL = 'عام'
 KINDS = {'expense': 'مصروف', 'income': 'إيراد', 'funding': 'تمويل', 'quantity': 'كمية'}
 MONEY = ('expense', 'income', 'funding')
@@ -121,6 +121,8 @@ kind:
 - إذا ذُكر إجمالي وتفاصيله معًا سجّل التفاصيل فقط ولا تسجل الإجمالي معها.
 - الأسعار المعروضة والخطط والأسئلة والميزانيات المقترحة ليست قيودًا.
 - date فقط إذا كُتب تاريخ العملية في الرسالة أو الإشعار بصيغة YYYY-MM-DD.
+- رسالة توضح عملة أو مبلغ قيد من «القيود الناقصة» لا تُسجل قيدًا جديدًا: entries: [].
+- كلام مروان المقتبس داخل رسالة عضو ليس قيدًا.
 - أي شيء غير مكتوب اتركه فارغًا ولا تخمّن. أعد كل رقم رسالة مرة واحدة، ورسالة بلا قيد entries: []."""
 
 TOOL = {'name': 'record', 'description': 'Record the ledger entries found in each message.', 'input_schema': {
@@ -142,6 +144,7 @@ def _model(messages):
         return None
     user = json.dumps([{'id': m['id'], 'date': str(m['at'].astimezone(sx.RIYADH))[:16], 'from': m['sender_name'],
                         'text': m['text'][:2500]} for m in messages], ensure_ascii=False)
+    user = 'القيود الناقصة:\n' + (open_text() or 'لا يوجد') + '\n\nالرسائل:\n' + user
     with httpx.Client(timeout=90) as client:
         r = client.post('https://api.anthropic.com/v1/messages', headers={'x-api-key': key, 'anthropic-version': '2023-06-01'},
                         json={'model': sx.MODEL, 'max_tokens': 6000, 'system': SYSTEM.format(units='، '.join([*UNITS, GENERAL])),
@@ -206,7 +209,7 @@ def sync(model=None, limit=200):
         names = [r['group_name'] for r in c.execute("SELECT DISTINCT group_name FROM whatsapp_group_messages WHERE group_name LIKE %s",
                                                     ('%شدر%',)).fetchall() if is_group(r['group_name'])]
         rows = [dict(r) for r in c.execute('''SELECT m.id, m.sender_name, m.text, m.received_at AS at FROM whatsapp_group_messages m
-            WHERE m.group_name = ANY(%s) AND m.text <> ''
+            WHERE m.group_name = ANY(%s) AND m.text <> '' AND NOT (m.direction <> 'incoming' AND left(m.text, 20) LIKE '%%مروان:%%')
               AND NOT EXISTS (SELECT 1 FROM shadra_ledger_reads r WHERE r.group_message_id=m.id)
             ORDER BY m.id LIMIT %s''', (names, limit)).fetchall()]
     done = stored = 0
@@ -295,6 +298,16 @@ def accounts(month=''):
             'stale': sorted(stale), 'rates': rates, 'messages': len(messages),
             'last': max((m['received_at'] for m in messages), default=None),
             'unread': sum(1 for m in messages if (m['media'] and not m['text']) or DOCUMENT.search(m['text'] or ''))}
+
+
+def open_text(limit=15):
+    """The money entries that miss their amount or currency, for the group questions."""
+    from app.storage import db
+    init()
+    with db() as c:
+        rows = c.execute('''SELECT * FROM shadra_ledger WHERE NOT cancelled AND kind <> 'quantity' AND (amount IS NULL OR currency='')
+            ORDER BY id DESC LIMIT %s''', (limit,)).fetchall()
+    return '\n'.join(f"{_line(e)} ← {'المبلغ؟' if e['amount'] is None else 'العملة؟'}" for e in rows)
 
 
 def _line(e):
@@ -399,11 +412,13 @@ def register_worker(app):
         while True:
             try:
                 await asyncio.to_thread(request_read)
+                from app import shadra_talk
+                await asyncio.to_thread(shadra_talk.ask_round)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 print('SHADRA_LEDGER', type(exc).__name__, str(exc)[:160], flush=True)
-            await asyncio.sleep(300)
+            await asyncio.sleep(120)
 
     @app.on_event('startup')
     async def start():

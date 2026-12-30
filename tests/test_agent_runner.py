@@ -60,7 +60,7 @@ def test_whatsapp_group_tasks_are_claimed_before_an_older_backlog():
     import inspect
     from app import agent_runner
     src = inspect.getsource(agent_runner.claim)
-    assert "ORDER BY (kind='wa_group_post') DESC" in src
+    assert "ORDER BY (created_by='متابعة مروان') DESC" in src
     assert "(kind='wa_group_read') DESC, id" in src
 
 
