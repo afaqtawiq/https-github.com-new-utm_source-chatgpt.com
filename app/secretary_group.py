@@ -180,6 +180,13 @@ def observe(name, messages):
     # A malformed or conflicting real JID must never be hidden by the anchor fallback.
     opaque = bool(ids) and all(raw and '@' not in raw for raw in ids)
     candidate = proof_anchor(messages) if opaque else None
+    if not seen and not candidate and opaque:
+        # 30 Dec 2026: once the proof moved to the office's own post, the original phrase is no longer on screen. Without
+        # this check every read was refused and no office notice left since 25 Dec 17:44.
+        with db() as c:
+            stored = pinned_anchor(c)
+        if stored and anchor_position(stored, messages) is not None:
+            candidate = stored
     if not seen and not candidate:
         # No fallback on title alone: the original proof must remain available.
         print('SECRETARY_GROUP_IDENTITY_UNVERIFIED', 'no_unique_group_id', identity_diagnostics(messages), flush=True)
@@ -453,6 +460,56 @@ def archive_old_notices(c):
        OR task_id IN (SELECT id FROM stopped)""", (since, TEST_NOTICE, since, TEST_NOTICE))
 
 
+STALE_HOURS = 6
+OUTAGE_MINUTES = 45
+
+
+def bundle_stale(c):
+    """After an outage: notices older than 6 hours become ONE summary, so today's news is not buried under old ones.
+    Files and the test are untouched; the originals stay in the table as 'bundled'."""
+    rows = c.execute("""SELECT id,body,created_at FROM secretary_group_outbox
+        WHERE state='pending' AND attachment_json IS NULL AND body<>%s
+          AND created_at<NOW()-make_interval(hours=>%s) ORDER BY id FOR UPDATE SKIP LOCKED""",
+        (TEST_NOTICE, STALE_HOURS)).fetchall()
+    if len(rows) < 2:
+        return 0
+    heads = []
+    for r in reversed(rows):
+        # An owner digest holds several updates; each one starts with ▫️.
+        for part in reversed([p for p in str(r['body']).split('▫️')[1:]] or [str(r['body'])]):
+            line = next((x.strip() for x in part.splitlines() if x.strip()), '')[:110]
+            if line and line not in heads:
+                heads.append(line)
+    text = (f'📦 تنبيهات تأخرت بسبب توقف القروب ({len(rows)} رسالة). أحدثها أولًا، وأي رمز «نفذ» قديم فيها غير صالح:\n'
+            + '\n'.join('• ' + h for h in heads[:25]) + (f'\n… و{len(heads) - 25} تنبيهًا أقدم.' if len(heads) > 25 else ''))
+    c.execute("UPDATE secretary_group_outbox SET state='bundled' WHERE id=ANY(%s)", ([r['id'] for r in rows],))
+    c.execute('INSERT INTO secretary_group_outbox(body) VALUES(%s)', (text[:3600],))
+    print('SECRETARY_GROUP_STALE_BUNDLED', len(rows), flush=True)
+    return len(rows)
+
+
+def outage(now=None):
+    """A short warning when notices have waited over 45 minutes, at most once per 3 hours. It never carries the notices."""
+    if not enabled():
+        return ''
+    now = now or dt.datetime.now(dt.timezone.utc)
+    with db() as c:
+        init(c)
+        row = c.execute("SELECT COUNT(*) n, MIN(created_at) oldest FROM secretary_group_outbox WHERE state='pending'").fetchone()
+        if not row['n'] or (now - row['oldest']).total_seconds() < OUTAGE_MINUTES * 60:
+            return ''
+        c.execute('CREATE TABLE IF NOT EXISTS secretary_group_outages(singleton INTEGER PRIMARY KEY CHECK(singleton=1), warned_at TIMESTAMPTZ NOT NULL)')
+        if not c.execute("""INSERT INTO secretary_group_outages(singleton,warned_at) VALUES(1,%s)
+            ON CONFLICT(singleton) DO UPDATE SET warned_at=EXCLUDED.warned_at
+            WHERE secretary_group_outages.warned_at<=EXCLUDED.warned_at-INTERVAL '3 hours' RETURNING warned_at""", (now,)).fetchone():
+            return ''
+    from app import mgmt_group
+    why = 'جهاز العمل غير متصل' if not mgmt_group.runner_online() else 'لم يتم التحقق من القروب على واتساب ويب'
+    return (f"⚠️ تنبيهات المكتب متوقفة: {row['n']} تنبيه لم يصل لقروب السكرتارية منذ "
+            f"{row['oldest'].astimezone(dt.timezone(dt.timedelta(hours=3))).strftime('%d/%m %H:%M')}.\n"
+            f'السبب: {why}.\nافتح واتساب ويب على جهاز العمل وتأكد أن القروب ظاهر.')
+
+
 def flush(limit=5):
     from app import mgmt_group
     if not enabled() or not mgmt_group.runner_online():
@@ -466,6 +523,7 @@ def flush(limit=5):
                 break
             accept_owner_confirmed_test(c, jid)
             recover_test_preflight(c)
+            bundle_stale(c)
             row = c.execute("""SELECT id,body,attachment_json FROM secretary_group_outbox WHERE state='pending'
                 ORDER BY (body=%s) DESC,id LIMIT 1 FOR UPDATE SKIP LOCKED""", (TEST_NOTICE,)).fetchone()
             if not row:

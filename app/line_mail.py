@@ -35,11 +35,42 @@ def _key(sender, subject, body):
     return hashlib.sha1('|'.join((str(sender)[:200], str(subject)[:300], ' '.join(str(body or '').split())[:300])).encode()).hexdigest()
 
 
+DO = r'(?:delivery\s+order|\bD/?O\b)'
+# The line's own statement that the D/O is in FASAH; a request, a condition or a negation never counts.
+LINKED = re.compile(DO + r'[^.?!\n]{0,60}?\b(?:has|have|is|was)\s+(?:already\s+|now\s+|been\s+|successfully\s+){0,3}'
+                    r'(?:linked|approved|released|issued)\b|تم\s+(?:ربط|إصدار|اصدار|اعتماد)\s+(?:إذن|اذن)\s+التسليم', re.I)
+NOT_LINKED = re.compile(r'\b(?:not|once|after|when|until|unless|if|will|cannot|before)\b|n\'t\b|لم\s|بعد\s|عند\s|إذا\s', re.I)
+
+
+def own_text(body):
+    """What the sender wrote, without the quoted thread."""
+    clean = ' '.join(re.sub(r'(?im)^>.*$', '', str(body or '')).split())
+    return re.split(r'(?i)\bFrom:\s|\bOn .{5,80} wrote:|-{5,}\s*Original', clean)[0]
+
+
+def says_linked(body):
+    return any(LINKED.search(s) and not NOT_LINKED.search(s) for s in re.split(r'(?<=[.!?؟])\s+', own_text(body)))
+
+
+def record_linked(subject, body):
+    """Close «ربط الإذن» on the ONE file the subject names. Two bills in one subject stay for a person to confirm."""
+    from app import do_chain, shipment_activity
+    files = shipment_activity.files_for(subject)
+    if len(files) != 1 or not says_linked(body):
+        return ''
+    do_chain.record(files[0]['bill_no'], 'linked', 'أكده الخط بالإيميل', 'سلطان', announce=False)
+    return files[0]['bill_no']
+
+
 def text_for(sender, subject, body):
     from app import shipment_activity
     files = shipment_activity.files_for(f'{subject}\n{body}')
-    clean = ' '.join(re.sub(r'(?im)^>.*$', '', str(body or '')).split())
-    clean = re.split(r'(?i)\bFrom:\s|\bOn .{5,80} wrote:|-----Original', clean)[0]
+    clean = own_text(body)
+    if says_linked(body):
+        named = shipment_activity.files_for(subject) or files
+        return '\n'.join([f'🟢 سلطان: {line_name(sender)} أكد ربط إذن التسليم',
+                          '• البوليصة: ' + ('، '.join(f['bill_no'] for f in named) or str(subject)[:160]),
+                          '• نصه: ' + clean[:300], '➡️ فيصل/خالد: تأكدوا في فسح واحجزوا موعد الشاحنة.'])
     lines = [f'📨 سلطان: إيميل من {line_name(sender)} على البريد الرسمي ينتظر ردنا',
              f'• الموضوع: {str(subject)[:160]}']
     if files:
@@ -62,6 +93,10 @@ def alert(sender, subject, body):
                 return False
             _outbox(c)
             c.execute('INSERT INTO owner_outbox(body) VALUES(%s)', (text_for(sender, subject, body)[:3000],))
+        try:
+            record_linked(subject, body)
+        except Exception as exc:
+            print('LINE_MAIL_LINKED_FAILED', type(exc).__name__, str(exc)[:120], flush=True)
         print('LINE_MAIL_ALERT', line_name(sender), str(subject)[:80], flush=True)
         return True
     except Exception as exc:
