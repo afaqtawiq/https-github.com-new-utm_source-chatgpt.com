@@ -562,7 +562,7 @@ def violation(c, tid, url):
 
 
 _UPDATE_GAP = {}
-RUNNER_REV = '2026-12-30b'
+RUNNER_REV = '2026-12-30c'
 
 
 @router.post('/api/runner/claim')

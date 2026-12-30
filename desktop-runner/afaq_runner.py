@@ -124,7 +124,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-30b'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-30c'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -1286,7 +1286,14 @@ class Task:
         and take it from a real download, from the new tab's blob, or from the preview's own download button."""
         import base64
         downloads = []
-        page.on('download', downloads.append)
+
+        # 30 Dec 2026: Playwright tags every handler with an attribute (_pw_impl_instance_); a built-in bound method
+        # such as list.append cannot take one, so page.on('download', downloads.append) raised AttributeError and no
+        # WhatsApp document ever downloaded (Mawaqid, Afaq Logistics…). A plain Python function takes the tag.
+        def on_download(d):
+            downloads.append(d)
+
+        page.on('download', on_download)
         before = set(self.context.pages)
         try:
             arrow = row.locator('[data-icon="audio-download"], [data-icon="media-download"], [data-icon="download"]').first
@@ -1326,7 +1333,7 @@ class Task:
             return None
         finally:
             try:
-                page.remove_listener('download', downloads.append)
+                page.remove_listener('download', on_download)
             except Exception:
                 pass
             try:
