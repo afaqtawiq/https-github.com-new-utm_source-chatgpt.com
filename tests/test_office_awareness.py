@@ -57,6 +57,24 @@ sg.flush()
 assert len(sent) == 2 and any('fresh news' in s for s in sent), sent
 old = next(s for s in sent if '📦' in s)
 assert '(4 رسالة)' in old and old.index('old 3') < old.index('old 0')
+# a post that provably never left is retried, news before files; an unconfirmed one is not
+sent.clear()
+with db() as c:
+    c.execute('DELETE FROM secretary_group_outbox WHERE body<>%s', (sg.TEST_NOTICE,))
+    def failed(body, why, attach=None):
+        t = c.execute("""INSERT INTO runner_tasks(kind,params_json,status,created_by,created_at,finished_at) VALUES('wa_group_post',%s,'failed','x',NOW(),NOW()) RETURNING id""",
+                      (json.dumps({'purpose': sg.PURPOSE}),)).fetchone()['id']
+        c.execute('INSERT INTO runner_steps(task_id,text,ok,created_at) VALUES(%s,%s,FALSE,NOW())', (t, why))
+        c.execute("INSERT INTO secretary_group_outbox(body,state,task_id,attachment_json) VALUES(%s,'uncertain',%s,%s)", (body, t, attach))
+    failed('FILE', 'توقفت المهمة: Locator.get_attribute: Timeout 30000ms exceeded.', json.dumps({'file_name': 'a.pdf', 'file_b64': 'eA=='}))
+    failed('NEWS', 'توقفت المهمة: رسالة ربط السكرتارية غير موجودة في القروب المفتوح؛ لم تُرسل رسالة.')
+    failed('MAYBE', sg.UNCERTAIN_CONFIRMATION_ERROR)
+sg.flush()
+assert len(sent) == 2 and 'NEWS' in sent[0] and sent[1] == '', sent
+with db() as c:
+    assert c.execute("SELECT state FROM secretary_group_outbox WHERE body='MAYBE'").fetchone()['state'] == 'uncertain'
+    c.execute("UPDATE secretary_group_outbox SET state='uncertain', preflight_retries=3, task_id=(SELECT MAX(id)-1 FROM runner_tasks) WHERE body='NEWS'")
+    assert sg.recover_unsent(c) == 0
 # one shipment, linked by the line's email: recorded once, office told
 sw.init()
 with db() as c:

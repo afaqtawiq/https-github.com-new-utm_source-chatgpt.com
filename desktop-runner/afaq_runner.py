@@ -1091,7 +1091,12 @@ class Task:
         spans = page.locator('#pane-side span[title*="' + group + '"]')
         for i in range(min(spans.count(), 8)):
             span = spans.nth(i)
-            name = (span.get_attribute('title') or '').strip()
+            try:  # 30 Dec 2026: the chat list re-rendered between count and read; 30 s timeout failed the whole post
+                name = (span.get_attribute('title', timeout=3000) or '').strip()
+            except Stop:
+                raise
+            except Exception:
+                continue
             if not name or len(name) > 80 or '—' in name or '\n' in name:
                 continue
             try:  # 14 Dec 2026: a row out of view timed out the click and failed the whole read
@@ -1767,7 +1772,13 @@ class Task:
         def document_input():
             inputs = page.locator('input[type="file"]')
             for i in range(inputs.count()):
-                if (inputs.nth(i).get_attribute('accept') or '') in ('', '*', '*/*'):
+                try:  # an input can vanish while the attach menu redraws (30 Dec 2026)
+                    accept = inputs.nth(i).get_attribute('accept', timeout=3000) or ''
+                except Stop:
+                    raise
+                except Exception:
+                    continue
+                if accept in ('', '*', '*/*'):
                     return inputs.nth(i)
             return None
         target = document_input()
