@@ -409,8 +409,13 @@ def create_task(kind, params, actor=''):
         expected_anchor = str(params.get('expected_group_anchor') or '')
         audio = str(params.get('audio_b64') or '')
         doc, doc_name = str(params.get('file_b64') or ''), str(params.get('file_name') or '')
+        exact = bool(params.get('exact_group'))
         params = {'group': str(params.get('group') or 'المحاسبة')[:60], 'text': str(params.get('text') or '')[:3800],
                   'purpose': str(params.get('purpose') or '')[:20]}
+        if exact:  # a client group by name (طلبا لمى #14/#19): the open chat's header must be exactly this name
+            params['exact_group'] = True
+        if params['purpose'] == 'client_group' and not exact:
+            return None, 'رسالة قروب العميل تحتاج مطابقة الاسم الكامل.'
         if expected_jid:
             if not re.fullmatch(r'\d+(?:-\d+)?@g\.us', expected_jid):
                 return None, 'معرف قروب غير صالح.'
@@ -562,7 +567,7 @@ def violation(c, tid, url):
 
 
 _UPDATE_GAP = {}
-RUNNER_REV = '2026-12-30b'
+RUNNER_REV = '2026-12-30c'
 
 
 @router.post('/api/runner/claim')
@@ -605,6 +610,7 @@ def claim(request: Request):
             AND (%s OR params_json NOT LIKE '%%"expected_group_anchor"%%')
             AND (%s OR params_json::jsonb->>'purpose' IS DISTINCT FROM 'secretary_group')
             AND (%s OR params_json NOT LIKE '%%"expected_group_anchor"%%')
+            AND (%s OR params_json NOT LIKE '%%"exact_group"%%')
             ORDER BY (created_by='متابعة مروان') DESC,  -- one short read or message at a time; long queues of office posts hid the farm group (30 Dec 2026)
                      (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
@@ -614,7 +620,9 @@ def claim(request: Request):
                          (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
                           (request.headers.get('X-Afaq-Secretary-Anchor') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
                           (request.headers.get('X-Afaq-Secretary-Clean') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
-                          (request.headers.get('X-Afaq-Secretary-History') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
+                          (request.headers.get('X-Afaq-Secretary-History') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
+                          # only a runner that checks the exact group header gets a client-group post (طلبا لمى #14/#19)
+                          request.headers.get('X-Afaq-Exact-Group') == '1')).fetchone()
     if not task:
         return {'task': None}
     params = json.loads(task['params_json'])
@@ -881,6 +889,10 @@ async def finish(tid: int, request: Request):
         elif str(p.get('purpose') or '').startswith('collect:'):  # نورة's payment request: owner alert, never a private resend
             from app import invoice_collection
             threading.Thread(target=invoice_collection.web_post_failed, args=(p['purpose'][8:],), daemon=True).start()
+        elif p.get('purpose') == 'client_group':  # a client group message: a note to the owner, never a private resend
+            from app import client_group_send
+            why = str((body.get('result') or {}).get('error') or '')[:200] if isinstance(body.get('result'), dict) else ''
+            threading.Thread(target=client_group_send.post_failed, args=(tid, why), daemon=True).start()
         elif p.get('purpose') == 'shadrisi':  # أمجد's statement: a short alert to the owner, not the PDF
             from app import shadrisi_exchange
             threading.Thread(target=shadrisi_exchange.post_failed, daemon=True).start()
