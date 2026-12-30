@@ -1,16 +1,34 @@
-import os, hashlib, hmac, secrets, datetime
+import os, re, hashlib, hmac, secrets, datetime
 from contextlib import contextmanager
 import psycopg
 from psycopg.rows import dict_row
 DATABASE_URL=os.getenv('DATABASE_URL','')
 if not DATABASE_URL: raise RuntimeError('DATABASE_URL is required for production shared storage')
 OFFICIAL_DISCOVERY_SOURCES=[('ZATCA Tenders & Procurement','https://www.zatca.gov.sa/ar/AboutUs/Pages/Procurement-and-Tenders.aspx','web'),('ZATCA Procurement Plan 2026','https://zatca.gov.sa/ar/MediaCenter/Elan/Pages/Procurement-and-Tenders-for-the-Fiscal-Year-2026.aspx','web')]
+_ADD_COLUMN=re.compile(r'\s*ALTER\s+TABLE\s+([a-z_0-9.]+)\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+([a-z_0-9]+)\b([^;]*);?\s*',re.I)
+_ADD_INDEX=re.compile(r'\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-z_0-9]+)\s+ON\s+([a-z_0-9.]+)\b[^;]*;?\s*',re.I)
+class _Connection(psycopg.Connection):
+ # 30 Dec 2026: three deployments failed. Every start repeats «ADD COLUMN IF NOT EXISTS» for columns that have existed for
+ # months, and Postgres takes the table's exclusive lock BEFORE it looks: one long read transaction in the running copy (a
+ # shipment being researched on the web) kept the new copy waiting until its health check failed, and froze that table for
+ # everyone. What already exists is now recognised without any lock; only a really missing column or index runs the statement.
+ def execute(self,query,params=None,**kw):
+  if params is None and isinstance(query,str) and 'IF NOT EXISTS' in query.upper():
+   m=_ADD_COLUMN.fullmatch(query)
+   if m and not re.search(r'\bADD\s+(COLUMN|CONSTRAINT)\b',m.group(3),re.I):
+    done=super().execute("SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass(%s) AND attname=%s AND attnum>0 AND NOT attisdropped",(m.group(1).lower(),m.group(2).lower()))
+    if done.fetchone():return done
+   m=_ADD_INDEX.fullmatch(query)
+   if m:
+    done=super().execute("SELECT 1 FROM pg_index WHERE indexrelid=to_regclass(%s) AND indrelid=to_regclass(%s)",(m.group(1).lower(),m.group(2).lower()))
+    if done.fetchone():return done
+  return super().execute(query,params,**kw)
 def utcnow(): return datetime.datetime.now(datetime.timezone.utc)
 @contextmanager
 def db():
  # A transaction left open while code waits on the network once held the WhatsApp settings lock for hours and
  # every incoming message failed (6 Dec 2026). Postgres now ends any transaction idle for more than 5 minutes.
- with psycopg.connect(DATABASE_URL,row_factory=dict_row,autocommit=False) as c:
+ with _Connection.connect(DATABASE_URL,row_factory=dict_row,autocommit=False) as c:
   c.execute('SET idle_in_transaction_session_timeout=%d'%int(os.getenv('DB_IDLE_TX_TIMEOUT_MS','300000')))
   try:yield c;c.commit()
   except Exception:c.rollback();raise
