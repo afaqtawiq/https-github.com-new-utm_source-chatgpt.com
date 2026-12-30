@@ -1098,7 +1098,7 @@ def after_read(tid):
         secretary_verified = False
         targeted_secretary = any(secretary_group.is_target(g) for g in params.get('groups') or [])
         replies = []
-        farm = 0
+        farm, farm_groups = 0, {}
         for g in groups if isinstance(groups, list) else []:
             name = str(g.get('group') or '')[:200]
             secretariat = secretary_group.is_target(name) and (every or any(
@@ -1140,6 +1140,7 @@ def after_read(tid):
                             body = (body + '\n' if body else '') + '[صورة إشعار تحويل]\n' + pic
                 if marwan:
                     farm += 1
+                    farm_groups[name] = g.get('messages') or []
                     body = shadra_ledger.enrich(m, mid)
                 if management:
                     mgmt_read += 1
@@ -1175,6 +1176,10 @@ def after_read(tid):
                 print('SHADRA_LEDGER_READ', tid, 'seen', farm, 'read/entries', *shadra_ledger.sync(), flush=True)
             except Exception as exc:
                 print('SHADRA_LEDGER_READ', tid, type(exc).__name__, str(exc)[:160], flush=True)
+            else:  # مروان answers after the entries are in, so he speaks from them
+                from app import shadra_talk
+                for name, messages in farm_groups.items():
+                    shadra_talk.handle(name, messages)
         if mgmt_read or any(mgmt_group.is_mgmt(g) for g in params.get('groups') or []):
             print('MGMT_GROUP_READ_RESULT', tid, mgmt_read, flush=True)
             # This is a background thread; send authorised, queued web replies immediately

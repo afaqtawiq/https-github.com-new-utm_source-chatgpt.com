@@ -605,7 +605,8 @@ def claim(request: Request):
             AND (%s OR params_json NOT LIKE '%%"expected_group_anchor"%%')
             AND (%s OR params_json::jsonb->>'purpose' IS DISTINCT FROM 'secretary_group')
             AND (%s OR params_json NOT LIKE '%%"expected_group_anchor"%%')
-            ORDER BY (kind='wa_group_post') DESC,
+            ORDER BY (created_by='متابعة مروان') DESC,  -- one short read or message at a time; long queues of office posts hid the farm group (30 Dec 2026)
+                     (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
                      (kind LIKE 'saber%%') DESC,
                      (kind='wa_group_read' AND created_by='متابعة تلقائية سكرتارية') DESC,
@@ -872,6 +873,9 @@ async def finish(tid: int, request: Request):
         if p.get('purpose') == 'secretary_group':
             # Never expose group notices privately or retry an ambiguous post.
             print('SECRETARY_GROUP_POST_UNCONFIRMED', tid, status, flush=True)
+        elif p.get('purpose') == 'shadra':  # مروان's group message: an owner note, never a private resend
+            from app import shadra_talk
+            threading.Thread(target=shadra_talk.post_failed, args=(tid,), daemon=True).start()
         elif p.get('purpose') in ('shadrisi_rate', 'amjad'):  # أمجد's rate question / group answer: nothing to fall back to
             pass
         elif str(p.get('purpose') or '').startswith('collect:'):  # نورة's payment request: owner alert, never a private resend
