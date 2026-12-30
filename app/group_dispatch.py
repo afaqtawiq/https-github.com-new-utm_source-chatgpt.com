@@ -149,6 +149,7 @@ def pending(now=None):
         # group included («كتير مستندات حتجي عليه») — only أمجد's Shadrisi groups (his bookkeeping) stay out.
         heads = c.execute('''SELECT * FROM whatsapp_group_messages WHERE important AND dispatched_at IS NULL
             AND NOT (conversation_id LIKE 'waweb:%%' AND group_name ~* 'شدري|شدر|تحاويل')
+            AND NOT (group_name ~ 'سكرتارية\\s+[آا]فاق\\s+طويق')
             AND received_at > %s AND received_at <= %s ORDER BY received_at LIMIT 6''',
                           (now - dt.timedelta(days=2), now - dt.timedelta(minutes=WAIT_MINUTES))).fetchall()
         out, seen = [], set()
@@ -241,6 +242,15 @@ def dispatch(burst):
     text = ' '.join(' '.join(str(m['text']).split()) for m in burst if m['text'])[:1500]
     docs = _read_pdfs(burst) if any(m['media'] for m in burst) else []
     files = sum(int(m['media'] or 0) for m in burst)
+    from app import secretary_group
+    # Request #21 (30 Dec 2026): the secretariat group carries the platform's own notices and the managers' commands
+    # (answered by secretary_group); its messages, and a notice anywhere, are never handed to a department.
+    if secretary_group.is_secretariat_name(group) or any(secretary_group.is_notice(m['text']) for m in burst):
+        with db() as c:
+            c.execute("UPDATE whatsapp_group_messages SET dispatched_at=%s, dispatch_dept='notice' WHERE id = ANY(%s)",
+                      (utcnow(), [m['id'] for m in burst]))
+        print('OFFICE_NOTICE_SKIPPED group', group[:40], flush=True)
+        return ''
     key = classify(text, docs)
     if key == 'none':  # not office work: nobody spends time on it, the owner is not told
         with db() as c:

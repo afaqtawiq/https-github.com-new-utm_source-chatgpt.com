@@ -71,6 +71,9 @@ def _team():
 
 def important(text, media):
     text = str(text or '').strip()
+    from app import secretary_group  # request #21: the platform's own notices are not requests
+    if secretary_group.is_notice(text):
+        return False
     if media and not SMALL.match(text):
         return True
     if not text or SMALL.match(text) or len(text) < 4:

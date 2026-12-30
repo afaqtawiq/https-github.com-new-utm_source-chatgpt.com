@@ -633,7 +633,8 @@ def tick(today=None, now=None):
             c.execute('UPDATE free_time_requests SET reminded_at=%s WHERE id=%s', (now, req['id']))
             code = token({'tool': 'agent_email_send', 'kind': 'reminder', 'id': req['id']}) if token else ''
             out.append(f"⏰ {req['agent']} لم يرد على طلب التمديد #{req['id']} منذ {_fmt(req['sent_at'].date())} "
-                       f"({', '.join(json.loads(req['containers_json']))})." + (f'\nلإرسال تذكير اكتب: نفذ {code}' if code else ''))
+                       f"({', '.join(json.loads(req['containers_json']))})." + (f'\nلإرسال تذكير اكتب: نفذ {code} (رمز موافقة داخلي للمالك صالح لهذا التذكير فقط — ليس رقم قضية لدى الخط ولن يظهر في البريد؛ '
+                          f"مرجعه طلب التمديد #{req['id']} في مكتب الحاويات)" if code else ''))
         # 3) Agent replies in the official mailbox that mention the container or bill.
         if _has(c, 'spacemail_inbox'):
             for req in c.execute("SELECT * FROM free_time_requests WHERE status='sent'").fetchall():
