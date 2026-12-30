@@ -276,6 +276,19 @@ class BrowserDOMTests(unittest.TestCase):
         self.assertTrue(task.wa_send_file(self.page, self.PDF, 'كشف الشدريسي 2026-12.pdf'))
         self.assertEqual(self.page.evaluate('window.got'), ['كشف الشدريسي 2026-12.pdf'])
 
+    def test_pdf_survives_an_input_that_vanishes(self):
+        # 30 Dec 2026 (tasks 10073, 10074): the counted input was gone when read and the post waited 30 seconds and failed.
+        from unittest.mock import MagicMock
+        task = self._attach_page(self.PHOTOS)
+        page, gone = MagicMock(), MagicMock()
+        gone.get_attribute.side_effect = TimeoutError('gone')
+        good = MagicMock()
+        good.get_attribute.return_value = '*'
+        page.locator.return_value.count.return_value = 2
+        page.locator.return_value.nth.side_effect = lambda i: [gone, good][i]
+        self.assertTrue(task.wa_attach_document(page, 'x.pdf'))
+        good.set_input_files.assert_called_once_with('x.pdf')
+
     def test_pdf_still_uses_a_document_input_when_present(self):
         task = self._attach_page(self.PHOTOS + '<input type="file" accept="*">')
         self.assertTrue(task.wa_send_file(self.page, self.PDF, 'a.pdf'))

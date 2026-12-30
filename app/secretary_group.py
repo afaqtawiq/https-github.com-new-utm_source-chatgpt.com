@@ -397,6 +397,27 @@ def recover_test_preflight(c):
     return bool(row)
 
 
+# Runner errors that can only happen BEFORE the send key/button. «تعذّر تأكيد» and «ما ظهر في القروب» are never here.
+NOT_SENT = ('Locator.get_attribute: Timeout', 'Locator.click: Timeout 8000ms',
+            'لم تُرسل رسالة', 'لم أضغط إرسال', 'لم تُكتب رسالة', 'واتساب ويب غير مسجّل الدخول',
+            'ما لقيت قروب', 'ما لقيت خانة إرفاق', 'ما أُرسل الكشف')
+
+
+def recover_unsent(c):
+    """30 Dec 2026: a post that stopped before sending was dropped for good. Requeue it, at most 3 times, only when the
+    task's last failed step proves nothing was sent."""
+    rows = c.execute("""UPDATE secretary_group_outbox o
+        SET state='pending', task_id=NULL, preflight_retries=o.preflight_retries+1
+        FROM runner_tasks t
+        WHERE o.task_id=t.id AND o.state='uncertain' AND o.preflight_retries<3 AND o.body<>%s
+          AND t.kind='wa_group_post' AND t.status='failed' AND t.finished_at>NOW()-INTERVAL '24 hours'
+          AND t.params_json::jsonb->>'purpose'=%s
+          AND (SELECT NOT s.ok AND s.text LIKE ANY(%s) FROM runner_steps s WHERE s.task_id=t.id ORDER BY s.id DESC LIMIT 1)
+        RETURNING o.id""", (TEST_NOTICE, PURPOSE, ['%' + x + '%' for x in NOT_SENT])).fetchall()
+    if rows:
+        print('SECRETARY_GROUP_UNSENT_REQUEUED', len(rows), flush=True)
+    return len(rows)
+
 
 UNCERTAIN_CONFIRMATION_ERROR = 'توقفت المهمة: كتبت الرسالة لكن تعذّر تأكيد ظهورها في القروب؛ تحقّق قبل إعادة الإرسال.'
 
@@ -523,9 +544,10 @@ def flush(limit=5):
                 break
             accept_owner_confirmed_test(c, jid)
             recover_test_preflight(c)
+            recover_unsent(c)
             bundle_stale(c)
             row = c.execute("""SELECT id,body,attachment_json FROM secretary_group_outbox WHERE state='pending'
-                ORDER BY (body=%s) DESC,id LIMIT 1 FOR UPDATE SKIP LOCKED""", (TEST_NOTICE,)).fetchone()
+                ORDER BY (body=%s) DESC,(attachment_json IS NOT NULL),id LIMIT 1 FOR UPDATE SKIP LOCKED""", (TEST_NOTICE,)).fetchone()
             if not row:
                 break
             if ANCHOR_RE.fullmatch(jid) and row['body'] != TEST_NOTICE and not test_posted(c):
