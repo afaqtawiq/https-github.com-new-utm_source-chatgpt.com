@@ -1922,7 +1922,16 @@ class Task:
                     m['file'] = path.name
                     got += 1
             except Exception as exc:  # one file that will not download never stops the others
-                self.step('تعذر تنزيل ملف من «' + group + '»: ' + type(exc).__name__, False)
+                # 30 Dec 2026: Mawaqid's new shipment documents failed with a bare «AttributeError» and nobody could
+                # tell why; the message and the failing line now go with it.
+                import traceback as _tb
+                where = ''
+                try:
+                    fr = _tb.extract_tb(exc.__traceback__)[-1]
+                    where = f' @{fr.name}:{fr.lineno}'
+                except Exception:
+                    pass
+                self.step('تعذر تنزيل ملف من «' + group + '»: ' + type(exc).__name__ + ': ' + str(exc)[:160] + where, False)
                 try:
                     page.keyboard.press('Escape')
                 except Exception:
