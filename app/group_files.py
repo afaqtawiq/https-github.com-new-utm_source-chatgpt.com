@@ -10,28 +10,80 @@ Owner, 15 Dec 2026 (to نورة): «في مجموعة مدى التطوير عل
    requester (office chat history + the owner's WhatsApp).
 """
 import json
+import re
 
 from app.storage import db
 
 KINDS = {'application/pdf', 'image/jpeg', 'image/png', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
 
 
-def start(group, request, key='finance', author='المدير', owner=None, chat=None):
+def file_key(name):
+    """A file name folded for matching: WhatsApp turns «No.» into «No_», drops or adds spaces, keeps or loses the extension."""
+    base = re.sub(r'\.(pdf|xlsx?|csv|docx?|jpe?g|png)$', '', str(name or '').strip(), flags=re.I)
+    return re.sub(r'[^0-9a-z\u0600-\u06ff]', '', base.casefold())
+
+
+def wanted_files(files):
+    """The file names the requester named (list or text with one name per line / comma), cleaned and bounded."""
+    if isinstance(files, str):
+        files = re.split(r'[\n،,؛;]+', files)
+    out = []
+    for f in files or []:
+        f = ' '.join(str(f or '').split())[:120]
+        if len(file_key(f)) >= 4 and f not in out:
+            out.append(f)
+    return out[:10]
+
+
+def matches(name, wanted):
+    """True when the downloaded file `name` is the named file `wanted` (folded equality, or one contains the other)."""
+    a, b = file_key(name), file_key(wanted)
+    if not a or not b:
+        return False
+    return a == b or (min(len(a), len(b)) >= 8 and (a in b or b in a))
+
+
+def _pending(group, files):
+    """An open collection of the same group (and same named files) started in the last 30 minutes: (task_id, status)."""
+    with db() as c:
+        rows = c.execute('''SELECT id, status, params_json FROM runner_tasks WHERE kind='wa_group_read' AND status IN ('queued','running')
+            AND created_at > NOW() - INTERVAL '30 minutes' ORDER BY id DESC LIMIT 20''').fetchall()
+    for r in rows:
+        try:
+            p = json.loads(r['params_json'] or '{}')
+        except Exception:
+            continue
+        if p.get('collect') and p.get('groups') == [group] and sorted(p.get('files') or []) == sorted(files):
+            return r['id'], r['status']
+    return None, None
+
+
+def start(group, request, key='finance', author='المدير', owner=None, chat=None, files=None):
     from app import agent_runner
     group = ' '.join(str(group or '').split())[:60]
     if len(group) < 3:
         return 'اكتب اسم القروب كما يظهر في واتساب، مثل: مدى التطوير.'
-    tid, error = agent_runner.create_task('wa_group_read', {'groups': [group], 'collect': True}, str(author or 'تلقائي')[:80])
+    files = wanted_files(files)
+    # Lama, 27 Dec 2026: the same request was called 9 times — each call queued a new read and answered only «جاري الفتح».
+    tid, status = _pending(group, files)
+    if tid:
+        return (f'⏳ نفس الطلب شغال الآن على جهاز العمل (مهمة #{tid} — ' + ('في الانتظار' if status == 'queued' else 'قيد التنفيذ') +
+                '). لا تكرر الطلب: أول ما يخلص يوصلك الرد هنا وعلى واتساب، ولو فشل يوصلك السبب.')
+    params = {'groups': [group], 'collect': True}
+    if files:
+        params['files'] = files
+    tid, error = agent_runner.create_task('wa_group_read', params, str(author or 'تلقائي')[:80])
     if not tid:
         return 'تعذر: ' + str(error)
     resume = {'key': key, 'text': str(request or '')[:1500], 'author': str(author or '')[:80],
-              'owner': owner, 'chat': list(chat) if chat else None}
+              'owner': owner, 'chat': list(chat) if chat else None, 'files': files}
     with db() as c:  # who asked and what to finish stays on the server (the work computer gets only the group name)
         c.execute('''CREATE TABLE IF NOT EXISTS group_file_requests(task_id BIGINT PRIMARY KEY, resume_json TEXT NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())''')
         c.execute('INSERT INTO group_file_requests(task_id,resume_json) VALUES(%s,%s)', (tid, json.dumps(resume, ensure_ascii=False)))
-    return (f'📥 جهاز العمل يفتح الآن «{group}» في واتساب الوكيل ويقرأ آخر رسائله ويجمع ملفاته — قراءة فقط '
-            f'بدون كتابة في القروب (مهمة #{tid}). أول ما توصل الملفات أكمل طلبك وأرد عليك هنا وعلى واتساب.')
+    named = ('، ويبحث بالاسم عن: ' + '، '.join(f'«{f}»' for f in files)) if files else ' ويجمع ملفاته'
+    return (f'📥 جهاز العمل يفتح الآن «{group}» في واتساب الوكيل ويقرأ آخر رسائله{named} — قراءة فقط '
+            f'بدون كتابة في القروب (مهمة #{tid}). أول ما توصل الملفات أكمل طلبك وأرد عليك هنا وعلى واتساب. لا تكرر الطلب.')
 
 
 def _messages(raw, group, limit=40):
@@ -71,7 +123,11 @@ def after(tid):
     resume = json.loads(ask['resume_json']) if ask else {}
     group = (params.get('groups') or [''])[0]
     owner = resume.get('owner')
-    names, source_ids = [], []
+    wanted = wanted_files(resume.get('files') or params.get('files'))
+    names, source_ids, other = [], [], []
+    if wanted:  # Lama, 27 Dec 2026: named files only — never finish the request with other files of the group
+        other = [f['name'] for f in files if not any(matches(f['name'], w) for w in wanted)]
+        files = [f for f in files if any(matches(f['name'], w) for w in wanted)]
     for f in files:
         if f['mime'] in KINDS and owner:
             doc_id = staff_documents.save(owner, f['name'], f['mime'], bytes(f['data']), **({'preserve': True} if resume.get('key') == 'archive' else {}))
@@ -82,7 +138,13 @@ def after(tid):
                     client_documents.stage(staff_documents.by_id(doc_id))
                     source_ids.append(doc_id)
     chat_text = _messages(raw, group)
-    if not names and not chat_text:
+    missing = [w for w in wanted if not any(matches(n, w) for n in names)]
+    if wanted and not names:
+        reply = (f'⚠️ ما لقيت في قروب «{group}» الملفات المطلوبة بالاسم: ' + '، '.join(f'«{w}»' for w in wanted) +
+                 '. ما اعتمدت أي ملف آخر من القروب' + (f' (وصلت ملفات بأسماء مختلفة: {"، ".join(other[:5])})' if other else '') +
+                 '. غالبًا الملفات أقدم من آخر رسائل القروب أو اسمها في واتساب مختلف — أعد توجيهها للقروب أو أرسلها هنا مباشرة.')
+        virtual_office.log(resume.get('key') or 'finance', 'المنصة', resume.get('author') or '', '📥 ' + group, reply)
+    elif not names and not chat_text:
         reply = (f'⚠️ ما لقيت ملفات أقدر أنزلها من قروب «{group}» في آخر رسائله. تأكد أن القروب مفتوح في واتساب الوكيل على جهاز '
                  'العمل، أو أرسل لي الملفات هنا مباشرة.')
         virtual_office.log(resume.get('key') or 'finance', 'المنصة', resume.get('author') or '', '📥 ' + group, reply)
@@ -95,6 +157,9 @@ def after(tid):
         elif names:
             prompt += (f'\n\n[جمع جهاز العمل من «{group}» هذه الملفات وحفظها كأنك أرسلتها الآن: ' + '، '.join(names) +
                        '. اقرأها بـ ask_document (name = اسم الملف) وdocuments_total.]')
+        if missing:
+            prompt += ('\n[لم توجد في القروب هذه الملفات المطلوبة بالاسم: ' + '، '.join(missing) +
+                       ' — اذكر ذلك صراحة ولا تستبدلها بملف آخر.]')
         prompt += '\n[نفّذ الطلب كاملًا بما وصلك: لخص المطلوب والمتابعات، وسجل ما يخص قسمك. لا ترسل شيئًا لأي عميل.]'
         chat = tuple(resume['chat']) if resume.get('chat') else None
         archive_args = {'source_ids': tuple(source_ids)} if resume.get('key') == 'archive' else {}

@@ -437,6 +437,7 @@ def create_task(kind, params, actor=''):
         collect = bool(params.get('collect'))
         unread = bool(params.get('unread'))
         voice = [str(g)[:60] for g in (params.get('voice_groups') or []) if str(g).strip()][:3]
+        raw_files = params.get('files') if isinstance(params.get('files'), list) else []
         params = {'groups': [str(g)[:60] for g in (params.get('groups') or []) if str(g).strip()][:6]}
         if anchor and actor == 'متابعة تلقائية سكرتارية' and re.fullmatch(r'anchor:[0-9a-f]{64}:[0-9a-f]{64}', anchor):
             params['expected_group_anchor'] = anchor
@@ -444,6 +445,9 @@ def create_task(kind, params, actor=''):
             params['voice_groups'] = voice
         if collect:  # a department asked for the group's files (group_files)
             params['collect'] = True
+            names = [re.sub(r'[\x00-\x1f]', '', ' '.join(str(f).split()))[:120] for f in (raw_files or []) if str(f).strip()][:10]
+            if names:  # named files only (Lama, 27 Dec 2026)
+                params['files'] = names
         if unread:  # every 5 min: the work computer reads the groups with unread messages (wa_follow)
             params['unread'] = True
             params['docs'] = True  # and downloads their documents for the departments (owner, 16 Dec 2026)
