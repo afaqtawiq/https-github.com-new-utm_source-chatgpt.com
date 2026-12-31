@@ -31,7 +31,7 @@ ALIASES = {'requested': ('طلب الإذن',), 'invoice': ('فاتورة', 'ا�
            'linked': ('ربط', 'الربط', 'مربوط', 'انربط'), 'returned': ('إعادة', 'اعادة', 'إرجاع', 'ارجاع'),
            'closed': ('تقفيل', 'إقفال', 'اقفال')}
 OUT_OF_PORT = ('trucking', 'delivered', 'returned')  # the box left the port, so its D/O was linked
-SLOTS = (9, 14, 18)  # morning, afternoon and the evening report (owner, 31 Dec 2026)
+SLOTS = (9, 12, 15, 18)  # four rounds a day (owner, 31 Dec 2026: «٤ تذكيرات في اليوم»)
 LOOKBACK_DAYS = 45
 
 
@@ -243,6 +243,19 @@ def reminder(row, done):
     return subject, body
 
 
+REMIND_GAP_HOURS = 2.5  # one reminder per round (4 a day), never two in the same round
+
+
+def _sent_within(step, hours):
+    try:
+        at = dt.datetime.fromisoformat(step.get('at'))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=RIYADH)
+    except (TypeError, ValueError):
+        return False
+    return (dt.datetime.now(RIYADH) - at).total_seconds() < hours * 3600
+
+
 def _reminder_line(row, done):
     """«نفذ» code for the reminder; the line's own last request comes first when it asked for something."""
     from app import line_replies, shipment_workflow as sw
@@ -259,8 +272,8 @@ def _reminder_line(row, done):
     if old.get('status') == 'prepared' and sw._fresh(old):
         out.append(f"   تذكير الوكيل مجهّز: نفذ {old.get('code')}")
         return out
-    if old.get('status') == 'sent' and sw._fresh(old):
-        out.append('   أُرسل تذكير للوكيل خلال آخر 20 ساعة — ننتظر الرد')
+    if old.get('status') == 'sent' and _sent_within(old, REMIND_GAP_HOURS):
+        out.append('   أُرسل تذكير للوكيل في الجولة السابقة — ننتظر الرد')
         return out
     contact = sw.line_contact(row)
     if not contact:
@@ -329,7 +342,7 @@ def tick(now=None):
 
 
 CHECKED = ('requested', 'invoice', 'paid', 'linked')  # links the FASAH proof can settle
-CHECK_SLOTS = (8, 13, 17)  # 30–60 min before the 9:00 / 14:00 / 18:00 digests, so the digest shows a fresh proof
+CHECK_SLOTS = (8, 11, 14, 17)  # 30–60 min before each round, so the digest shows a fresh proof
 CHECK_ACTOR = 'متابعة تلقائية سلطان'
 
 
