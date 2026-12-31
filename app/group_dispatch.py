@@ -251,6 +251,12 @@ def dispatch(burst):
     from app import office_inbox
     keys = office_inbox.dispatch_departments(key, False, text, docs)
     opened = office_inbox.open_files(docs, text) if 'containers' in keys and office_inbox.shipping_docs(docs) else []
+    if office_inbox.shipping_docs(docs):
+        try:
+            from app import office_autopilot
+            office_autopilot.ack(group, docs)  # owner 31 Dec 2026: the customer hears at once that the office has it
+        except Exception as exc:
+            print('OFFICE_GROUP_ACK_FAILED', type(exc).__name__, str(exc)[:120], flush=True)
     answered = all(m['answered_at'] is not None for m in burst)
     notes = []
     for k in keys:
@@ -262,7 +268,7 @@ def dispatch(burst):
                    + (('\nملف الشحنة فُتح/حُدّث: ' + '، '.join(b for b in opened if b)) if any(opened) else '')
                    + (('\nما قرأته من المستندات:\n' + json.dumps(docs, ensure_ascii=False)[:3500]) if docs else '')
                    + '\n\nالمطلوب منك: ' + ask
-                   + '\nلا ترسل أي شيء في القروب؛ أي رسالة لطرف خارجي تُجهّز برمز «نفذ» للمالك. ردك يصل للمالك عن طريق المدير.')
+                   + '\nلا ترسل في القروب بنفسك (تأكيد الاستلام للعميل يرسله المكتب). طلبات الخط الملاحي والناقل تُرسل فورًا بموافقة المالك الدائمة؛ غيرها برمز «نفذ». ردك يصل للمالك عن طريق المدير.')
         try:
             reply = virtual_office.ask(k, request, 'هند مديرة المكتب (متابعة القروبات)', manager=True, channel='قروب',
                                        chat=virtual_office.owner_chat())
