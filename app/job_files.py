@@ -448,7 +448,15 @@ def close(hint, actor_id, make_code):
     send = (f'\nلإرسال المطالبة PDF في قروب {job["customer"]} اكتب: نفذ {code}' if code and len(str(code)) <= 8
             else '\n' + str(code))
     closed = dict(job, finance_id=doc_id)
-    return ('🔒 أُقفلت الفاتورة وسُجّلت مطالبة واحدة مسودة في المالية.\n' + _lines(job, items).replace('فاتورة مفتوحة', 'مطالبة مقفلة', 1) + '\n' + _closed_links(closed) + send)
+    zatca = ''
+    try:  # owner, 29 Dec 2026: the tax invoice is cleared by ZATCA before it reaches the customer
+        from app import zatca_office
+        if zatca_office.live():
+            ok, msg = zatca_office.clear_job(closed, items)
+            zatca = '\n' + ('🧾 ' if ok else '⚠️ ') + msg
+    except Exception as exc:
+        zatca = '\n⚠️ تعذر اعتماد الفاتورة من الهيئة الآن (' + type(exc).__name__ + ') — لن تُرسل للعميل قبل اعتمادها.'
+    return ('🔒 أُقفلت الفاتورة وسُجّلت مطالبة واحدة مسودة في المالية.\n' + _lines(job, items).replace('فاتورة مفتوحة', 'مطالبة مقفلة', 1) + '\n' + _closed_links(closed) + zatca + send)
 
 
 LOGO = __import__('pathlib').Path(__file__).resolve().parent / 'assets' / 'afaq-logo-official.png'
@@ -523,6 +531,14 @@ def pdf(job, items):
     vat_no = str(profile.get('vat_number') or '').strip() or COMPANY_VAT
     number = f"AFT-{int(job['id']):05d}"
     qr_text = zatca_qr(COMPANY['ar'], vat_no, now.astimezone(riyadh), t['total'], t['vat'])
+    zatca_cleared = False
+    try:  # the QR ZATCA stamped on the cleared invoice (phase 2) replaces the phase-1 QR
+        from app import zatca_office
+        stamped = zatca_office.qr_for_pdf(job['id'])
+        if stamped:
+            qr_text, zatca_cleared = stamped, True
+    except Exception:
+        pass
 
     def header():
         p.setFillColor(petrol)
@@ -540,6 +556,8 @@ def pdf(job, items):
         p.setFillColor(muted)
         p.setFont(font, 8)
         info = list(COMPANY['lines']) + ([f'الرقم الضريبي {vat_no}'] if vat_no else [])
+        if zatca_cleared:
+            info.append('فاتورة ضريبية معتمدة من هيئة الزكاة والضريبة والجمارك')
         for k, text in enumerate(info):
             p.drawRightString(W - m, H - 76 - k * 12, ar(text))
         from reportlab.graphics import renderPDF
@@ -608,6 +626,12 @@ def pdf(job, items):
     p.setFont(title_face, fit(cust, title_face, 13.5, (W - 2 * m) / 2 - 20))
     p.drawRightString(W - m - 14, y - 32, cust)
     buyer_vat = re.search(r'(?<!\d)3\d{13}3(?!\d)', str(job.get('note') or ''))
+    if not buyer_vat:  # the customer's data kept for the ZATCA tax invoice (29 Dec 2026)
+        try:
+            from app import zatca_office
+            buyer_vat = re.search(r'3\d{13}3', str((zatca_office.customer(job['customer']) or {}).get('vat') or ''))
+        except Exception:
+            buyer_vat = None
     if buyer_vat:  # B2B tax invoice: the buyer's VAT number (Mada certificate, 24 Dec 2026)
         p.setFillColor(muted)
         p.setFont(font, 8)
@@ -774,6 +798,14 @@ def execute_send(action):
             return 'المطالبة غير موجودة.'
         items = _items(c, job['id'])
         docs = attachments(c, job['id'])
+    try:
+        from app import zatca_office
+        if zatca_office.live() and not zatca_office.cleared(job['id']):
+            ok, msg = zatca_office.clear_job(dict(job), items)
+            if not ok:
+                return '⛔ لم تُرسل المطالبة: الفاتورة غير معتمدة من الهيئة بعد. ' + msg
+    except Exception as exc:
+        return '⛔ لم تُرسل المطالبة: تعذر التحقق من اعتمادها من الهيئة (' + type(exc).__name__ + ').'
     content = merged(pdf(job, items), docs)
     caption = f"مطالبة شحنة {job['customer']}" + (f" — {job['ref']}" if job['ref'] else '') + f" — الإجمالي {Decimal(job['total'] or '0'):,.2f} ريال"
     out = customer_groups.deliver_pdf([job['customer']], content, f"Afaq-Twiq-Tax-Invoice-AFT-{int(job['id']):05d}.pdf", caption, str(job['id']), 'المطالبة')
