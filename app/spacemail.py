@@ -5,6 +5,8 @@ import email.policy
 import hashlib
 import imaplib
 import os
+import re
+import datetime as dt
 import smtplib
 import ssl
 from contextlib import suppress
@@ -265,11 +267,120 @@ def sync(uid):
             line_mail.alert(sender, subject, body[:4000])  # shipping-line mail goes to the owner at once (5 Dec 2026)
         from app.official_sales import ingest
         ingest(uid)
+        try:
+            sync_trusted_spam(client, uid)
+        except Exception as exc:
+            print('SPACEMAIL_SPAM_SYNC_FAILED', type(exc).__name__, str(exc)[:120], flush=True)
         with db() as c:
             c.execute('UPDATE spacemail_connections SET synced_at=%s,sync_error=NULL WHERE user_id=%s', (utcnow(),uid))
     finally:
         with suppress(Exception):
             client.logout()
+
+
+# Shipping lines, ports and government senders that the mailbox filter wrongly puts in Spam (owner, 31 Dec 2026:
+# Hapag-Lloyd's empty-return approval for TEMU8961695 sat in Spam 15 minutes while the truck waited at the depot).
+TRUSTED_SPAM = re.compile(r'@(?:[\w.-]+\.)?(?:hlag\.com|hapag-lloyd\.com|fasah\.sa|zatca\.gov\.sa|dpworld\.com|dpworldsa\.com|'
+                          r'rsgt\.com|trident-freight\.com|odexglobal\.com|inqlha\.com|mawani\.gov\.sa|saber\.sa)(?![\w.-])', re.I)
+
+
+def spam_folder(client):
+    """The mailbox's Junk folder name, or None."""
+    status, data = client.list()
+    if status != 'OK':
+        return None
+    found = None
+    for raw in data or []:
+        line = raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)
+        m = re.match(r'\((?P<flags>[^)]*)\)\s+(?:"[^"]*"|NIL)\s+(?P<name>.+)$', line)
+        if not m:
+            continue
+        name = m.group('name').strip().strip('"')
+        leaf = re.split(r'[./]', name)[-1].lower()
+        if '\\junk' in m.group('flags').lower():
+            return name
+        if leaf in ('spam', 'junk') and not found:
+            found = name
+    return found
+
+
+def _recent(msg, days=3):
+    from email.utils import parsedate_to_datetime
+    try:
+        when = parsedate_to_datetime(str(msg.get('Date', '')))
+        return (dt.datetime.now(dt.timezone.utc) - when.astimezone(dt.timezone.utc)).days < days
+    except Exception:
+        return False
+
+
+def sync_trusted_spam(client, uid):
+    """Import Spam-folder mail from trusted senders only, never auto-answered, and alert like any line email.
+    Stored under a folder-tagged uidvalidity so INBOX housekeeping (moving to folders) never touches it."""
+    folder = spam_folder(client)
+    if not folder:
+        return 0
+    status, _ = client.select(f'"{folder}"', readonly=True)
+    if status != 'OK':
+        return 0
+    validity = (client.response('UIDVALIDITY')[1] or [b''])[0]
+    if not validity:
+        return 0
+    tag = 'spam#' + validity.decode('ascii')
+    status, data = client.uid('search', None, 'ALL')
+    if status != 'OK':
+        return 0
+    ids = [int(v) for v in (data[0] or b'').split()]
+    with db() as c:
+        c.execute('''CREATE TABLE IF NOT EXISTS spacemail_spam_scan(user_id BIGINT NOT NULL, tag TEXT NOT NULL,
+            last_uid BIGINT NOT NULL, PRIMARY KEY(user_id, tag))''')
+        row = c.execute('SELECT last_uid FROM spacemail_spam_scan WHERE user_id=%s AND tag=%s', (uid, tag)).fetchone()
+    last = row['last_uid'] if row else None
+    pending = [i for i in ids if i > last][:60] if last is not None else ids[-40:]
+    from app.mail_content import extract_content
+    from app.mail_threads import headers
+    from app import shipment_activity, line_mail
+    imported = 0
+    for uidnum in pending:
+        status, parts = client.uid('fetch', str(uidnum), '(BODY.PEEK[HEADER.FIELDS (FROM)])')
+        head = next((p[1] for p in parts if isinstance(p, tuple) and isinstance(p[1], bytes)), b'') if status == 'OK' else b''
+        if not TRUSTED_SPAM.search(head.decode('utf-8', 'replace')):
+            continue
+        status, parts = client.uid('fetch', str(uidnum), '(BODY.PEEK[]<0.262144>)')
+        payload = next((p[1] for p in parts if isinstance(p, tuple) and isinstance(p[1], bytes)), None) if status == 'OK' else None
+        if payload is None:
+            continue
+        msg = message_from_bytes(payload, policy=email.policy.default)
+        sender = str(msg.get('From', ''))
+        if not TRUSTED_SPAM.search(sender):
+            continue
+        identity = headers(msg, ADDRESS)
+        content = extract_content(msg)
+        with db() as c:
+            stored = c.execute('''INSERT INTO spacemail_inbox(user_id,uidvalidity,uid,message_id,sender,subject,body,received,imported_at,
+                reply_address,in_reply_to,message_references,sender_address,manual_reply_address,duplicate_of,
+                body_format,notice_kind,notice_recipient,notice_message_id,content_version)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s,NULL,
+                  (SELECT id FROM spacemail_inbox WHERE user_id=%s AND BTRIM(message_id)=%s AND %s<>'' ORDER BY id LIMIT 1),
+                  %s,%s,%s,%s,1)
+                ON CONFLICT(user_id,uidvalidity,uid) DO NOTHING RETURNING id, duplicate_of''',
+                (uid, tag, uidnum, identity['message_id'] or str(msg.get('Message-ID', ''))[:500], sender[:500],
+                 str(msg.get('Subject', ''))[:1000], content['body'], str(msg.get('Date', ''))[:200], utcnow(),
+                 identity['in_reply_to'], identity['message_references'], identity['sender_address'],
+                 uid, identity['message_id'] or '', identity['message_id'] or '',
+                 content['body_format'], content['notice_kind'], content['notice_recipient'], content['notice_message_id'])).fetchone()
+        if not stored:
+            continue
+        imported += 1
+        print('SPACEMAIL_SPAM_TRUSTED', sender[:80], str(msg.get('Subject', ''))[:80], flush=True)
+        if stored['duplicate_of'] is None and _recent(msg):
+            shipment_activity.mail_in(sender, str(msg.get('Subject', '')), (content['body'] or '')[:4000])
+            line_mail.alert(sender, str(msg.get('Subject', '')), (content['body'] or '')[:4000])
+    if pending:
+        with db() as c:
+            c.execute('''INSERT INTO spacemail_spam_scan(user_id,tag,last_uid) VALUES(%s,%s,%s)
+                ON CONFLICT(user_id,tag) DO UPDATE SET last_uid=GREATEST(spacemail_spam_scan.last_uid,excluded.last_uid)''',
+                (uid, tag, max(pending)))
+    return imported
 
 
 async def form(request, session):
