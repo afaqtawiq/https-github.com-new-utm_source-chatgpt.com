@@ -115,6 +115,7 @@ def test_filing(env, monkeypatch):
         card = row('آفاق طويق', 'commercial_registration', b'%PDF bank card')
         lic = row('مدى التطوير', 'customs_license', b'%PDF licence', '1449-07-09')
         ours = row('آفاق طويق', 'customs_license', b'%PDF licence', '1449-07-09')
+        row('آفاق طويق', 'national_address', b'%PDF address', '2020-01-01')
         racket = row('آفاق طويق', 'other', b'%PDF racket')
     a = sd.save('office:1', '', '', b'%PDF declaration')
     b = sd.save('966500000001', '', '', b'%PDF greeting')
@@ -126,6 +127,7 @@ def test_filing(env, monkeypatch):
     assert web.post('/office/documents/file', json={'items': [{}]}).status_code == 403
     before = web.get('/office/documents').text
     assert 'ينتهي 1449-07-09 هـ' in before and '<b class="bad">' not in before
+    assert 'العنوان الوطني — آفاق طويق' in before and '2020-01-01' not in before + cd.list_text('آفاق طويق')
     out = web.post('/office/documents/file', headers={'x-csrf-token': 'tok'}, json={'items': [
         {'place': 'inbox', 'id': a, 'to': 'shipment', 'bill': 'HLCU1', 'title': 'بيان جمركي'},
         {'place': 'inbox', 'id': b, 'to': 'skip'},
@@ -144,4 +146,4 @@ def test_filing(env, monkeypatch):
     assert licence['id'] == ours and licence['verified'] and str(licence['expires_on']) == '2027-12-08'
     assert 'مدى' not in cd.list_text() and 'السجل التجاري' in cd.list_text('آفاق طويق').split('ناقص')[1]
     with db() as c:
-        assert c.execute('SELECT COUNT(*) n FROM client_documents').fetchone()['n'] == 5 and len(ids(db)) == 3
+        assert c.execute('SELECT COUNT(*) n FROM client_documents').fetchone()['n'] == 6 and len(ids(db)) == 3

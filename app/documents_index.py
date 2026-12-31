@@ -94,9 +94,12 @@ def _groups(groups):
 
 
 def render(archive, shipments, inbox, csrf=''):
+    from app.client_documents import NO_EXPIRY
     today = utcnow().date()
     companies, bills, loose, expired = {}, {}, [], 0
     for r in archive:
+        if r['title'] in NO_EXPIRY:
+            r = dict(r, expires_on=None)
         number = re.search(r'الرقم:\s*([^|]+)', r['note'] or '')
         number = number[1].strip() if number and number[1].strip() != '-' else ''
         hijri = bool(r['expires_on'] and r['expires_on'].year < 1900)  # an old copy stored with its Hijri date as written

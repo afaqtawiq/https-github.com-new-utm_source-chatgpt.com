@@ -49,6 +49,8 @@ TYPES = (
     ('bank_letter', 'خطاب بنكي/آيبان', r'بنك|ايبان|آيبان|iban'),
 )
 LABEL = {k: v for k, v, _ in TYPES}
+# Owner, 31 Dec 2026: «العنوان الوطني تاريخه غير مهم مطلقًا إلا إذا تغير موقع الشركة» — its printed date is never shown as an expiry.
+NO_EXPIRY = {LABEL['national_address']}
 # Bound by the server, never inferred from file names or conversation history.
 SOURCE_IDS = contextvars.ContextVar('archive_source_ids', default=())
 
@@ -286,6 +288,10 @@ def save(owner, company=None, doc_type=None, name=None, expires=None, note='', a
     return f'📁 {status} «{title}» لـ{company} — رقم الأرشيف {aid}، رقم الاستلام {row["id"]}.\n{info}\n/office/docs/{aid}'
 
 
+def _note(r):
+    return re.sub(r'\s*\|\s*(الإصدار|الانتهاء):[^|]*', '', r['note']) if r['title'] in NO_EXPIRY else r['note']
+
+
 def list_text(company=None):
     init()
     with db() as c:
@@ -298,8 +304,8 @@ def list_text(company=None):
                 ORDER BY d.doc_type, d.title, verified DESC, d.id DESC''', (same['company_key'],)).fetchall()
             lines = [f'📁 مستندات {same["company"]}:']
             for r in rows:
-                exp = f' — ينتهي {r["expires_on"]}' if r['expires_on'] else ''
-                lines.append(f'• {r["title"]} (رقم {r["id"]}){exp}' + ('' if r['verified'] else ' — نسخة سابقة غير متحقق منها') + (f'\n   {r["note"]}' if r['note'] and 'النوع' in r['note'] else ''))
+                exp = f' — ينتهي {r["expires_on"]}' if r['expires_on'] and r['title'] not in NO_EXPIRY else ''
+                lines.append(f'• {r["title"]} (رقم {r["id"]}){exp}' + ('' if r['verified'] else ' — نسخة سابقة غير متحقق منها') + (f'\n   {_note(r)}' if r['note'] and 'النوع' in r['note'] else ''))
             have = {r['title'] for r in rows if r['verified']}
             ours = bool(re.search(r'افاق|آفاق|afaq', same['company'], re.I))  # Afaq's own file (owner, 15 Dec 2026)
             need = (('commercial_registration', 'vat_certificate', 'zakat_certificate', 'national_address', 'customs_license',
