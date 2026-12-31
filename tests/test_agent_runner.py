@@ -164,3 +164,12 @@ def test_a_short_silence_is_not_an_outage_and_queued_alert_is_unchanged():
 def test_a_claimed_task_can_be_reported_again():
     import inspect
     assert 'offline_alerted=FALSE' in inspect.getsource(ar.claim)
+
+
+def test_fresh_odex_task_runs_before_automatic_whatsapp_reads():
+    # 31 Dec 2026: the first ODeX invoice task never got a turn behind the always-queued follow reads.
+    import inspect
+    from app import agent_runner
+    src = inspect.getsource(agent_runner.claim)
+    odex = src.index("(kind IN ('odex_invoices') AND created_at>NOW()-INTERVAL '3 hours') DESC")
+    assert src.index("(kind='wa_group_post') DESC") < odex < src.index("(kind='wa_group_read' AND created_by")
