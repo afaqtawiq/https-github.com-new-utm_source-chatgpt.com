@@ -1263,11 +1263,15 @@ class Task:
         path.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
         return self.upload(path)
 
+    # Lama, 29 Dec 2026 (#12): a picture without caption in «Abid fast / Afaq twiq» kept the read on «جاري الفتح» — the
+    # fetch of a revoked/unfinished blob never settled and page.evaluate has no timeout. The fetch now gives up after 15 s.
     BLOB_JS = """async (id) => {
         const row = document.querySelector('#main [data-id="' + id + '"]');
         const img = row && Array.from(row.querySelectorAll('img[src^="blob:"]')).sort((a, b) => (b.naturalWidth || 0) - (a.naturalWidth || 0))[0];
         if (!img) return null;
-        const blob = await (await fetch(img.src)).blob();
+        const late = new Promise((_, no) => setTimeout(() => no(new Error('blob timeout')), 15000));
+        let blob;
+        try { blob = await Promise.race([fetch(img.src).then(r => r.blob()), late]); } catch (e) { return null; }
         const buf = new Uint8Array(await blob.arrayBuffer());
         let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
         return {type: blob.type, b64: btoa(bin)};
@@ -1888,6 +1892,48 @@ class Task:
                 return True
         raise ValueError('أرفقت الصوت لكن ما ظهر في القروب')
 
+    def wa_fetch_picture(self, page, row, mid):
+        """A picture message (with or without caption) as a file. Lama, 29 Dec 2026 (#12): a picture sent WITHOUT text was
+        still only a blurred preview (not downloaded in WhatsApp Web), so there was no blob to read and the read hung.
+        Now: press the picture's own download arrow first (read-only), wait up to 10 s for the full picture, take it from
+        its blob with a time limit, and if that still fails keep a clear screenshot of the picture so its content (amount,
+        reference, date) is never lost. Returns the saved path or None."""
+        import base64
+        import re as _re
+        stem = self.dir / ('wa-' + _re.sub(r'\W', '', mid)[-16:])
+        try:
+            arrow = row.locator('[data-icon="media-download"]').first
+            if arrow.count():
+                arrow.click(timeout=5000)
+                for _ in range(20):
+                    if row.locator('img[src^="blob:"]').count():
+                        break
+                    page.wait_for_timeout(500)
+        except Exception:
+            pass
+        try:
+            blob = page.evaluate(self.BLOB_JS, mid) if row.locator('img[src^="blob:"]').count() else None
+        except Exception:
+            blob = None
+        if blob and blob.get('b64'):
+            data = base64.b64decode(blob['b64'])
+            ext = '.jpg' if data.startswith(b'\xff\xd8\xff') else '.png' if data.startswith(b'\x89PNG') else ''
+            if ext and len(data) > 2000:  # a real JPEG/PNG picture (a WebP/placeholder blob falls back to the screenshot)
+                path = stem.with_suffix(ext)
+                path.write_bytes(data)
+                return path
+        try:  # last resort: what is visible of the picture in the chat, enough to read a receipt
+            img = row.locator('img').last
+            target = img if img.count() else row
+            data = target.screenshot(type='jpeg', quality=85, timeout=8000)
+            if data and len(data) > 2000:
+                path = stem.with_suffix('.jpg')
+                path.write_bytes(data)
+                return path
+        except Exception:
+            pass
+        return None
+
     def wa_collect_files(self, page, group, msgs, limit=15):
         """Owner, 15 Dec 2026 (to نورة): «في مجموعة مدى التطوير جمعي لي البيان الجمركي وفاتورة الوكيل والسداد». The files of
         the group's latest messages (PDF/Excel documents and pictures) are downloaded and sent to the server. Read-only: a
@@ -1915,13 +1961,11 @@ class Task:
                         continue
                     path.write_bytes(data)
                     page.keyboard.press('Escape')
-                elif row.locator('img[src^="blob:"]').count():
-                    blob = page.evaluate(self.BLOB_JS, mid)
-                    if not blob or not blob.get('b64'):
+                elif row.locator('img[src^="blob:"], img[src^="data:image"], [data-icon="media-download"]').count():
+                    path = self.wa_fetch_picture(page, row, mid)
+                    if not path:
+                        self.step('ما نزلت صورة من «' + group + '» (رسالة ' + mid[-8:] + ')', False)
                         continue
-                    ext = '.png' if 'png' in str(blob.get('type')) else '.jpg'
-                    path = self.dir / ('wa-' + _re.sub(r'\W', '', mid)[-16:] + ext)
-                    path.write_bytes(base64.b64decode(blob['b64']))
                 else:
                     continue
                 if self.upload(path):
