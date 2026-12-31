@@ -615,6 +615,8 @@ def claim(request: Request):
                      (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
                      (kind LIKE 'saber%%') DESC,
+                     -- 30 Dec 2026: a department's file collection (group_files) waited behind the automatic reads
+                     (kind='wa_group_read' AND params_json::jsonb->>'collect'='true') DESC,
                      (kind='wa_group_read' AND created_by='متابعة تلقائية سكرتارية') DESC,
                      (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
                          (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
