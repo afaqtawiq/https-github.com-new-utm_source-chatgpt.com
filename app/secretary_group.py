@@ -40,6 +40,22 @@ def is_target(name):
     return enabled() and fold(name) == fold(TITLE)
 
 
+NOTICE_MARK = re.compile(r'سكرتارية\s+[آا]فاق\s+طويق\s*[—-]\s*تنبيه\s+الإدارة|تنبيهات\s+تأخرت\s+بسبب\s+توقف\s+القروب')
+
+
+def is_notice(text):
+    """Request #21 (Hind, 30 Dec 2026): a platform notice posted in the secretariat group (several unrelated alerts in one
+    message) was read back as a member's request and handed whole to خالد (transport). A notice — even forwarded or
+    quoted — is the platform talking, never a work request for a department."""
+    value = str(text or '').lstrip('\u200e\u200f\u061c >*_').strip()
+    return bool(value.startswith(HEADER) or NOTICE_MARK.search(value[:400]))
+
+
+def is_secretariat_name(name):
+    """The secretariat group by name, enabled or not (its members' chat is management talk, not client requests)."""
+    return fold(name) == fold(TITLE)
+
+
 def group_id(message_id):
     m = ID_RE.fullmatch(str(message_id or ''))
     return m[1] if m else None
