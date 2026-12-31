@@ -1386,6 +1386,14 @@ def page(request: Request):
                     if d['enabled'] else '') + '</p>')
     body += ('<form method="post" action="/agent-runner/devices">' + csrf + '<input name="name" placeholder="اسم الجهاز" required>'
              '<button class="btn">إضافة جهاز وإنشاء رمز</button></form></div>')
+    try:  # request #29 (31 Dec 2026): when WhatsApp Web dropped and came back, without asking anyone
+        from app import wa_session
+        log = wa_session.history()
+    except Exception:
+        log = []
+    body += '<div class="card"><h2>سجل جلسة واتساب ويب (آخر 48 ساعة)</h2>' + (''.join(
+        f"<p>{'✅' if r['state'] == 'ok' else '⚠️'} {e(wa_session.at_text(dt.datetime.fromisoformat(r['at'])))} — "
+        f"{e('متصل' if r['state'] == 'ok' else r['detail'] or r['state'])}</p>" for r in log) or '<p class="muted">لا تغيّر مسجّل.</p>') + '</div>'
     body += ('<div class="card"><h2>مهمة جديدة (قراءة وتنزيل)</h2><form method="post" action="/agent-runner/tasks">' + csrf +
              '<select name="kind">' + ''.join(f'<option value="{k}">{e(v)}</option>' for k, v in KINDS.items() if k != 'fill_form') +
              '</select><select name="which"><option value="import">الاستيراد</option><option value="export">التصدير</option></select>'
