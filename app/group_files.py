@@ -13,7 +13,32 @@ import json
 
 from app.storage import db
 
-KINDS = {'application/pdf', 'image/jpeg', 'image/png', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
+import re
+
+KINDS = {'application/pdf', 'image/jpeg', 'image/png', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+         'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}
+FILE_NAME = re.compile(r'[^\s،,«»"()]+(?:[ ._\-][^\s،,«»"()]+){0,5}?\.(?:pdf|docx|xlsx|jpe?g|png)', re.I)
+
+
+def pending(group, minutes=20):
+    """30 Dec 2026 (هند: seven requests for the same Mawaqid group in a row, each answered «جاري الجمع»): a collection of
+    the same group still waiting or running is not started again; its task number is given instead."""
+    try:
+        with db() as c:
+            row = c.execute('''SELECT id FROM runner_tasks WHERE kind='wa_group_read' AND status IN ('queued','running')
+                AND created_at > NOW() - make_interval(mins => %s) AND params_json LIKE %s ORDER BY id DESC LIMIT 1''',
+                            (minutes, '%' + json.dumps(group, ensure_ascii=False)[1:-1] + '%')).fetchone()
+        return row['id'] if row else None
+    except Exception:
+        return None
+
+
+def missing(request, names):
+    """Files the request names that were not collected (so a different file is never read in their place)."""
+    got = {n.lower() for n in names}
+    wanted = list(dict.fromkeys(m.strip() for m in FILE_NAME.findall(str(request or ''))))
+    return [w for w in wanted if not any(w.lower() in g or g in w.lower() for g in got)
+            and not any(re.sub(r'[^\w.]', '_', w).lower() == g for g in got)]
 
 
 def start(group, request, key='finance', author='المدير', owner=None, chat=None):
@@ -21,6 +46,10 @@ def start(group, request, key='finance', author='المدير', owner=None, chat
     group = ' '.join(str(group or '').split())[:60]
     if len(group) < 3:
         return 'اكتب اسم القروب كما يظهر في واتساب، مثل: مدى التطوير.'
+    busy = pending(group)
+    if busy:
+        return (f'⏳ جمع ملفات «{group}» شغال الآن (مهمة #{busy}) — لا داعي لطلب جديد. أرد عليك بالنتيجة أول ما توصل الملفات؛ '
+                'وإذا ما وصلت خلال 20 دقيقة أبلغك بالسبب.')
     tid, error = agent_runner.create_task('wa_group_read', {'groups': [group], 'collect': True}, str(author or 'تلقائي')[:80])
     if not tid:
         return 'تعذر: ' + str(error)
@@ -82,6 +111,7 @@ def after(tid):
                     client_documents.stage(staff_documents.by_id(doc_id))
                     source_ids.append(doc_id)
     chat_text = _messages(raw, group)
+    absent = missing(resume.get('text'), names)
     if not names and not chat_text:
         reply = (f'⚠️ ما لقيت ملفات أقدر أنزلها من قروب «{group}» في آخر رسائله. تأكد أن القروب مفتوح في واتساب الوكيل على جهاز '
                  'العمل، أو أرسل لي الملفات هنا مباشرة.')
@@ -95,6 +125,9 @@ def after(tid):
         elif names:
             prompt += (f'\n\n[جمع جهاز العمل من «{group}» هذه الملفات وحفظها كأنك أرسلتها الآن: ' + '، '.join(names) +
                        '. اقرأها بـ ask_document (name = اسم الملف) وdocuments_total.]')
+        if absent:
+            prompt += ('\n[لم يجمع جهاز العمل هذه الملفات المطلوبة: ' + '، '.join(absent) +
+                       '. لا تقرأ ملفًا آخر مكانها؛ قل بوضوح إنها لم تصل واطلب إرسالها مباشرة.]')
         prompt += '\n[نفّذ الطلب كاملًا بما وصلك: لخص المطلوب والمتابعات، وسجل ما يخص قسمك. لا ترسل شيئًا لأي عميل.]'
         chat = tuple(resume['chat']) if resume.get('chat') else None
         archive_args = {'source_ids': tuple(source_ids)} if resume.get('key') == 'archive' else {}

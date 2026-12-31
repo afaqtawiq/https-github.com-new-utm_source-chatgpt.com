@@ -63,7 +63,9 @@ KINDS = {
 }
 PORTAL_HOSTS = {'odex_invoices': ['online.odexglobal.com', 'odexglobal.com']}
 FILE_TYPES = {'application/pdf', 'text/csv', 'text/plain', 'image/png', 'image/jpeg',
-              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}  # Word, 30 Dec 2026 (group_files)
+_FASAH_LOGIN_ALERT = [0.0]  # last time the office was told FASAH waits for a sign-in (one alert per 15 minutes)
 STATUS_AR = {'queued': 'بالانتظار', 'running': 'قيد التنفيذ', 'stopping': 'جارٍ الإيقاف', 'stopped': 'أوقفت',
              'done': 'نجحت وتم التحقق ✅', 'failed': 'فشلت ❌'}
 STALE_MINUTES = 30
@@ -648,6 +650,34 @@ def control(tid: int, request: Request):
     return {'stop': task['status'] not in ('running',), 'approvals': {str(a['id']): a['status'] for a in approvals}}
 
 
+def fasah_login_alert(task, now=None):
+    """30 Dec 2026 (task #10371): FASAH asked for a sign-in and the task failed silently after its 10 minutes. The moment
+    the work computer reports the sign-in page, the office is told at once (one alert per 15 minutes), so someone signs in
+    on the work computer while the task still waits. Nothing is typed in FASAH from here: no password, no code."""
+    import time
+    now = time.time() if now is None else now
+    try:
+        params = json.loads(task.get('params_json') or '{}')
+    except Exception:
+        params = {}
+    if params.get('auto') or params.get('track') or now - _FASAH_LOGIN_ALERT[0] < 15 * 60:
+        return None  # automatic rounds wait one minute only; no alert for them
+    _FASAH_LOGIN_ALERT[0] = now
+    text = (f'🔐 فسح يطلب تسجيل الدخول الآن على جهاز العمل (مهمة #{task.get("id")}). سجّل دخولك بنفسك في نافذة فسح على الجهاز '
+            'خلال 10 دقائق ليكمل الفحص تلقائيًا — بعدها تفشل المهمة وتحتاج إعادة.')
+    import threading
+
+    def send():
+        try:
+            from app import owner_briefing
+            from app.transport_desk import run_async
+            run_async(lambda: owner_briefing.deliver(text, urgent=True), timeout=60)
+        except Exception as exc:
+            print('FASAH_LOGIN_ALERT', type(exc).__name__, str(exc)[:120], flush=True)
+    threading.Thread(target=send, daemon=True).start()
+    return text
+
+
 @router.post('/api/runner/tasks/{tid}/step')
 async def step(tid: int, request: Request):
     device = device_for(request)
@@ -669,6 +699,8 @@ async def step(tid: int, request: Request):
             url = ''  # login redirects may contain authorization parameters.
         c.execute('INSERT INTO runner_steps(task_id,ok,text,url,screenshot,created_at) VALUES(%s,%s,%s,%s,%s,%s)',
                   (tid, bool(body.get('ok', True)), str(body.get('text') or '')[:1000], url[:300] or None, data, utcnow()))
+    if task['kind'].startswith('fasah') and str(body.get('text') or '').startswith('فسح يطلب تسجيل الدخول'):
+        fasah_login_alert(task)
     if task['kind'].startswith('wa_'):  # 15 Dec 2026: WhatsApp Web steps in the log, to see where a read/post stops
         print('RUNNER_STEP', tid, task['kind'], 'ok' if body.get('ok', True) else 'FAIL', str(body.get('text') or '')[:160], flush=True)
     return {'stop': task['status'] != 'running'}

@@ -166,7 +166,7 @@ def verify(path):
     name = str(path).lower()
     if name.endswith('.pdf'):
         return data.startswith(b'%PDF') and b'%%EOF' in data[-2048:]
-    if name.endswith('.xlsx'):
+    if name.endswith(('.xlsx', '.docx')):
         import zipfile
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -191,7 +191,9 @@ def verify(path):
 
 
 MIME = {'.pdf': 'application/pdf', '.csv': 'text/csv', '.txt': 'text/plain', '.png': 'image/png', '.jpg': 'image/jpeg',
-        '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
+        '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        # 30 Dec 2026: «الشحنة رقم 4.docx» in the Mawaqid group was never collected — Word files are documents too.
+        '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}
 
 
 # ---------- task execution ----------
@@ -1084,6 +1086,29 @@ class Task:
       return out;
     }"""
 
+    def wa_retry_open(self, page, variants, pause=6):
+        """One more look for a group after the chat list settles (Escape, wait, search each spelling again)."""
+        try:
+            page.keyboard.press('Escape')
+            self.wait(page, pause)
+            for _ in range(10):
+                if page.locator('#pane-side').count():
+                    break
+                self.wait(page, 1.5)
+            for v in variants:
+                name = self.wa_open_chat(page, v)
+                if name:
+                    return name
+                self.wa_type_search(page, v)
+                self.wait(page, 3)
+                name = next((n for n in (self.wa_open_chat(page, w) for w in variants) if n), '')
+                if name:
+                    self.step('🔁 وجدت «' + name + '» في المحاولة الثانية')
+                    return name
+        except Exception:
+            pass
+        return ''
+
     def wa_open_chat(self, page, group):
         """Open the chat whose NAME holds «group» and return that name. Owner, 14 Dec 2026: the last-message preview
         («📒 أمجد — كشف حسابات الشدريسي…» in the owner's chat) also carries a title, so a preview match opened the wrong
@@ -1210,6 +1235,11 @@ class Task:
                 except Exception:  # one group that can't be found never stops the others
                     name = ''
             if not name:
+                # 30 Dec 2026 (task #10331): the exact name «ميناء جدة مكتب آفاق طويق للتخليص مواقيد» failed once with
+                # «ما لقيت أي قروب» and the same name worked at once on a retry — WhatsApp Web had not finished drawing
+                # the chat list. Wait for the list again and search once more before reporting a failure.
+                name = self.wa_retry_open(page, variants)
+            if not name:
                 self.step('ما لقيت قروب «' + group + '» في واتساب ويب', False)
                 continue
             msgs = page.evaluate(self.WA_READ_JS) or []
@@ -1237,7 +1267,7 @@ class Task:
                 except Exception:
                     pass
             if self.params.get('collect'):
-                self.wa_collect_files(page, name, msgs[-40:])
+                self.wa_collect_files(page, name, msgs[-60:])  # 30 Dec 2026: older files were missed at 40
             elif self.params.get('docs'):  # wa_follow: only the new messages' documents (owner, 16 Dec 2026)
                 self.wa_collect_files(page, name, msgs[-8:], limit=4)
             if any(v in name for v in (self.params.get('voice_groups') or [])):
@@ -1302,7 +1332,7 @@ class Task:
             if not downloads:
                 target = row.get_by_text(fname, exact=False).first
                 if not target.count():
-                    target = row.locator('[data-icon^="document"], [title$=".pdf"], [title$=".xlsx"]').first
+                    target = row.locator('[data-icon^="document"], [title$=".pdf"], [title$=".xlsx"], [title$=".docx"]').first
                 target.click(timeout=6000)
             for i in range(40):
                 if downloads:
@@ -1905,7 +1935,7 @@ class Task:
                     continue
                 row.scroll_into_view_if_needed(timeout=4000)
                 fname = next((ln.strip() for ln in str(m.get('text') or '').splitlines()
-                              if _re.search(r'\.(pdf|xlsx)$', ln.strip(), _re.I)), '')
+                              if _re.search(r'\.(pdf|xlsx|docx)$', ln.strip(), _re.I)), '')
                 if fname:
                     safe = _re.sub(r'[^\w.\-؀-ۿ ]', '_', fname)[:100]
                     path = self.dir / safe
