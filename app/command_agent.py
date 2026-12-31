@@ -25,6 +25,7 @@ from app import whatsapp_admin as admin
 MODEL = os.getenv('COMMAND_AGENT_MODEL') or os.getenv('COMMAND_AI_MODEL', 'claude-sonnet-5')
 CHAT = contextvars.ContextVar('afaq_command_chat', default=None)   # (sender, conversation_id)
 OFFICE = contextvars.ContextVar('afaq_office_department', default=None)  # virtual office: {'key','tools','system'}
+AUTO_SENT = contextvars.ContextVar('afaq_standing_sent', default=None)  # {token: result} sent under standing approval
 CONFIRM_PREFIX = '__agent_action__:'
 SECRET = re.compile(r'كلمة\s*(?:ال)?سر|كلمة\s*المرور|password|passcode|رمز\s*(?:ال)?تحقق|\bOTP\b|IBAN|ايبان|آيبان|\bSA\d{2}[0-9A-Z]{18,22}\b|\b(?:\d[ -]?){13,19}\b', re.I)
 
@@ -461,7 +462,56 @@ def _pending(c, action):
     token = secrets.token_hex(3).upper()
     c.execute('''INSERT INTO whatsapp_voice_pending(token,sender,conversation_id,command,expires_at)
         VALUES(%s,%s,%s,%s,NOW()+INTERVAL '15 minutes')''', (token, chat[0], chat[1], CONFIRM_PREFIX + json.dumps(action, ensure_ascii=False)))
+    if office:
+        _standing_send(c, token, action)
     return token
+
+
+def _standing_send(c, token, action):
+    """Owner, 31 Dec 2026: line requests/follow-ups and carrier requests go out at once (app/standing_approval.py).
+    The code is consumed so it cannot be sent twice; the tool's «نفذ CODE» line is replaced by the result."""
+    from app import standing_approval, office_mail
+    try:
+        reason = standing_approval.allowed(c, action)
+    except Exception as exc:
+        print('STANDING_CHECK', type(exc).__name__, str(exc)[:120], flush=True)
+        reason = ''
+    if not reason:
+        return False
+    try:
+        from app.virtual_office import DEPARTMENTS
+        person = DEPARTMENTS.get(action.get('dept') or '', {}).get('person', '')
+    except Exception:
+        person = ''
+    mail_token = office_mail.MAIL_FROM.set((action.get('dept') or '', person))
+    c.execute('SAVEPOINT standing_send')
+    try:
+        result = _execute_action(c, action, {'manager': True, 'name': 'موافقة دائمة من المالك'})
+        c.execute('DELETE FROM whatsapp_voice_pending WHERE token=%s', (token,))
+        c.execute('RELEASE SAVEPOINT standing_send')
+    except Exception as exc:
+        c.execute('ROLLBACK TO SAVEPOINT standing_send')
+        print('STANDING_SEND_FAILED', action.get('tool'), type(exc).__name__, str(exc)[:120], flush=True)
+        return False
+    finally:
+        office_mail.MAIL_FROM.reset(mail_token)
+    sent = AUTO_SENT.get()
+    if sent is None:
+        sent = {}
+        AUTO_SENT.set(sent)
+    sent[token] = f'✅ أُرسل الآن بموافقة المالك الدائمة ({reason}): {str(result)[:400]}'
+    print('STANDING_SENT', action.get('tool'), reason, str(result)[:100], flush=True)
+    return True
+
+
+def standing_rewrite(output):
+    """Replace «نفذ CODE» / «رمز التأكيد: CODE» for codes already sent under standing approval."""
+    sent = AUTO_SENT.get() or {}
+    text = str(output)
+    for token, note in sent.items():
+        if token in text:
+            text = re.sub(r'[^\n]*(?:نفذ|رمز(?: ال)?تأكيد:?|code)\s*' + token + r'[^\n]*', note, text)
+    return text
 
 
 def tool_search(c, a):
@@ -2682,6 +2732,7 @@ def run_agent(c, raw):
                     c.execute('SAVEPOINT command_agent_tool')
                     output = handler(c, args)
                     c.execute('RELEASE SAVEPOINT command_agent_tool')
+                    output = standing_rewrite(output)
                 except Exception as exc:
                     c.execute('ROLLBACK TO SAVEPOINT command_agent_tool')
                     output = 'تعذر تنفيذ الأداة: ' + type(exc).__name__
