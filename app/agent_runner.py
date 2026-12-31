@@ -615,6 +615,9 @@ def claim(request: Request):
                      (kind='wa_group_post') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
                      (kind LIKE 'saber%%') DESC,
+                     -- 31 Dec 2026: the first ODeX invoice task waited behind the endless WhatsApp follow reads; a portal
+                     -- task (one per round at most) now runs before the automatic reads while it is under 3 hours old.
+                     (kind IN ('odex_invoices') AND created_at>NOW()-INTERVAL '3 hours') DESC,
                      (kind='wa_group_read' AND created_by='متابعة تلقائية سكرتارية') DESC,
                      (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
                          (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
