@@ -67,11 +67,18 @@ def init():
             data BYTEA NOT NULL, sha256 TEXT NOT NULL, received_at TIMESTAMPTZ NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending', reason TEXT NOT NULL DEFAULT '',
             archive_id BIGINT)''')
+        # A person's review of one archived copy («ok») or of a file that is not a work document («skip»). Nothing is deleted.
+        c.execute('''CREATE TABLE IF NOT EXISTS document_reviews(place TEXT NOT NULL, ref TEXT NOT NULL, status TEXT NOT NULL,
+            reviewed_by TEXT NOT NULL DEFAULT '', reviewed_at TIMESTAMPTZ NOT NULL, PRIMARY KEY(place, ref))''')
         c.execute("""UPDATE client_documents SET doc_type='saber_certificate',
             title=REPLACE(title,'رخصة التخليص الجمركي','شهادة مطابقة سابر للإرسالية')
             WHERE doc_type='customs_license' AND (title||' '||note||' '||filename) ~ %s""", (SABER_NO.pattern,))
 
 
+# Shared by every reader of the archive (alias d = client_documents).
+VERIFIED = """(EXISTS(SELECT 1 FROM client_document_intake i WHERE i.archive_id=d.id AND i.status='archived')
+    OR EXISTS(SELECT 1 FROM document_reviews v WHERE v.place='archive' AND v.ref=d.id::text AND v.status='ok'))"""
+SHOWN = "NOT EXISTS(SELECT 1 FROM document_reviews v WHERE v.place='archive' AND v.ref=d.id::text AND v.status='skip')"
 SABER_NO = re.compile(r'[A-Z]{2}-[0-9]{2}-[0-9]{7}')
 
 
@@ -111,7 +118,7 @@ def _find_company(c, company):
     key = key_of(company)
     if not key:
         return None
-    rows = c.execute('SELECT DISTINCT company, company_key FROM client_documents').fetchall()
+    rows = c.execute(f'SELECT DISTINCT company, company_key FROM client_documents d WHERE {SHOWN}').fetchall()
     exact = [r for r in rows if r['company_key'] == key]
     if exact:
         return exact[0]
@@ -286,9 +293,9 @@ def list_text(company=None):
             same = _find_company(c, company)
             if not same:
                 return f'ما عندي مستندات محفوظة لـ«{company}». أرسل لي مستنداتهم وأحفظها.'
-            rows = c.execute('''SELECT DISTINCT ON (d.doc_type) d.id,d.company,d.title,d.filename,d.expires_on,d.note,d.created_at,
-                EXISTS(SELECT 1 FROM client_document_intake i WHERE i.archive_id=d.id AND i.status='archived') AS verified
-                FROM client_documents d WHERE d.company_key=%s ORDER BY d.doc_type, verified DESC, d.id DESC''', (same['company_key'],)).fetchall()
+            rows = c.execute(f'''SELECT DISTINCT ON (d.doc_type,d.title) d.id,d.company,d.title,d.filename,d.expires_on,d.note,d.created_at,
+                {VERIFIED} AS verified FROM client_documents d WHERE d.company_key=%s AND {SHOWN}
+                ORDER BY d.doc_type, d.title, verified DESC, d.id DESC''', (same['company_key'],)).fetchall()
             lines = [f'📁 مستندات {same["company"]}:']
             for r in rows:
                 exp = f' — ينتهي {r["expires_on"]}' if r['expires_on'] else ''
@@ -302,8 +309,8 @@ def list_text(company=None):
             if missing:
                 lines.append('ناقص أو غير متحقق منه: ' + '، '.join(missing))
             return '\n'.join(lines)
-        rows = c.execute('''SELECT company, COUNT(DISTINCT doc_type) n, MAX(created_at) last FROM client_documents
-            GROUP BY company ORDER BY company''').fetchall()
+        rows = c.execute(f'''SELECT company, COUNT(DISTINCT (doc_type,title)) n, MAX(created_at) last FROM client_documents d
+            WHERE {SHOWN} GROUP BY company ORDER BY company''').fetchall()
     if not rows:
         return 'الأرشيف فاضي للحين — أرسل لي مستندات الشركات المفوضة (سجل تجاري، ضريبي، عنوان وطني، تفويض) وأحفظها باسم كل شركة.'
     return '📁 أرشيف مستندات الشركات المفوضة:\n' + '\n'.join(f'• {r["company"]}: {r["n"]} نوع مستند' for r in rows)
@@ -316,10 +323,11 @@ def find(company, doc_type):
         if not same:
             return None
         kind = type_of(doc_type)
-        row = c.execute('''SELECT d.*,EXISTS(SELECT 1 FROM client_document_intake i WHERE i.archive_id=d.id AND i.status='archived') AS verified
-            FROM client_documents d WHERE d.company_key=%s AND (d.doc_type=%s OR d.title=%s)
-            ORDER BY verified DESC,d.id DESC LIMIT 1''',
-                        (same['company_key'], kind, str(doc_type or ''))).fetchone()
+        # «other» holds unrelated papers under one type, so there only the title itself is a match.
+        row = c.execute(f'''SELECT d.*,{VERIFIED} AS verified
+            FROM client_documents d WHERE d.company_key=%s AND ((d.doc_type=%s AND d.doc_type<>'other') OR d.title=%s) AND {SHOWN}
+            ORDER BY (d.title=%s) DESC,verified DESC,d.id DESC LIMIT 1''',
+                        (same['company_key'], kind, str(doc_type or ''), str(doc_type or ''))).fetchone()
     return dict(row) if row else None
 
 

@@ -2,8 +2,11 @@
 
 Documents live in three places: the company archive, the shipment files and the team inbox. This page shows them together,
 each under its company or bill of lading, with a readable Arabic name (type — owner — number) instead of the file name it
-arrived with, and lists apart the inbox files that are filed nowhere. Read-only: nothing is renamed, moved or deleted.
+arrived with, and lists apart the inbox files that are filed nowhere. The manager files or corrects documents through
+/office/documents/file: a copy goes under its company or shipment, a wrong label is corrected; no file is ever deleted.
 """
+import datetime as dt
+import hashlib
 import html
 import json
 import re
@@ -26,6 +29,8 @@ def kind_label(kind, filename=''):
     if paid:
         side = 'إيصال سداد' if paid[2] == 'receipt' else 'فاتورة'
         return f'{side} {payment_papers.LABEL.get(paid[1], "")}'.strip()
+    if re.search('[\u0621-\u064a]', str(kind or '')):
+        return str(kind)  # the label the manager filed it under
     name = re.sub(r'\.[A-Za-z0-9]{2,5}$', '', str(filename or ''))
     if BILL_NAME.search(name):
         return 'بوليصة شحن'
@@ -54,10 +59,10 @@ def collect():
     shipment_files.init()
     staff_documents.init()
     with db() as c:
-        archive = c.execute('''SELECT DISTINCT ON (d.company_key,d.doc_type) d.id,d.company,d.company_key,d.title,d.filename,d.expires_on,
-            d.note,d.created_at,COUNT(*) OVER (PARTITION BY d.company_key,d.doc_type) copies,
-            EXISTS(SELECT 1 FROM client_document_intake i WHERE i.archive_id=d.id AND i.status='archived') verified
-            FROM client_documents d ORDER BY d.company_key,d.doc_type,verified DESC,d.id DESC''').fetchall()
+        archive = c.execute(f'''SELECT DISTINCT ON (d.company_key,d.doc_type,d.title) d.id,d.company,d.company_key,d.title,d.filename,d.expires_on,
+            d.note,d.created_at,COUNT(*) OVER (PARTITION BY d.company_key,d.doc_type,d.title) copies,
+            {client_documents.VERIFIED} verified FROM client_documents d WHERE {client_documents.SHOWN}
+            ORDER BY d.company_key,d.doc_type,d.title,verified DESC,d.id DESC''').fetchall()
         shipments = c.execute('''SELECT d.id,d.bill_no,d.filename,d.kind,d.created_at,f.customer,f.declaration_no
             FROM shipment_file_docs d LEFT JOIN shipment_files f ON f.bill_no=d.bill_no ORDER BY d.id DESC''').fetchall()
         # Hashes recorded at upload; a file from before that is hashed once here.
@@ -67,7 +72,8 @@ def collect():
                 WHERE LEFT(d.sender,19) <> 'office:agriculture:'),
             u AS (SELECT DISTINCT ON (sha) *,COUNT(*) OVER (PARTITION BY sha) copies FROM s ORDER BY sha,(filename='') ,id DESC)
             SELECT * FROM u WHERE NOT EXISTS(SELECT 1 FROM client_documents k WHERE k.sha256=u.sha)
-                AND NOT EXISTS(SELECT 1 FROM shipment_file_docs k WHERE k.sha=u.sha) ORDER BY id DESC""").fetchall()
+                AND NOT EXISTS(SELECT 1 FROM shipment_file_docs k WHERE k.sha=u.sha)
+                AND NOT EXISTS(SELECT 1 FROM document_reviews k WHERE k.place='inbox' AND k.ref=u.sha AND k.status='skip') ORDER BY id DESC""").fetchall()
     return archive, shipments, inbox
 
 
@@ -87,18 +93,17 @@ def _groups(groups):
                    f'<ul>{"".join(rows)}</ul></details>' for name, rows in groups.items())
 
 
-def render(archive, shipments, inbox):
+def render(archive, shipments, inbox, csrf=''):
     today = utcnow().date()
     companies, bills, loose, expired = {}, {}, [], 0
     for r in archive:
         number = re.search(r'الرقم:\s*([^|]+)', r['note'] or '')
         number = number[1].strip() if number and number[1].strip() != '-' else ''
-        badge = ''
-        if r['expires_on'] and r['expires_on'] < today:
-            badge, expired = ' <b class="bad">منتهي</b>', expired + 1
-        elif not r['verified']:
-            badge = ' <b class="warn">لم يُراجع</b>'
-        detail = _join(f'ينتهي {r["expires_on"]}' if r['expires_on'] else '', f'حُفظ {_day(r["created_at"])}',
+        hijri = bool(r['expires_on'] and r['expires_on'].year < 1900)  # an old copy stored with its Hijri date as written
+        badge = '' if r['verified'] else ' <b class="warn">لم يُراجع</b>'
+        if r['expires_on'] and not hijri and r['expires_on'] < today:
+            badge, expired = badge + ' <b class="bad">منتهي</b>', expired + 1
+        detail = _join(f'ينتهي {r["expires_on"]}' + (' هـ' if hijri else '') if r['expires_on'] else '', f'حُفظ {_day(r["created_at"])}',
                        f'{r["copies"]} نسخ' if r['copies'] > 1 else '', r['filename'])
         companies.setdefault(r['company_key'], (r['company'], []))[1].append(
             _row(f'/office/docs/{r["id"]}', _join(r['title'], r['company'], number), detail, badge))
@@ -115,7 +120,8 @@ def render(archive, shipments, inbox):
     kpis = ''.join(f'<div class="card kpi"><span>{label}</span><b>{n}</b></div>' for label, n in (
         ('شركات', len(companies)), ('ملفات شحنات', len(bills)), ('بانتظار الترتيب', len(loose)), ('مستندات منتهية', expired)))
     empty = '<p class="muted">لا يوجد.</p>'
-    return ('<style>summary{cursor:pointer;font-weight:bold}ul{list-style:none;padding:0;margin:8px 0}li{padding:8px 0;border-bottom:1px solid #1d3a4f}'
+    return (f'<meta name="csrf" content="{html.escape(csrf)}"><style>'
+            'summary{cursor:pointer;font-weight:bold}ul{list-style:none;padding:0;margin:8px 0}li{padding:8px 0;border-bottom:1px solid #1d3a4f}'
             'li a{overflow-wrap:anywhere}.muted{overflow-wrap:anywhere}.card{margin-bottom:10px}.card.kpi{padding:12px 16px}.bad{color:#ff8a8a}.warn{color:#ffd166}'
             '#q{width:100%;box-sizing:border-box;padding:12px;margin:14px 0;border-radius:10px;border:1px solid #28475d;background:#0b1c29;color:#eef6fb;font-size:16px}</style>'
             '<p><a href="/office/archive">← سلمى، أمينة المستندات</a></p><h1>📁 فهرس المستندات</h1>'
@@ -132,8 +138,8 @@ l.hidden=!w.every(x=>l.dataset.t.includes(x))});document.querySelectorAll('detai
 @router.get('/office/documents', response_class=HTMLResponse)
 def documents_page(request: Request):
     from app.virtual_office import _admin, _page
-    _admin(request)
-    page = _page('فهرس المستندات', render(*collect()))
+    session = _admin(request)
+    page = _page('فهرس المستندات', render(*collect(), session.get('csrf') or ''))
     page.headers['Cache-Control'] = 'no-store, private'
     return page
 
@@ -166,3 +172,108 @@ def open_document(place: str, doc_id: int, request: Request):
     return Response(data, media_type=mime, headers={
         'Content-Disposition': f"{where}; filename*=UTF-8''" + quote(re.sub(r'[/\\\r\n]', '-', name) + suffix, safe=''),
         'Cache-Control': 'no-store, private', 'X-Content-Type-Options': 'nosniff'})
+
+
+def _text(value, limit):
+    return ' '.join(str(value or '').split())[:limit]
+
+
+def _review(c, place, ref, status, actor):
+    c.execute("""INSERT INTO document_reviews(place,ref,status,reviewed_by,reviewed_at) VALUES(%s,%s,%s,%s,%s)
+        ON CONFLICT(place,ref) DO UPDATE SET status=EXCLUDED.status,reviewed_by=EXCLUDED.reviewed_by,reviewed_at=EXCLUDED.reviewed_at""",
+              (place, str(ref), status, actor, utcnow()))
+
+
+def file_one(item, actor):
+    """File or relabel one document. `to` is company, shipment or skip (not a work document: hidden from the lists)."""
+    from app import client_documents as cd
+    place, to = item.get('place'), item.get('to')
+    if place not in ('inbox', 'archive', 'shipment') or to not in ('company', 'shipment', 'skip'):
+        raise ValueError('حدد مكان المستند ووجهته.')
+    if type(item.get('id')) is not int or item['id'] <= 0:
+        raise ValueError('رقم المستند غير صحيح.')
+    title, number, company = _text(item.get('title'), 80), _text(item.get('number'), 80), _text(item.get('company'), 120)
+    expires = dt.date.fromisoformat(item['expires']) if item.get('expires') else None
+    if expires and not 1990 <= expires.year <= 2100:
+        raise ValueError('اكتب تاريخ الانتهاء بالميلادي.')
+    if to != 'skip' and len(title) < 3:
+        raise ValueError('اكتب نوع المستند.')
+    with db() as c:
+        c.execute('SELECT pg_advisory_xact_lock(73002231)')  # the same lock as the inbox clean-up
+        table = {'inbox': 'staff_documents', 'archive': 'client_documents', 'shipment': 'shipment_file_docs'}[place]
+        private = " AND LEFT(sender,19) <> 'office:agriculture:'" if place == 'inbox' else ''
+        row = c.execute(f'SELECT * FROM {table} WHERE id=%s{private}', (item['id'],)).fetchone()
+        if not row:
+            raise ValueError('المستند غير موجود.')
+        data = bytes(row['data'])
+        sha = hashlib.sha256(data).hexdigest()
+        if to == 'skip':
+            if place == 'shipment':
+                raise ValueError('مستند الشحنة يُصحح اسمه فقط.')
+            _review(c, place, row['id'] if place == 'archive' else sha, 'skip', actor)
+        elif to == 'shipment':
+            bill = _text(item.get('bill'), 40).upper()
+            if not c.execute('SELECT 1 FROM shipment_files WHERE bill_no=%s', (bill,)).fetchone():
+                raise ValueError(f'لا يوجد ملف شحنة برقم {bill}.')
+            if place == 'shipment':
+                if row['bill_no'] != bill:
+                    raise ValueError('المستند محفوظ على شحنة أخرى.')
+                c.execute('UPDATE shipment_file_docs SET kind=%s WHERE id=%s', (title, row['id']))
+            else:
+                c.execute("""INSERT INTO shipment_file_docs(bill_no,filename,mime,kind,data,sha,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT(bill_no,sha) DO UPDATE SET kind=EXCLUDED.kind""",
+                          (bill, row['filename'][:160], row['mime'] or '', title, data, sha, row['created_at']))
+                if place == 'archive':
+                    _review(c, 'archive', row['id'], 'skip', actor)
+        else:
+            key = cd.key_of(company)
+            if not key:
+                raise ValueError('اكتب اسم الشركة.')
+            if place == 'shipment':
+                raise ValueError('مستند الشحنة يبقى على شحنته.')
+            kind = item.get('kind') or next((k for k, label in cd.LABEL.items() if label == title), 'other')
+            if kind != 'other' and kind not in cd.LABEL:
+                raise ValueError('نوع المستند غير معروف.')
+            note = f'النوع: {title} | المنشأة: {company} | الرقم: {number or "-"} | الانتهاء: {expires or "-"}'
+            twin = c.execute('SELECT id FROM client_documents WHERE company_key=%s AND sha256=%s', (key, sha)).fetchone()
+            doc_id = twin['id'] if twin else row['id'] if place == 'archive' else None
+            if doc_id:
+                c.execute('UPDATE client_documents SET company=%s,company_key=%s,doc_type=%s,title=%s,expires_on=%s,note=%s WHERE id=%s',
+                          (company, key, kind, title, expires, note, doc_id))
+                if place == 'archive' and doc_id != row['id']:
+                    _review(c, 'archive', row['id'], 'skip', actor)  # the same file is already under the right company
+            else:
+                doc_id = c.execute("""INSERT INTO client_documents(company,company_key,doc_type,title,filename,mime,data,sha256,expires_on,note,
+                    added_by,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                                   (company, key, kind, title, row['filename'] or 'document', row['mime'] or '', data, sha, expires, note,
+                                    actor, utcnow())).fetchone()['id']
+            _review(c, 'archive', doc_id, 'ok', actor)
+    print('DOCUMENT_FILED', place, item['id'], to, flush=True)
+
+
+@router.post('/office/documents/file')
+async def file_documents(request: Request):
+    import hmac
+    from starlette.concurrency import run_in_threadpool
+    from app import client_documents, shipment_files, staff_documents
+    from app.virtual_office import _admin
+    session = _admin(request)
+    if not hmac.compare_digest(str(session.get('csrf') or ''), request.headers.get('x-csrf-token', '')) or not session.get('csrf'):
+        raise HTTPException(403, 'حدّث الصفحة ثم أعد المحاولة.')
+    body = await request.json()
+    items = body.get('items') if isinstance(body, dict) else None
+    if not isinstance(items, list) or not 1 <= len(items) <= 100 or not all(isinstance(x, dict) for x in items):
+        raise HTTPException(400, 'أرسل من 1 إلى 100 مستند.')
+    actor = str(session.get('name') or session.get('email') or 'المدير')[:80]
+
+    def run():
+        client_documents.init(), shipment_files.init(), staff_documents.init()
+        out = []
+        for x in items:
+            try:
+                file_one(x, actor)
+                out.append({'place': x.get('place'), 'id': x.get('id'), 'ok': True})
+            except (ValueError, TypeError) as exc:
+                out.append({'place': x.get('place'), 'id': x.get('id'), 'ok': False, 'error': str(exc)[:200]})
+        return out
+    return {'results': await run_in_threadpool(run)}

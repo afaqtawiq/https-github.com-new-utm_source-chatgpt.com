@@ -98,3 +98,50 @@ def test_index(env, monkeypatch):
     with db() as c:
         private = c.execute("SELECT id FROM staff_documents WHERE filename='سر.pdf'").fetchone()['id']
     assert web.get(f'/office/documents/inbox/{private}').status_code == 404
+
+
+def test_filing(env, monkeypatch):
+    db, sd = env
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app import client_documents as cd, documents_index as di, virtual_office as vo
+    with db() as c:
+        c.execute('DELETE FROM document_reviews')
+        shipment_copy(c, b'%PDF other')
+        add = """INSERT INTO client_documents(company,company_key,doc_type,title,filename,mime,data,sha256,expires_on,created_at)
+            VALUES(%s,%s,%s,%s,'f','application/pdf',%s,%s,%s,NOW()) RETURNING id"""
+        row = lambda company, kind, data, exp=None: c.execute(add, (company, cd.key_of(company), kind, cd.LABEL.get(kind, 'مستند'), data,
+                                                                    hashlib.sha256(data).hexdigest(), exp)).fetchone()['id']
+        card = row('آفاق طويق', 'commercial_registration', b'%PDF bank card')
+        lic = row('مدى التطوير', 'customs_license', b'%PDF licence', '1449-07-09')
+        ours = row('آفاق طويق', 'customs_license', b'%PDF licence', '1449-07-09')
+        racket = row('آفاق طويق', 'other', b'%PDF racket')
+    a = sd.save('office:1', '', '', b'%PDF declaration')
+    b = sd.save('966500000001', '', '', b'%PDF greeting')
+    k = sd.save('966500000001', '', '', b'%PDF statement')
+    app = FastAPI(); app.include_router(di.router)
+    web = TestClient(app)
+    assert web.post('/office/documents/file', json={'items': [{}]}).status_code == 401
+    monkeypatch.setattr(vo, '_admin', lambda r: {'id': 1, 'csrf': 'tok', 'name': 'المدير'})
+    assert web.post('/office/documents/file', json={'items': [{}]}).status_code == 403
+    before = web.get('/office/documents').text
+    assert 'ينتهي 1449-07-09 هـ' in before and '<b class="bad">' not in before
+    out = web.post('/office/documents/file', headers={'x-csrf-token': 'tok'}, json={'items': [
+        {'place': 'inbox', 'id': a, 'to': 'shipment', 'bill': 'HLCU1', 'title': 'بيان جمركي'},
+        {'place': 'inbox', 'id': b, 'to': 'skip'},
+        {'place': 'inbox', 'id': k, 'to': 'company', 'company': 'هيفاء قايد', 'title': 'كشف حساب'},
+        {'place': 'archive', 'id': card, 'to': 'company', 'company': 'آفاق طويق', 'title': 'بيانات حساب بنك الرياض', 'kind': 'bank_letter'},
+        {'place': 'archive', 'id': lic, 'to': 'company', 'company': 'آفاق طويق', 'title': 'رخصة التخليص الجمركي', 'number': '2513', 'expires': '2027-12-08'},
+        {'place': 'archive', 'id': racket, 'to': 'skip'},
+        {'place': 'inbox', 'id': a, 'to': 'shipment', 'bill': 'NOPE', 'title': 'بيان جمركي'},
+        {'place': 'archive', 'id': card, 'to': 'company', 'company': 'آفاق طويق', 'title': 'سجل', 'expires': '1449-01-01'}]}).json()['results']
+    assert [r['ok'] for r in out] == [True] * 6 + [False] * 2, out
+    page = web.get('/office/documents').text
+    assert '/inbox/' not in page and 'بيان جمركي — شركة' in page and 'كشف حساب — هيفاء قايد' in page
+    assert cd.find('آفاق طويق', 'السجل التجاري') is None  # a bank card is no longer sent as the commercial registration
+    assert cd.find('آفاق طويق', 'خطاب بنكي')['id'] == card
+    licence = cd.find('آفاق طويق', 'رخصة التخليص الجمركي')
+    assert licence['id'] == ours and licence['verified'] and str(licence['expires_on']) == '2027-12-08'
+    assert 'مدى' not in cd.list_text() and 'السجل التجاري' in cd.list_text('آفاق طويق').split('ناقص')[1]
+    with db() as c:
+        assert c.execute('SELECT COUNT(*) n FROM client_documents').fetchone()['n'] == 5 and len(ids(db)) == 3
