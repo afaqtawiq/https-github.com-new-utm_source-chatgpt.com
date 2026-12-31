@@ -452,6 +452,74 @@ def carrier_for(ref, kind, carrier_name=''):
         return None
 
 
+# ---------- captcha / bot-check pages (طلب هند #27: مهمة #10213 حفظت صفحة كابتشا Hapag-Lloyd بدل التتبع) ----------
+CAPTCHA_RE = re.compile(r"captcha|verify (?:that )?you are (?:a )?human|are you (?:a )?robot|i'?m not a robot|"
+                        r'access denied|request unsuccessful|incapsula|cf-chl|just a moment\.\.\.|checking your browser|'
+                        r'unusual traffic|press (?:&|and) hold|security check|لست روبوت|التحقق من أنك إنسان', re.I)
+BLOCK_HOURS = 12
+
+
+def blocked_page(text, ref=''):
+    """True when a tracking page is a captcha / bot check instead of results: a challenge phrase on a short page or a
+    page that never shows the reference. A long page that shows the reference is results, even with a captcha widget."""
+    t = str(text or '')
+    if not CAPTCHA_RE.search(t[:20000]):
+        return False
+    shows_ref = bool(ref) and re.sub(r'\s', '', ref.upper()) in re.sub(r'\s', '', t.upper())
+    return len(t.strip()) < 3000 or not shows_ref
+
+
+def _blocks_init(c):
+    c.execute('''CREATE TABLE IF NOT EXISTS tracking_page_blocks(scac TEXT PRIMARY KEY, until TIMESTAMPTZ NOT NULL,
+        hits INTEGER NOT NULL DEFAULT 1, last_ref TEXT NOT NULL DEFAULT '')''')
+
+
+def note_block(scac, ref=''):
+    """Remember that this line's page showed a captcha to the work computer: no new device reads for BLOCK_HOURS."""
+    if not scac:
+        return
+    until = utcnow() + dt.timedelta(hours=BLOCK_HOURS)
+    with db() as c:
+        _blocks_init(c)
+        c.execute('''INSERT INTO tracking_page_blocks(scac,until,hits,last_ref) VALUES(%s,%s,1,%s) ON CONFLICT(scac)
+            DO UPDATE SET until=EXCLUDED.until, hits=tracking_page_blocks.hits+1, last_ref=EXCLUDED.last_ref''', (scac, until, ref[:40]))
+
+
+def blocked_until(scac):
+    if not scac:
+        return None
+    try:
+        with db() as c:
+            _blocks_init(c)
+            row = c.execute('SELECT until FROM tracking_page_blocks WHERE scac=%s', (scac,)).fetchone()
+    except Exception as exc:
+        print('TRACKING_BLOCKS', type(exc).__name__, str(exc)[:120], flush=True)
+        return None
+    return row['until'] if row and row['until'] > utcnow() else None
+
+
+def blocked_text(scac, ref, until=None):
+    """Arabic explanation + the permanent fix (the line's free official API key on /settings/tracking)."""
+    name = CARRIER_PAGES.get(scac, (scac or 'الخط',))[0]
+    from app import carrier_tracking_api as cta
+    try:
+        have = cta.configured()
+    except Exception:
+        have = set()
+    when = f' حتى {until.astimezone(RIYADH):%d/%m %H:%M}' if until else f' لمدة {BLOCK_HOURS} ساعة'
+    lines = [f'🔎 صفحة تتبع {name} تعرض لجهاز العمل تحقق «لست روبوتًا» (كابتشا) بدل بيانات {ref}، فلم أحفظ موعد وصول ولا آخر يوم مجاني.',
+             f'• أوقفت إرسال جهاز العمل لصفحة {name}{when} حتى لا تتكرر المهام الفاشلة.']
+    if scac in cta.PROVIDERS and scac not in have:
+        lines.append(f'• الحل الدائم: الربط الرسمي المجاني مع {name} (Track & Trace API). سجّل حساب آفاق طويق في بوابة الخط '
+                     f'واشترك في Track & Trace ثم الصق المفتاح في صفحة «مفاتيح التتبع» /settings/tracking — بعدها يأتي التتبع من الخط مباشرة بدون صفحات.')
+    elif scac in have:
+        lines.append(f'• مفتاح {name} الرسمي محفوظ لكنه لم يُرجع موعدًا لهذا الرقم؛ افحصه بزر «فحص الربط» في /settings/tracking.')
+    if 'FIRECRAWL' not in have:
+        lines.append('• بديل مؤقت: مفتاح قارئ الصفحات Firecrawl في نفس الصفحة يقرأ صفحات الخطوط عبر بروكسي لا تظهر له الكابتشا غالبًا.')
+    lines.append('• إلى ذلك الحين: اطلب الموعد وآخر يوم مجاني من الوكيل الملاحي، أو افتح الصفحة يدويًا وحل التحقق بنفسك.')
+    return '\n'.join(lines)
+
+
 def runner_track(ref, kind, carrier_name, actor, chat):
     from app import agent_runner
     scac = carrier_for(ref, kind, carrier_name)
@@ -459,6 +527,9 @@ def runner_track(ref, kind, carrier_name, actor, chat):
         names = '، '.join(v[0] for v in CARRIER_PAGES.values())
         return (f'🔎 لأتتبع {ref} أحتاج اسم الخط الملاحي (ما قدرت أعرفه من الرقم). اكتب مثلًا: «تتبع البوليصة {ref} الخط MSC».\n'
                 f'الخطوط المتاحة: {names}.')
+    until = blocked_until(scac)
+    if until:
+        return blocked_text(scac, ref, until)
     name, bl_url, cn_url = CARRIER_PAGES[scac]
     url = (cn_url if kind == 'container' else bl_url).format(ref=ref)
     params = {'url': url, 'purpose': 'tracking', 'ref': ref, 'ref_kind': kind, 'carrier': name, 'wait': 60}
@@ -533,8 +604,13 @@ def after_page(tid, status):
     try:
         if status != 'done' or not f:
             raise ValueError(f'تعذر على جهاز العمل فتح صفحة تتبع {carrier}.')
+        page_text = bytes(f['data']).decode('utf-8', 'replace')
+        if blocked_page(page_text, ref):
+            scac = carrier_for(ref, kind, carrier)
+            note_block(scac, ref)
+            raise ValueError(blocked_text(scac, ref)[2:])
         bl_pod = hints_for(ref).get('pod') or ''
-        fields = run_async(lambda: extract_page(bytes(f['data']).decode('utf-8', 'replace'), ref, bl_pod), timeout=120)
+        fields = run_async(lambda: extract_page(page_text, ref, bl_pod), timeout=120)
         if not fields.get('found'):
             raise ValueError(f"صفحة {carrier} لم تعرض نتيجة للرقم {ref}" + (f" ({fields.get('reason')})" if fields.get('reason') else '')
                              + '. تأكد من الرقم والخط، أو افتح الصفحة بنفسك على جهاز العمل إن طلبت تحققًا.')
@@ -868,12 +944,19 @@ async def api_fields(ref, kind, carrier, hints=None):
     if not scac:
         return None, 'الخط غير معروف'
     name = CARRIER_PAGES[scac][0]
-    try:
-        got = await cta.lookup(scac, ref, kind, (hints or {}).get('pod') or '')
-        if got and got.get('found') and got.get('eta'):
-            return dict(got, carrier=got.get('carrier') or name), f'الربط الرسمي مع {name}'
-    except (ValueError, httpx.HTTPError) as exc:
-        print('TRACKING_API', ref, type(exc).__name__, str(exc)[:160], flush=True)
+    pod = (hints or {}).get('pod') or ''
+    known_boxes = [str(b).upper().replace(' ', '') for b in (hints or {}).get('containers') or [] if b]
+    # The official API by B/L first, then by a known container of that B/L (some lines answer only by equipment).
+    tries = [(ref, kind)] + ([(known_boxes[0], 'container')] if kind == 'bl' and known_boxes else [])
+    for one, one_kind in tries:
+        try:
+            got = await cta.lookup(scac, one, one_kind, pod)
+            if got and got.get('found') and got.get('eta'):
+                return dict(got, carrier=got.get('carrier') or name), f'الربط الرسمي مع {name}'
+            if got is None:
+                break  # no key saved for this line
+        except (ValueError, httpx.HTTPError) as exc:
+            print('TRACKING_API', one, type(exc).__name__, str(exc)[:160], flush=True)
     _, bl_url, cn_url = CARRIER_PAGES[scac]
     url = (cn_url if kind == 'container' else bl_url).format(ref=ref)
     text = await cta.read_page(url)
@@ -881,10 +964,13 @@ async def api_fields(ref, kind, carrier, hints=None):
         return None, 'لا يوجد مفتاح قارئ الصفحات'
     if kind == 'bl' and scac == 'HLCU':
         # The B/L page only lists the containers; their own page carries the vessels and the ETA.
-        boxes = [a + b for a, b in CONTAINER_RE.findall(text)] or list((hints or {}).get('containers') or [])
+        boxes = [a + b for a, b in CONTAINER_RE.findall(text)] or known_boxes
         if boxes:
             more = await cta.read_page(cn_url.format(ref=boxes[0]))
             text = (text + '\n\n' + (more or ''))[:60000]
+    if blocked_page(text, ref):
+        print('TRACKING_READER_CAPTCHA', ref, scac, flush=True)
+        return None, f'صفحة {name} عرضت كابتشا لقارئ الصفحات'
     fields = await extract_page(text, ref, (hints or {}).get('pod') or '')
     if not fields.get('found'):
         return None, f"صفحة {name} لم تعرض نتيجة" + (f" ({fields.get('reason')})" if fields.get('reason') else '')
