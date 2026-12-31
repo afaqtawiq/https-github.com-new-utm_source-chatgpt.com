@@ -391,6 +391,11 @@ def check_tick(now=None):
             return None
     tid, msg = queue_check()
     print('DO_CHAIN_CHECK_QUEUED', tid, flush=True)
+    try:  # owner 31 Dec 2026: the office fetches the line invoices from ODeX itself in the same rounds
+        from app import portal_accounts
+        portal_accounts.queue_odex()
+    except Exception as exc:
+        print('ODEX_QUEUE_FAILED', type(exc).__name__, str(exc)[:120], flush=True)
     return tid
 
 
