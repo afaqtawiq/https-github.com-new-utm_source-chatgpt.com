@@ -57,12 +57,15 @@ def spread(items, gross, cartons):
     return items
 
 
-def build(data, desc='', total_gross=None, total_cartons=None):
+def build(data, desc='', total_gross=None, total_cartons=None, filename='', siblings=None):
     """(items, notes) from a SABER shipment certificate PDF. Each item: o origin, h HS, d description, g gross kg,
-    c packages, v value, q quantity, i index of its SABER product among the certificate's products of the same HS."""
+    c packages, v value, q quantity, i index of its SABER product among the certificate's products of the same HS.
+    A certificate split into parts (file name «…-جزء3.pdf») is read with its other parts (27 Dec 2026)."""
     pages = sc.pdf_pages(data, max_pages=400, max_mb=40)
-    if not pages or not sc.is_saber('\n'.join(pages[:3])):
+    if not pages or not sc.is_saber_part('\n'.join(pages[:3])):
         return [], ['الملف ليس شهادة إرسالية سابر مقروءة.']
+    if filename or siblings is not None:
+        pages = sc.merged_pages(filename, data, siblings)
     cert = sc.parse(pages)
     org = origins(pages)
     products = [p for p in cert['products'] if p.get('hs')]
@@ -170,7 +173,7 @@ def find_certificate(name='', hours=72):
         if key and key not in re.sub(r'\s+', '', r['filename']).casefold():
             continue
         first = sc.pdf_pages(data, max_pages=2, max_mb=40)
-        if first and sc.is_saber('\n'.join(first)):
+        if first and (sc.is_saber('\n'.join(first)) or (key and sc.is_saber_part('\n'.join(first)))):
             return r['filename'], data
     return '', b''
 
@@ -182,7 +185,7 @@ def start(name='', desc='', total_gross=None, total_cartons=None, storage='جد�
     if not data:
         return ('ما لقيت شهادة إرسالية سابر (PDF) مرسلة في آخر 3 أيام. أرسل الشهادة على واتساب الوكيل أو ارفعها في المكتب '
                 'ثم اطلب مرة ثانية.')
-    items, notes = build(data, desc, total_gross, total_cartons)
+    items, notes = build(data, desc, total_gross, total_cartons, filename=fname)
     if not items:
         return 'ما قدرت أطلع أصناف من الشهادة: ' + ' '.join(notes)
     cert_no = sc.parse(sc.pdf_pages(data, max_pages=3, max_mb=40)).get('number') or ''

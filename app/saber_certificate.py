@@ -43,6 +43,76 @@ def is_saber(text):
     return bool(re.search(r'Shipment (?:Conformity )?certificate for imported products|شهادة إرسالية|Product Conformity Certificate', t, re.I))
 
 
+PART = re.compile(r'[\s_\-]*(?:جزء|الجزء|part|pt)[\s_\-]*(\d{1,2})', re.I)
+CERT_NO = re.compile(r'\b([A-Z]{2}-\d{2}-\d{6,8})\b')
+
+
+def is_saber_part(text):
+    """Faisal, 27 Dec 2026: a long certificate split into parts («سابر-OM-26-2587908-جزء3.pdf») — parts 3/4 hold only the
+    product, quantity or licence pages, without the certificate's first page. They are still SABER pages."""
+    t = clean(text)
+    return is_saber(t) or bool(
+        (re.search(r'Mod[ae]?l Name', t) and re.search(r'HS Code\s+\d{6}', t)
+         and re.search(r'Product Certificate No\.|Technical Regulation|Invoice Number|License (?:Number|Status)|Total Quantities', t)))
+
+
+def part_of(filename):
+    """(stem, part number) of a split certificate file name, or (folded name, 0)."""
+    name = re.sub(r'\.pdf$', '', str(filename or '').strip(), flags=re.I)
+    m = PART.search(name)
+    stem = (name[:m.start()] + name[m.end():]) if m else name
+    return re.sub(r'[^0-9a-z\u0600-\u06ff]', '', stem.casefold()), int(m.group(1)) if m else 0
+
+
+def number_in(name, pages=()):
+    """The certificate number (e.g. OM-26-2587908) from the file name or its pages."""
+    for text in (str(name or ''), *pages):
+        m = CERT_NO.search(clean(text).upper())
+        if m:
+            return m.group(1)
+    return ''
+
+
+def merged_pages(filename, data, siblings=None):
+    """The pages of a SABER certificate with the other parts of the same certificate (same file name without «جزء N»,
+    or the same certificate number), in part order — so the quantities of part 3 meet the products of parts 1-2.
+    When the whole certificate (same number, not a part) was sent too, its pages are used instead.
+    `siblings` = [(filename, bytes)]; read from the team files of the last 3 days when not given."""
+    pages = pdf_pages(data, max_pages=400, max_mb=40)
+    stem, part = part_of(filename)
+    if not part:  # a whole certificate is read as it is
+        return pages
+    number = number_in(filename, pages[:2])
+    if siblings is None:
+        siblings = _recent_pdfs()
+    found, whole = {part: pages}, None
+    for name, blob in siblings:
+        if blob == data:
+            continue
+        s_stem, s_part = part_of(name)
+        same = s_stem == stem or bool(number and number in str(name or '').upper())
+        if not same and number and s_part:
+            same = number in '\n'.join(pdf_pages(blob, max_pages=2, max_mb=40)).upper()
+        if not same:
+            continue
+        if not s_part:
+            whole = whole or pdf_pages(blob, max_pages=400, max_mb=40)
+        elif s_part not in found:
+            found[s_part] = pdf_pages(blob, max_pages=400, max_mb=40)
+    if whole and len(whole) >= sum(len(v) for v in found.values()) and is_saber('\n'.join(whole[:3])):
+        return whole
+    return [p for k in sorted(found) for p in found[k]]
+
+
+def _recent_pdfs(hours=72):
+    try:
+        from app import staff_documents
+        return [(r['filename'], bytes(r['data'])) for r in staff_documents.recent_all(hours, 60)
+                if bytes(r['data']).startswith(b'%PDF')]
+    except Exception:
+        return []
+
+
 def _f(pattern, text):
     m = re.search(pattern, text)
     return m.group(1).strip() if m else ''
@@ -103,6 +173,9 @@ def summary(cert, today=None):
            f"• جهة المطابقة: {cert['body'] or '—'}" + (f" (رقم القبول {cert['acceptance']})" if cert['acceptance'] else ''),
            f"• السجل التجاري: {cert['cr'] or '—'} | بلد الشحن: {cert['country'] or '—'}",
            f"• عدد المنتجات: {len(cert['products'])} — من {cert['pages']} صفحة"]
+    if not cert['products'] and (cert['quantities'] or cert['licences']):
+        out.append('• هذا الملف فيه صفحات الكميات/التراخيص فقط (جزء من شهادة مقسومة) — صفحات المنتجات في جزء آخر: '
+                   'أرسل باقي الأجزاء أو الشهادة كاملة ليُربط كل منتج بكميته.')
     qty = {(q['hs'], q['model'][:12]): q for q in cert['quantities']}
     lic = {l['hs']: l for l in cert['licences']}
     for i, p in enumerate(cert['products'], 1):
@@ -126,11 +199,19 @@ def summary(cert, today=None):
     return '\n'.join(out)
 
 
-def read(data, today=None):
-    """Summary text if `data` is a SABER certificate PDF, else ''."""
+def read(data, today=None, filename='', siblings=None):
+    """Summary text if `data` is a SABER certificate PDF (or one part of a split one), else ''.
+    With `filename`, the other parts of the same certificate are read with it."""
     pages = pdf_pages(data)
-    if not pages or not is_saber(pages[0] + (pages[1] if len(pages) > 1 else '')):
+    if not pages or not is_saber_part('\n'.join(pages[:3])):
         return ''
+    if filename or siblings is not None:
+        merged = merged_pages(filename, data, siblings)
+        if len(merged) > len(pages):
+            cert = parse(merged)
+            head = parse(pages)
+            return (f'(قُرئ مع باقي أجزاء نفس الشهادة: {len(merged)} صفحة بدل {len(pages)})\n'
+                    if head['products'] != cert['products'] else '') + summary(cert, today)
     return summary(parse(pages), today)
 
 
@@ -145,7 +226,7 @@ def latest_text(sender, today=None):
     for r in rows:
         data = bytes(r['data'])
         if data.startswith(b'%PDF'):
-            text = read(data, today)
+            text = read(data, today, r['filename'] or '')
             if text:
                 return f"«{r['filename']}»\n" + text
     return ''
