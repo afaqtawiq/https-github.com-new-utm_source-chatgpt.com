@@ -20,6 +20,10 @@ router = APIRouter()
 PATH = '/settings/portals'
 PORTALS = {  # key: (Arabic name, login host, runner task kind)
     'odex': ('ODeX — فواتير الخطوط الملاحية', 'online.odexglobal.com', 'odex_invoices'),
+    # Saved now (owner, 31 Dec 2026: «نحفظ كل المواقع بنفس الترتيب»); their work-computer tasks come next, one by one.
+    'rsgt': ('بوابة البحر الأحمر RSGT — التتبع وفواتير المحطة', 'portal.rsgt.com', 'rsgt_invoices'),
+    'dpworld': ('موانئ دبي العالمية — جدة', 'dpworld.sa', 'dpworld_invoices'),
+    'mawani': ('الهيئة العامة للموانئ (موانئ)', 'mawani.gov.sa', 'mawani_portal'),
 }
 MAX_PER_TASK = 3
 
