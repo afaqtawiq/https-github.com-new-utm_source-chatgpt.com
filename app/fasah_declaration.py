@@ -171,8 +171,12 @@ def exempt_item(a, desc):
     (owner, 21 Dec 2026: charcoal is cleared without SABER — the items come from the invoice)."""
     from app import saber_exemptions
     hs = re.sub(r'\D', '', str(a.get('hs') or ''))
-    if not saber_exemptions.match(' '.join([desc, str(a.get('goods') or ''), hs])):
+    office = saber_exemptions.match(' '.join([desc, str(a.get('goods') or '')])) or saber_exemptions.match(hs)
+    if not office:
         return None
+    conflict = saber_exemptions.hs_conflict(office, hs)
+    if conflict:
+        return [], conflict
     qty, value, gross = _number(a.get('quantity') or a.get('packages')), _number(a.get('goods_value')), _number(a.get('gross'))
     origin = str(a.get('origin') or '').strip()
     missing = [label for label, v in (('البند hs (12 رقم)', len(hs) >= 6), ('الكمية quantity', qty), ('قيمة البضاعة goods_value', value),

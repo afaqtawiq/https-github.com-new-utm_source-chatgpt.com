@@ -182,6 +182,9 @@ async def requirements(product, product_en='', hs='', origin='', use=''):
         codes.insert(0, hs_digits)
     from app import saber_exemptions
     office = saber_exemptions.match(product + ' ' + str(product_en or ''))
+    conflict = saber_exemptions.hs_conflict(office, hs_digits)
+    if conflict:  # e.g. «فحم» on a 4401 (non-carbonized sawdust) line: don't call it exempt, check SABER as usual
+        office = None
     saber = {} if office else await saber_for(codes)
     found = None
     if enabled():
