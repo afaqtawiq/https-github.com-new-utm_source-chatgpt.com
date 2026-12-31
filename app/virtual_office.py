@@ -1182,6 +1182,8 @@ def department_page(key: str, request: Request):
     active_links = ('<p><a href="/finance/noura/daily-profit">كشف الأرباح اليومي والأرشيف</a></p>' if active else '')
     if key == 'service':
         active_links += '<p><a class="btn" href="/office/service/requests">سجل طلبات التعديل — سكرتارية لمى</a></p>'
+    if key == 'archive':
+        active_links += '<p><a class="btn" href="/office/documents">📁 فهرس المستندات المرتب</a></p>'
     if key == 'sales':
         active_links += '<p><a class="btn" href="/reem-work">ريم — دورة المبيعات والتأهيل والمتابعة</a> <a class="btn" href="/reem-maps">رادار الخليج والصين</a></p>'
     body = (f'<p><a href="/office">← المكتب الافتراضي</a></p>{active_links}<div class="staff-heading">{portrait_markup(key)}'
