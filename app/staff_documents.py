@@ -8,6 +8,7 @@ the file itself. Read-only: nothing is recorded or sent because of a question.
 import base64
 import datetime as dt
 import contextvars
+import hashlib
 import io
 import json
 import os
@@ -48,6 +49,7 @@ def init():
         c.execute('''CREATE TABLE IF NOT EXISTS staff_documents(id BIGSERIAL PRIMARY KEY, sender TEXT NOT NULL,
             filename TEXT NOT NULL DEFAULT '', mime TEXT NOT NULL DEFAULT '', data BYTEA NOT NULL, fields TEXT NOT NULL DEFAULT '{}',
             created_at TIMESTAMPTZ NOT NULL)''')
+        c.execute('CREATE TABLE IF NOT EXISTS staff_document_sha(document_id BIGINT PRIMARY KEY, sha TEXT NOT NULL)')
         c.execute('CREATE INDEX IF NOT EXISTS staff_documents_sender ON staff_documents(sender, id DESC)')
     _READY = True
 
@@ -187,20 +189,42 @@ def filename_of(payload, index):
     return ''
 
 
+def _tidy(c):
+    """Drop an inbox copy only when the same bytes are certainly kept elsewhere (owner, 31 Dec 2026: «المستندات غير مرتبة»).
+
+    The inbox used to delete every file beyond the sender's last 40, or older than 30 days, even when it was the only copy.
+    Now a row past those limits goes only if a newer identical copy of the same sender exists, or the bytes are in the
+    company archive, its intake, or a shipment file. The only copy of a document is never deleted."""
+    c.execute('SELECT pg_advisory_xact_lock(73002231)')  # files of one message are saved at the same moment
+    c.execute("""INSERT INTO staff_document_sha(document_id,sha)
+        SELECT d.id, encode(sha256(d.data),'hex') FROM staff_documents d
+        LEFT JOIN staff_document_sha h ON h.document_id=d.id WHERE h.document_id IS NULL ON CONFLICT DO NOTHING""")
+    kept = ''.join(f' OR EXISTS(SELECT 1 FROM {table} k WHERE k.{column}=o.sha)'
+                   for table, column in (('client_documents', 'sha256'), ('client_document_intake', 'sha256'), ('shipment_file_docs', 'sha'))
+                   if c.execute('SELECT to_regclass(%s) t', (table,)).fetchone()['t'])
+    c.execute(f"""WITH o AS (SELECT d.id, d.sender, d.created_at, h.sha,
+            ROW_NUMBER() OVER (PARTITION BY d.sender ORDER BY d.id DESC) n,
+            ROW_NUMBER() OVER (PARTITION BY d.sender, h.sha ORDER BY d.id DESC) copy
+            FROM staff_documents d JOIN staff_document_sha h ON h.document_id=d.id)
+        DELETE FROM staff_documents WHERE id IN (SELECT o.id FROM o
+            WHERE (o.n > %s OR o.created_at < NOW() - make_interval(hours => %s)) AND (o.copy > 1{kept}))""",
+              (KEEP_PER_SENDER, KEEP_HOURS))
+    c.execute('DELETE FROM staff_document_sha h WHERE NOT EXISTS(SELECT 1 FROM staff_documents d WHERE d.id=h.document_id)')
+
+
 def save(sender, filename, mime, data, fields=None, *, preserve=False):
     if not data or len(data) > MAX_BYTES:
         return None
     init()
     who = _sender(sender)
     with db() as c:
-        if not preserve:
-            c.execute("DELETE FROM staff_documents WHERE created_at < NOW() - INTERVAL '%s hours'" % KEEP_HOURS)
         row = c.execute('''INSERT INTO staff_documents(sender,filename,mime,data,fields,created_at) VALUES(%s,%s,%s,%s,%s,%s)
             RETURNING id''', (who, filename or '', mime or '', data, json.dumps(fields or {}, ensure_ascii=False)[:20000],
                               utcnow())).fetchone()
+        c.execute('INSERT INTO staff_document_sha(document_id,sha) VALUES(%s,%s) ON CONFLICT DO NOTHING',
+                  (row['id'], hashlib.sha256(data).hexdigest()))
         if not preserve:
-            c.execute('''DELETE FROM staff_documents WHERE sender=%s AND id NOT IN
-                (SELECT id FROM staff_documents WHERE sender=%s ORDER BY id DESC LIMIT %s)''', (who, who, KEEP_PER_SENDER))
+            _tidy(c)
     print('STAFF_DOC_SAVED', row['id'], '…' + who[-4:], str(filename or '')[:60], len(data), flush=True)
     to_office(row['id'], who, filename)
     return row['id']

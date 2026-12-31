@@ -332,6 +332,8 @@ from app.no_wait import register_worker as register_no_wait
 register_no_wait(app)
 from app.shipment_tracking import register_worker as register_shipment_tracking
 register_shipment_tracking(app)
+from app.documents_index import router as documents_index_router
+app.include_router(documents_index_router)  # before /office/{key}
 from app.virtual_office import router as virtual_office_router
 app.include_router(virtual_office_router)
 from app.reem_maps import router as reem_maps_router
