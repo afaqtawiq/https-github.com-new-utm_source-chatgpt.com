@@ -71,8 +71,10 @@ def test_noura_recognizes_issue_request_and_uses_existing_invoice(monkeypatch):
     assert vo.route('نورة اصدري فاتورة مواقيد') == ('finance', 'اصدري فاتورة مواقيد')
     assert vo.route('نورة ممكن تصدري فاتورة عابد') == ('finance', 'ممكن تصدري فاتورة عابد')
     monkeypatch.setattr(prospect_autopilot, 'system_user', lambda: 1)
-    monkeypatch.setattr(j, 'close', lambda hint, actor, code: 'issued ' + hint)
+    monkeypatch.setattr(j, 'close', lambda hint, actor, code, group='': 'issued ' + hint + (' → ' + group if group else ''))
     assert ca.tool_shipment_invoice(None, {'action': 'issue', 'job': 'مواقيد'}) == 'issued مواقيد'
+    # Request #11: an explicit group name is passed through instead of the search by customer name.
+    assert ca.tool_shipment_invoice(None, {'action': 'issue', 'job': '8', 'group': ' ميناء جدة  مكتب آفاق طويق '}) == 'issued 8 → ميناء جدة مكتب آفاق طويق'
     monkeypatch.setattr(billing_rules, 'existing_claim_text', lambda number, kind: 'مطالبة موجودة #42' if number == '475005' else None)
     def no_record(*args, **kwargs):
         raise AssertionError('must reuse existing contract claim')
@@ -280,3 +282,105 @@ def test_amount_raw_fits_the_ledger_limit_with_many_long_items():
     assert len(raw) <= 200 and raw.startswith(format(t['total'], 'f') + ' SAR') and 'VAT' in raw
     short = [{'label': 'تخليص', 'amount': '300', 'kind': 'service'}]
     assert 'تخليص 300' in j._amount_raw(j.totals(short), 'تخليص 300')
+
+
+def test_issue_with_explicit_group_sends_to_that_group(monkeypatch):
+    """Request #11 (28 Dec 2026): invoice #8 (مواقيد) must go to the same group as #5, whose name does not hold the customer."""
+    from app import billing_rules, finance_service, customer_groups as cg, transport_desk, statement_groups
+    j.init()
+    with j.db() as c:
+        c.execute('DELETE FROM job_items'); c.execute('DELETE FROM job_files')
+    j.open_job('مواقيد', '1301641', '', 'نورة')
+    j.add('', [{'label': 'تخليص', 'amount': '300', 'kind': 'service'}], 'نورة')
+    monkeypatch.setattr(billing_rules, 'owner_id', lambda c: 1)
+    monkeypatch.setattr(billing_rules, 'party_id', lambda c, name, actor: 2)
+    monkeypatch.setattr(finance_service, 'create_document', lambda form, actor: 77)
+    actions = []
+    out = j.close('مواقيد', 1, lambda action: actions.append(action) or 'GR1234', 'ميناء جدة مكتب آفاق طويق')
+    assert 'قروب «ميناء جدة مكتب آفاق طويق»' in out and 'نفذ GR1234' in out
+    assert actions[0] == {'tool': 'job_claim_send', 'job': actions[0]['job'], 'group': 'ميناء جدة مكتب آفاق طويق'}
+    # a repeat on the closed claim accepts a new group without a new claim
+    again = j.close('مواقيد', 1, lambda action: actions.append(action) or 'GR5678', 'مكتب آفاق طويق - مواقيد')
+    assert 'سبق تجهيزها' in again and actions[-1]['group'] == 'مكتب آفاق طويق - مواقيد'
+    # without a group the old behaviour (customer name) stays
+    j.close('مواقيد', 1, lambda action: actions.append(action) or 'NG1111')
+    assert 'group' not in actions[-1]
+    found = [('c1', 'ميناء جدة مكتب آفاق طويق - مواقيد'), ('c2', 'ميناء جدة - آفاق'), ('c3', 'مواقيد دافئة 2'), ('c4', 'مواقيد دافئة')]
+    monkeypatch.setattr(transport_desk, 'run_async', lambda f, timeout=0: found if f is statement_groups.groups else f())
+    sent = []
+    monkeypatch.setattr(statement_groups, 'send_pdf', lambda cid, content, name, caption: sent.append(cid) or 'm1')
+    monkeypatch.setattr(j, 'merged', lambda content, docs: b'%PDF')
+    monkeypatch.setattr(j, 'pdf', lambda job, items: b'%PDF')
+    res = j.execute_send(actions[0])
+    assert sent == ['c1'] and 'ميناء جدة مكتب آفاق طويق - مواقيد' in res
+
+
+def test_find_named_exact_then_unique_contains():
+    from app import customer_groups as cg
+    found = [('a', 'ميناء جدة مكتب آفاق طويق'), ('b', 'ميناء جدة مكتب آفاق طويق - مواقيد'), ('c', 'قروب الياسمين')]
+    assert cg.find_named('ميناء جدة مكتب آفاق طويق', found) == found[0]
+    assert cg.find_named('مواقيد', found) == found[1]
+    assert cg.find_named('ميناء جدة', found + [('d', 'ميناء جدة - آفاق')]) is None
+    assert cg.find_named('', found) is None
+    assert cg.find_named('غير موجود', found) is None
+
+
+def test_deliver_pdf_named_ambiguous_lists_candidates(monkeypatch):
+    from app import customer_groups as cg, transport_desk
+    found = [('a', 'ميناء جدة مكتب آفاق طويق - 1'), ('b', 'ميناء جدة مكتب آفاق طويق - 2')]
+    monkeypatch.setattr(transport_desk, 'run_async', lambda f, timeout=0: found)
+    out = cg.deliver_pdf(['ميناء جدة مكتب آفاق طويق'], b'%PDF', 'x.pdf', 'cap', '8', 'المطالبة', named=True)
+    assert 'أكثر من قروب' in out[0] and '- 1' in out[0] and '- 2' in out[0]
+
+
+def test_amend_reissues_draft_claim_with_new_clearance(monkeypatch):
+    """Owner 28 Dec 2026: «الفاتورتين عدولهم التخليص ٣٠٠» — an issued (draft) claim is voided and re-issued."""
+    from app import billing_rules, finance_service
+    j.init()
+    with j.db() as c:
+        c.execute('DELETE FROM job_items'); c.execute('DELETE FROM job_files')
+    j.open_job('مواقيد', '1301641', '', 'نورة')
+    j.add('', [{'label': 'رسوم جمركية', 'amount': '169.83', 'kind': 'disbursement'},
+               {'label': 'أتعاب التخليص', 'amount': '500', 'kind': 'service'}], 'نورة')
+    forms, voided, docs = [], [], {}
+    monkeypatch.setattr(billing_rules, 'owner_id', lambda c: 1)
+    monkeypatch.setattr(billing_rules, 'party_id', lambda c, name, actor: 2)
+    monkeypatch.setattr(finance_service, 'create_document', lambda form, actor: forms.append(form) or 100 + len(forms))
+    monkeypatch.setattr(finance_service, 'void_document', lambda doc_id, actor, form: voided.append((doc_id, form['reason'])))
+    j.close('مواقيد', 1, lambda action: 'AB12CD')
+    with j.db() as c:
+        job_id = c.execute('SELECT id FROM job_files').fetchone()['id']
+    monkeypatch.setattr(j, '_claim_status', lambda c, doc_id: 'draft')
+    out = j.amend('#' + str(job_id), [{'label': 'تخليص', 'amount': '٣٠٠'}], 'المالك', 1, lambda action: 'NEW123')
+    assert voided and voided[0][0] == 101 and 'تخليص' in voided[0][1]
+    assert len(forms) == 2 and forms[1]['amount'] == '514.83' and forms[1]['idempotency_key'] != forms[0]['idempotency_key']
+    assert 'من 500.00 إلى 300.00' in out and 'نفذ NEW123' in out
+    with j.db() as c:
+        row = c.execute('SELECT status,revision,finance_id FROM job_files WHERE id=%s', (job_id,)).fetchone()
+    assert row['status'] == 'closed' and row['revision'] == 1 and row['finance_id'] == 102
+
+
+def test_amend_refuses_posted_claim_and_ambiguous_item(monkeypatch):
+    from app import billing_rules, finance_service
+    j.init()
+    with j.db() as c:
+        c.execute('DELETE FROM job_items'); c.execute('DELETE FROM job_files')
+    j.open_job('مواقيد', '777', '', 'نورة')
+    j.add('', [{'label': 'تخليص جمركي', 'amount': '500', 'kind': 'service'}, {'label': 'تخليص إضافي', 'amount': '50', 'kind': 'service'}], 'نورة')
+    assert 'أكثر من بند' in j.amend('777', [{'label': 'تخليص', 'amount': '300'}], 'المالك', 1, None)
+    out = j.amend('777', [{'label': 'تخليص جمركي', 'amount': '300'}], 'المالك', 1, None)
+    assert 'من 500.00 إلى 300.00' in out
+    monkeypatch.setattr(j, '_claim_status', lambda c, doc_id: 'posted')
+    monkeypatch.setattr(billing_rules, 'owner_id', lambda c: 1)
+    monkeypatch.setattr(billing_rules, 'party_id', lambda c, name, actor: 2)
+    monkeypatch.setattr(finance_service, 'create_document', lambda form, actor: 55)
+    monkeypatch.setattr(finance_service, 'void_document', lambda *a: (_ for _ in ()).throw(AssertionError('posted must not be voided')))
+    j.close('777', 1, lambda action: 'X1')
+    assert 'مرحّلة' in j.amend('777', [{'label': 'تخليص جمركي', 'amount': '250'}], 'المالك', 1, None)
+
+
+def test_amend_is_manager_only(monkeypatch):
+    from app import command_agent as ca, prospect_autopilot
+    monkeypatch.setattr(prospect_autopilot, 'system_user', lambda: 1)
+    monkeypatch.setattr(ca, '_member', lambda: {'name': 'نورة'})
+    assert 'المدير فقط' in ca.tool_shipment_invoice(None, {'action': 'amend', 'job': '#8', 'items': [{'label': 'تخليص', 'amount': '300'}]})
