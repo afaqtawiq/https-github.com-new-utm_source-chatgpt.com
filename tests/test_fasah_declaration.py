@@ -103,6 +103,30 @@ def test_charcoal_needs_no_saber_items_from_invoice():
     assert fd.exempt_item({'goods': 'LED lamps'}, 'لمبات') is None
 
 
+def test_charcoal_exemption_agrees_with_tariff_line():
+    """Hind, 31 Dec 2026: the SABER exception list and the tariff line for briquette charcoal / compressed sawdust
+    contradicted each other. Charcoal (incl. sawdust charcoal briquettes) = 4402 and exempt; non-carbonized
+    compressed sawdust (4401) is not charcoal and not exempt."""
+    from app import fasah_declaration as fd, saber_exemptions as se
+    for text in ('فحم بريكيت', 'بريكيت فحم', 'فحم من نشارة الخشب المضغوطة', 'BBQ briquettes', 'sawdust briquette charcoal'):
+        assert se.match(text), text
+    for text in ('نشارة خشب مضغوط', 'sawdust briquettes', 'wood briquettes', 'wood pellets', '440131', '440139000000'):
+        assert not se.match(text), text
+    office = se.match('فحم نشارة خشب مضغوط')
+    assert se.hs_conflict(office, '440290000000') == '' and se.hs_conflict(office, '') == ''
+    assert '4401' in se.hs_conflict(office, '4401.39') and se.hs_conflict(None, '440139') == ''
+    a = {'goods': 'Sawdust briquette charcoal', 'hs': '440139000000', 'quantity': '100', 'goods_value': '500',
+         'gross': '1000', 'origin': 'فيتنام'}
+    items, err = fd.exempt_item(a, 'فحم نشارة خشب مضغوط')
+    assert items == [] and 'تعارض' in err and '4402.90' in err
+    assert fd.exempt_item(dict(a, goods='Sawdust briquettes'), 'نشارة خشب مضغوط') is None
+    items, err = fd.exempt_item(dict(a, goods='Sawdust briquettes', hs='44029000'), 'قوالب')
+    assert not err and items[0]['h'] == '440290000000'
+    from app import virtual_office
+    role = virtual_office.DEPARTMENTS['clearance']['role']
+    assert '4401' in role and 'نشارة خشب مضغوط،' not in role
+
+
 AIR = {'customs': 'مطار الملك خالد', 'importer': 'شركة علي شار للمقاولات', 'invoice_type': 'EXW', 'invoice_number': 'F5723-2026-02',
        'invoice_total': '80,001.78', 'currency': 'eur', 'exporter': 'SERIMAX SAS', 'description': 'قطع غيار معدات لحام',
        'delivery_order': '85848726', 'manifest': '199876', 'manifest_year': '2026', 'freight': '1,182.96'}

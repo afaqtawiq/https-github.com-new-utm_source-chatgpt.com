@@ -4,10 +4,13 @@ The owner can add more items through Faisal («سجّل مادة مستثناة 
 """
 import re
 
+CHARCOAL = 'الفحم النباتي'
 DEFAULTS = (
     # Owner 21 Dec 2026: «فيصل الى يومنا ما يعرف ان الفحم مستثنى من سابر» — any charcoal (wood, sawdust briquettes,
-    # shisha, HS 4402), not mineral coal (2701).
-    ('الفحم النباتي', r'فحم\s*(ال)?(نباتي|خشبي|خشب|شجر|شيشه|شيشة|نشار|مضغوط|بريكيت|قوالب)|charcoal|briquette|(?<!\d)4402\d*', ''),
+    # shisha, HS 4402), not mineral coal (2701). Compressed sawdust that is NOT carbonized (briquettes/pellets, HS 4401)
+    # is not charcoal and is not on this list (Hind, 31 Dec 2026: the list and the tariff line contradicted each other).
+    (CHARCOAL, r'فحم\s*(من\s*)?(ال)?(نباتي|خشبي|خشب|شجر|شيشه|شيشة|نشار|مضغوط|بريكيت|قوالب)|بريكيت\s*(ال)?فحم'
+               r'|charcoal|(?<!sawdust\s)(?<!wood\s)briquette|(?<!\d)4402\d*', ''),
     ('سلندر (أسطوانة) غاز الطهي', r'(سلندر|سلندرات|اسطوان[ةه]|أسطوان[ةه]|اسطوانات|أسطوانات|جر[ةه])\s*(ال)?غاز|gas\s*cylinder|lpg\s*cylinder', ''),
     ('أنبوب درب الحقن (أطقم المحاليل الوريدية)', r'درب\s*(ال)?حقن|انبوب\s*(ال)?درب|أنبوب\s*(ال)?درب|\bدرب\b.*(وريد|محلول|محاليل)|i\.?v\.?\s*set|infusion\s*set',
      'منتج طبي: تبقى متطلبات هيئة الغذاء والدواء (تسجيل الجهاز الطبي/إذن الفسح).'),
@@ -54,6 +57,17 @@ def match(text):
         if _norm(row['name']) and _norm(row['name']) in n:
             return {'name': row['name'], 'note': row.get('note') or ''}
     return None
+
+
+def hs_conflict(item, hs):
+    """Error text when an office-exempt item carries a tariff line of other goods, else ''.
+    Charcoal (incl. compressed-sawdust charcoal briquettes) is HS 4402; 4401 is wood/sawdust NOT carbonized."""
+    digits = re.sub(r'\D', '', str(hs or ''))
+    if item and item.get('name') == CHARCOAL and digits[:4] and digits[:4] != '4402':
+        return (f'تعارض: الصنف فحم (مستثنى من سابر) لكن البند {digits} ليس بند الفحم 4402'
+                + (' — البند 4401 لنشارة/قوالب خشب غير متفحمة وهي ليست ضمن المستثنى' if digits.startswith('4401') else '')
+                + '. راجع الفاتورة: إن كان فحمًا فالبند 4402.90 (فحم نشارة الخشب المضغوط/البريكيت)، وإلا فالصنف يحتاج سابر كالمعتاد.')
+    return ''
 
 
 def listing():
