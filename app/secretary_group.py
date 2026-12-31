@@ -537,8 +537,9 @@ def outage(now=None):
             ON CONFLICT(singleton) DO UPDATE SET warned_at=EXCLUDED.warned_at
             WHERE secretary_group_outages.warned_at<=EXCLUDED.warned_at-INTERVAL '3 hours' RETURNING warned_at""", (now,)).fetchone():
             return ''
-    from app import mgmt_group
-    why = 'جهاز العمل غير متصل' if not mgmt_group.runner_online() else 'لم يتم التحقق من القروب على واتساب ويب'
+    from app import mgmt_group, wa_session
+    # Request #29 (31 Dec 2026): the cause from the WhatsApp Web session log, not one guess for every outage.
+    why = wa_session.reason() or ('جهاز العمل غير متصل' if not mgmt_group.runner_online() else 'لم يتم التحقق من القروب على واتساب ويب')
     return (f"⚠️ تنبيهات المكتب متوقفة: {row['n']} تنبيه لم يصل لقروب السكرتارية منذ "
             f"{row['oldest'].astimezone(dt.timezone(dt.timedelta(hours=3))).strftime('%d/%m %H:%M')}.\n"
             f'السبب: {why}.\nافتح واتساب ويب على جهاز العمل وتأكد أن القروب ظاهر.')

@@ -300,6 +300,24 @@ async def send_now(text):
     return await deliver_email(text)
 
 
+async def warn_session():
+    """Request #29 (31 Dec 2026): the owner hears about a WhatsApp Web drop on the work computer within ~15 minutes, with
+    the cause, instead of from a member of the group. Only this short alert goes to his own WhatsApp (email if refused)."""
+    from app import wa_session, zernio_whatsapp as z
+    text = await run_in_threadpool(wa_session.check)
+    if not text:
+        return ''
+    owner = os.getenv('WHATSAPP_COMMAND_OWNER', '').strip()
+    print('WA_SESSION_ALERTED', flush=True)
+    if owner:
+        try:
+            await z.send(owner, text)
+            return 'whatsapp'
+        except Exception as exc:
+            print('WA_SESSION_ALERT_WHATSAPP_FAILED', type(exc).__name__, flush=True)
+    return await deliver_email(text)
+
+
 async def warn_outage():
     """The group is stuck: only this short warning goes to the owner's own WhatsApp (email if refused). The notices
     themselves stay in the group's queue."""
@@ -378,6 +396,8 @@ def register_worker(app):
                 from app import secretary_group
                 await run_in_threadpool(secretary_group.process)
                 await run_in_threadpool(secretary_group.flush)
+                if rounds % 10 == 0:  # every 5 minutes: log WhatsApp Web drops/recoveries, alert on a lasting drop
+                    await warn_session()
                 if rounds % 20 == 0:  # every 10 minutes, never right after a restart
                     await warn_outage()
             except asyncio.CancelledError:
