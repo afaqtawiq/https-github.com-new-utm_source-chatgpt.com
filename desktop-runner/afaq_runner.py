@@ -1286,7 +1286,13 @@ class Task:
         and take it from a real download, from the new tab's blob, or from the preview's own download button."""
         import base64
         downloads = []
-        page.on('download', downloads.append)
+
+        def on_download(d):
+            # A plain function: Playwright tags handlers with an attribute, which a builtin like list.append cannot
+            # take (30 Dec 2026: every Mawaqid group file failed with "'builtin_function_or_method' object has no
+            # attribute '_pw_impl_instance_'").
+            downloads.append(d)
+        page.on('download', on_download)
         before = set(self.context.pages)
         try:
             arrow = row.locator('[data-icon="audio-download"], [data-icon="media-download"], [data-icon="download"]').first
@@ -1326,7 +1332,7 @@ class Task:
             return None
         finally:
             try:
-                page.remove_listener('download', downloads.append)
+                page.remove_listener('download', on_download)
             except Exception:
                 pass
             try:
