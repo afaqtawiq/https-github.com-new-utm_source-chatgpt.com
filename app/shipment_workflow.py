@@ -354,7 +354,15 @@ def _prepare(row, step, text, label, email_subject=None, to_line=None):
                       subject=email_subject or f"{label} — بوليصة {row['bill_no']} — آفاق طويق")
     if not action['whatsapp'] and not action['email']:
         return ''
-    if to_line and step == 'delivery_order':
+    standing = False
+    if to_line:
+        try:
+            from app import standing_approval
+            standing = standing_approval.enabled() and not standing_approval.MONEY.search(f'{email_subject or ""} {text}')
+        except Exception:
+            standing = False
+    if to_line and (step == 'delivery_order' or standing):
+        # Owner 31 Dec 2026 (standing approval): every request/follow-up to the line goes out at once, the owner is told.
         # Owner (3 Dec 2026): «في اجراء رسمي منتظرني ليش» — requesting the D/O and its invoice from the shipping line is
         # a routine official step: it goes from the official mailbox at once; the manager is told, not asked.
         return '✅ ' + execute(action).lstrip('✅ ').strip()

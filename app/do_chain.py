@@ -31,7 +31,7 @@ ALIASES = {'requested': ('طلب الإذن',), 'invoice': ('فاتورة', 'ا�
            'linked': ('ربط', 'الربط', 'مربوط', 'انربط'), 'returned': ('إعادة', 'اعادة', 'إرجاع', 'ارجاع'),
            'closed': ('تقفيل', 'إقفال', 'اقفال')}
 OUT_OF_PORT = ('trucking', 'delivered', 'returned')  # the box left the port, so its D/O was linked
-SLOTS = (9, 14)
+SLOTS = (9, 14, 18)  # morning, afternoon and the evening report (owner, 31 Dec 2026)
 LOOKBACK_DAYS = 45
 
 
@@ -329,7 +329,7 @@ def tick(now=None):
 
 
 CHECKED = ('requested', 'invoice', 'paid', 'linked')  # links the FASAH proof can settle
-CHECK_SLOTS = (8, 13)  # 30–60 min before the 9:00 / 14:00 digests, so the digest shows a fresh proof
+CHECK_SLOTS = (8, 13, 17)  # 30–60 min before the 9:00 / 14:00 / 18:00 digests, so the digest shows a fresh proof
 CHECK_ACTOR = 'متابعة تلقائية سلطان'
 
 
