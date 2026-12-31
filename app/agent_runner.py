@@ -59,7 +59,9 @@ KINDS = {
     'platform_signup': 'تعبئة نموذج التسجيل في منصة نقل ورفع مستندات المؤسسة — بدون كلمة مرور وبدون إرسال',
     'wa_group_post': 'كتابة رسالة المكتب في قروب «آفاق طويق الإدارة والمحاسبة» من واتساب ويب (بطلب المالك)',
     'wa_group_read': 'قراءة آخر رسائل قروبات واتساب ويب (وتنزيل ملفاتها عند طلب قسم) — قراءة فقط بدون كتابة',
+    'odex_invoices': 'دخول ODeX بحساب المكتب وإصدار/قراءة فواتير البوالص (Get Invoice) — بدون سداد',
 }
+PORTAL_HOSTS = {'odex_invoices': ['online.odexglobal.com', 'odexglobal.com']}
 FILE_TYPES = {'application/pdf', 'text/csv', 'text/plain', 'image/png', 'image/jpeg',
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
 STATUS_AR = {'queued': 'بالانتظار', 'running': 'قيد التنفيذ', 'stopping': 'جارٍ الإيقاف', 'stopped': 'أوقفت',
@@ -460,6 +462,10 @@ def create_task(kind, params, actor=''):
         if not re.fullmatch(r'\d{3,8}|\d{14}', str(params.get('number') or '')):
             return None, 'اذكر رقم البيان السابق (أو رقمه المرجعي من 14 رقم).'
         params = {'number': str(params['number']), 'which': 'import'}
+    if kind == 'odex_invoices':
+        bills = [re.sub(r'[^A-Za-z0-9]', '', str(b)).upper() for b in (params.get('bills') or [])]
+        bills = list(dict.fromkeys(b for b in bills if 8 <= len(b) <= 25))[:15]
+        params = {'bills': bills}
     if kind == 'fasah_do_check':
         nums = [re.sub(r'\D', '', str(n)) for n in (params.get('numbers') or [])]
         nums = list(dict.fromkeys(n for n in nums if re.fullmatch(r'\d{6,8}', n)))[:15]
@@ -562,7 +568,7 @@ def violation(c, tid, url):
 
 
 _UPDATE_GAP = {}
-RUNNER_REV = '2026-12-30b'
+RUNNER_REV = '2026-12-31a'
 
 
 @router.post('/api/runner/claim')
@@ -621,7 +627,7 @@ def claim(request: Request):
     if 'url' in params and not task_domain_allowed(params['url'], task['kind']):
         stop_task(task['id'], 'رابط غير مسموح')
         return {'task': None}
-    domains = list(SABER_HOSTS) if task['kind'] in SABER_KINDS else allowed_domains() + (['web.whatsapp.com'] if task['kind'] in ('wa_group_post', 'wa_group_read') else [])
+    domains = list(SABER_HOSTS) if task['kind'] in SABER_KINDS else allowed_domains() + (['web.whatsapp.com'] if task['kind'] in ('wa_group_post', 'wa_group_read') else []) + PORTAL_HOSTS.get(task['kind'], [])
     return {'task': {'id': task['id'], 'kind': task['kind'], 'params': params}, 'allowed_domains': domains,
             'allow_http_loopback': os.getenv('RUNNER_ALLOW_HTTP_LOOPBACK') == '1'}
 
@@ -774,6 +780,21 @@ async def upload(tid: int, request: Request):
     return {'id': row['id'] if row else None, 'duplicate': row is None, 'sha256': digest}
 
 
+@router.get('/api/runner/tasks/{tid}/portal-login')
+def portal_login(tid: int, request: Request):
+    """The work computer's sign-in for the portal of ITS running task only (app/portal_accounts.py). Never logged."""
+    device = device_for(request)
+    from app import portal_accounts
+    portal = next((k for k, v in portal_accounts.PORTALS.items()), None)
+    with db() as c:
+        task = own_task(c, device, tid)
+        portal = next((k for k, v in portal_accounts.PORTALS.items() if v[2] == task['kind']), None)
+        creds = portal_accounts.for_task(c, portal, task, device) if portal else None
+    if not creds:
+        raise HTTPException(404, 'no account')
+    return creds
+
+
 @router.post('/api/runner/tasks/{tid}/finish')
 async def finish(tid: int, request: Request):
     device = device_for(request)
@@ -787,7 +808,7 @@ async def finish(tid: int, request: Request):
             status = 'stopped'
         if status == 'done':
             verified = c.execute('SELECT COUNT(*) n FROM runner_files WHERE task_id=%s AND verified', (tid,)).fetchone()['n']
-            if task['kind'] in SABER_KINDS + ('download_test', 'download_file', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'read_page', 'inspect_form', 'fasah_fill', 'platform_signup', 'fasah_do_check') and not verified:
+            if task['kind'] in SABER_KINDS + ('download_test', 'download_file', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'read_page', 'inspect_form', 'fasah_fill', 'platform_signup', 'fasah_do_check', 'odex_invoices') and not verified:
                 status = 'failed'  # never «done» without a verified result
         c.execute('UPDATE runner_tasks SET status=%s,result_json=%s,finished_at=%s WHERE id=%s',
                   (status, json.dumps(body.get('result') or {}, ensure_ascii=False)[:20000], utcnow(), tid))
@@ -828,6 +849,15 @@ async def finish(tid: int, request: Request):
         from app import do_chain
         why = str((body.get('result') or {}).get('error') or (body.get('result') or {}).get('note') or '')
         threading.Thread(target=do_chain.check_failed, args=(why,), daemon=True).start()
+    if status == 'done' and task['kind'] == 'odex_invoices':
+        import threading
+        from app import portal_accounts
+        threading.Thread(target=portal_accounts.odex_after, args=(tid,), daemon=True).start()
+    if status != 'done' and task['kind'] == 'odex_invoices':
+        why = str((body.get('result') or {}).get('error') or (body.get('result') or {}).get('note') or '')[:200]
+        print('ODEX_FAILED', tid, repr(why), flush=True)
+        if 'دخول' in why or 'login' in why.lower():
+            notify('⚠️ سلطان: لم أستطع الدخول إلى ODeX من جهاز العمل (' + why[:120] + '). راجع حساب ODeX في /settings/portals.')
     if status == 'done' and task['kind'] == 'fasah_do_check':
         import threading
         from app import do_chain

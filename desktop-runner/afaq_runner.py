@@ -124,7 +124,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-30b'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-31a'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -3412,6 +3412,105 @@ class Task:
       }
       return {result: 'other', text: 'ما ظهرت مواعيد ولا رسالة خلال 30 ثانية'};
     }"""
+
+    ODEX = 'https://online.odexglobal.com'
+    ODEX_ROWS_JS = """() => {
+        const tables = [...document.querySelectorAll('table')];
+        for (const t of tables) {
+            const head = [...t.querySelectorAll('thead th, tr:first-child th')].map(x => x.innerText.replace(/\\s+/g, ' ').trim());
+            if (!head.some(h => /Invoice Number/i.test(h))) continue;
+            const idx = n => head.findIndex(h => new RegExp(n, 'i').test(h));
+            const out = [];
+            for (const tr of t.querySelectorAll('tbody tr')) {
+                const td = [...tr.querySelectorAll('td')].map(x => x.innerText.replace(/\\s+/g, ' ').trim());
+                if (td.length < 5) continue;
+                const g = n => { const i = idx(n); return i >= 0 ? (td[i] || '') : ''; };
+                out.push({number: g('Invoice Number'), bill: g('BL Number'), type: g('Invoice Type'), currency: g('CCY'),
+                          amount: g('Amount'), paid: g('^Paid'), due: g('Due Date'), date: g('Invoice Date'),
+                          customer: g('Customer'), sadad: g('SADAD'), confirmed: g('Confirmed')});
+            }
+            return out;
+        }
+        return [];
+    }"""
+
+    def odex_sign_in(self, page):
+        """Owner 31 Dec 2026: the office signs in to ODeX itself with the account he saved in /settings/portals.
+        The password goes only into ODeX's own password box; it is never logged, screenshotted or stored here."""
+        if '/auth/login' not in page.url:
+            return True
+        creds = self.api.get(f'/api/runner/tasks/{self.id}/portal-login')
+        user = page.locator('input[name="username"]').first
+        pwd = page.locator('input[name="password"]').first
+        user.fill(str(creds.get('username') or ''), timeout=15000)
+        pwd.fill(str(creds.get('password') or ''), timeout=15000)
+        creds = None
+        page.locator('button[type="submit"]').first.click(timeout=15000)
+        for _ in range(30):
+            page.wait_for_timeout(1000)
+            if '/auth/login' not in page.url:
+                return True
+            if page.locator('input[autocomplete="one-time-code"], input[name*="otp" i], input[placeholder*="OTP" i]').count():
+                raise ValueError('تعذر الدخول: ODeX طلب رمز تحقق — يلزم دخول يدوي مرة')
+            if page.locator('iframe[src*="captcha"], .g-recaptcha, [class*="captcha" i]').count():
+                raise ValueError('تعذر الدخول: ODeX طلب التحقق «لست روبوت» — يلزم دخول يدوي مرة')
+        raise ValueError('تعذر الدخول إلى ODeX بالحساب المحفوظ (تحقق من البريد وكلمة المرور في /settings/portals)')
+
+    def do_odex_invoices(self):
+        """سلطان (owner, 31 Dec 2026): sign in to ODeX, release each open bill's invoices («Get Invoice») and read the
+        Invoice Dashboard (number, B/L, type, amount, paid, SADAD). Nothing is paid here — the owner pays."""
+        bills = [str(b) for b in (self.params.get('bills') or [])][:15]
+        page = next((p for p in self.context.pages if 'odexglobal.com' in (p.url or '') and not p.is_closed()), None)
+        if page is None:
+            page = self.open(self.ODEX + '/app')
+        else:
+            page.goto(self.ODEX + '/app', wait_until='domcontentloaded', timeout=60000)
+        self.keep.add(page)
+        self.wait(page, 5)
+        self.odex_sign_in(page)
+        self.step('دخلت ODeX ✅', True)
+        page.goto(self.ODEX + '/payment', wait_until='domcontentloaded', timeout=60000)
+        self.wait(page, 6)
+        for bill in bills:
+            self.poll()
+            try:
+                page.get_by_role('button', name='Get Invoice').first.click(timeout=10000)
+                self.wait(page, 2)
+                box = page.locator('[role="dialog"] input, .modal input').first
+                box.fill(bill, timeout=8000)
+                box.press('Enter')
+                self.wait(page, 4)
+                pick = page.locator('[role="dialog"] tbody tr input[type="checkbox"], .modal tbody tr input[type="checkbox"]')
+                if pick.count():
+                    for i in range(min(pick.count(), 10)):
+                        try:
+                            pick.nth(i).check(timeout=3000)
+                        except Exception:
+                            pass
+                    page.locator('[role="dialog"] button, .modal button').filter(has_text='Get Invoice').last.click(timeout=8000)
+                    self.wait(page, 5)
+                    self.step(f'طلبت فاتورة البوليصة {bill} على ODeX', True)
+                else:
+                    self.step(f'البوليصة {bill}: لا توجد فاتورة جديدة للإصدار الآن', True)
+                page.keyboard.press('Escape')
+            except Stop:
+                raise
+            except Exception as exc:
+                self.step(f'البوليصة {bill}: تعذر «Get Invoice» ({type(exc).__name__})', False)
+                try:
+                    page.keyboard.press('Escape')
+                except Exception:
+                    pass
+        page.goto(self.ODEX + '/payment', wait_until='domcontentloaded', timeout=60000)
+        self.wait(page, 8)
+        rows = page.evaluate(self.ODEX_ROWS_JS) or []
+        if bills:
+            wanted = set(bills)
+            rows = [r for r in rows if str(r.get('bill') or '').replace(' ', '').upper() in wanted] or rows[:20]
+        self.step(f'قرأت {len(rows)} فاتورة من لوحة الفواتير', True)
+        path = self.dir / 'odex_invoices.json'
+        path.write_text(json.dumps(rows[:40], ensure_ascii=False), encoding='utf-8')
+        return self.upload(path)
 
     def do_fasah_do_check(self):
         """سلطان (owner, 26 Dec 2026): «تأخير إذن التسليم تقصير مباشر — المفروض يتابع الفاتورة والسداد وربط الإذن».
