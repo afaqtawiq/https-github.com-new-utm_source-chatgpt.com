@@ -413,6 +413,7 @@ SYSTEM = ('أنت مساعد الأوامر لفريق آفاق طويق (تخل
 
 HONESTY = ('\nالصدق في الحالة (المالك 3 ديسمبر 2026: «وكيل ذكاء اصطناعي ام وكيل غباء اصطناعي»): '
            'لا تقل «جهّزت» أو «أُرسل» أو «نُفذ» أو «حُفظ» أو «حُذف» إلا إذا قالته نتيجة أداة في هذا الدور بنصها؛ وإن لم تستدعِ أداة فلم يحدث شيء. '
+           'ولا تقل «تم تشغيل» أو «المهمة جارية» أو «جهاز العمل يفتح/يجمع» ولا تذكر رقم مهمة (#) إلا من نتيجة أداة في هذا الدور؛ لا تنقل رقم مهمة من رد سابق. '
            'لا تخترع أوقاتًا أو سجلات («أُرسل الساعة 11:17») ولا تنسب لإيميل محتوى لم تره في نتيجة الأداة. '
            'إذا تأخر شيء أو أخطأت: اعترف في سطر واحد بما حدث فعلًا ونفّذ التصحيح فورًا بالأدوات، ولا تلم المالك أو الفريق '
            'ولا تقل «مو تأخير مني». إذا أرسل المالك «نفذ» ولم يُنفذ شيء فالخلل عندنا: نفّذ المطلوب الآن. '
@@ -2547,7 +2548,35 @@ def confirm_codes(text, messages):
         text += '\n\n⚠️ لم يُجهَّز أي أمر فعليًا بعد (لا يوجد رمز تأكيد) — اطلبه مرة أخرى بوضوح.'
     return text
 
-  
+# هند (1 Jan 2027, request #30): سلطان answered «تم تشغيل جمع الملفات من القروب … المهمة جارية على جهاز العمل (#12191)»
+# while no group_files task had run for that group; it only ran once the group name was given again (#12193).
+# A reply may say a task started / is running, or name a task number, only when a tool result of THIS turn says so.
+TASK_CLAIM_RE = re.compile(
+    r'(?:تم\s+(?:تشغيل|بدء|إطلاق|اطلاق)|(?:ال)?مهم[ةه]\s+(?:جاري[ةه]|قيد\s+التنفيذ|تعمل|شغال[ةه])|'
+    r'جار(?:ي|ٍ)?\s+(?:الآن\s+)?(?:جمع|تشغيل|التنفيذ|تنفيذ)|جهاز\s+العمل\s+(?:يفتح|يعمل|يجمع|يقرأ|يشتغل)|'
+    r'(?:تعمل|جارية|جاريه)\s+على\s+جهاز\s+العمل)')
+TASK_NO_RE = re.compile(r'#\s*(\d{4,})')
+UNBACKED_TASK_NOTE = ('\nتنبيه النظام: ردك السابق ذكر تشغيل مهمة أو رقم مهمة لا تؤكده أي نتيجة أداة في هذا الدور. '
+                      'إن كان الطلب يحتاج تنفيذًا فاستدعِ الأداة المناسبة الآن (مثل group_files باسم القروب كما كتبه المرسل)، '
+                      'وإلا فقل بوضوح ما الذي لم يبدأ بعد وما الناقص. لا تذكر رقم مهمة إلا من نتيجة أداة.')
+UNBACKED_TASK_WARNING = ('⚠️ لم تُشغَّل أي مهمة فعليًا في هذا الرد — لا توجد نتيجة أداة تؤكد التنفيذ أو رقم المهمة. '
+                         'ما يلي ليس تأكيد تنفيذ؛ أعد الطلب مع الاسم الصريح (مثل اسم القروب كما يظهر في واتساب).\n\n')
+
+
+def unbacked_task_claim(text, messages, raw=''):
+    """True when the reply claims a started/running task, or names a task number, that no tool result of this turn
+    (nor the request itself) backs. Numbers from earlier replies in the history do not count: they were not verified now."""
+    if not text:
+        return False
+    tool_text = '\n'.join(str(r.get('content') or '') for m in messages if m.get('role') == 'user' and isinstance(m.get('content'), list)
+                          for r in m['content'] if isinstance(r, dict) and r.get('type') == 'tool_result')
+    backed = set(TASK_NO_RE.findall(tool_text)) | set(TASK_NO_RE.findall(str(raw or '')))
+    claimed = set(TASK_NO_RE.findall(text))
+    if claimed - backed and (TASK_CLAIM_RE.search(text) or re.search(r'مهم[ةه]\s*\(?\s*#', text) or re.search(r'#\s*\d{4,}\s*\)', text)):
+        return True
+    return bool(TASK_CLAIM_RE.search(text)) and not tool_text.strip()
+
+
 def office_partial_result(messages, reason):
     """Keep real tool results and codes if the final model answer is interrupted."""
     tool_turns = [m['content'] for m in messages if m.get('role') == 'user' and isinstance(m.get('content'), list)
@@ -2684,6 +2713,7 @@ def run_agent(c, raw):
             messages += [{'role': 'user', 'content': command}, {'role': 'assistant', 'content': answer}]
     messages.append({'role': 'user', 'content': office_conversation.bounded_request(raw) if office else raw[:2000]})
     retried_menu = False
+    retried_claim = False
     tools_used = False
     for _ in range(6):
         try:
@@ -2710,6 +2740,13 @@ def run_agent(c, raw):
                     continue
                 if office and office['key'] == 'finance':
                     text = office_conversation.finance_plan(raw) or text
+            if unbacked_task_claim(text, messages, raw):
+                if not retried_claim:
+                    retried_claim = True
+                    system += UNBACKED_TASK_NOTE
+                    continue
+                print('COMMAND_AGENT_UNBACKED_TASK_CLAIM', (office or {}).get('key'), flush=True)
+                text = UNBACKED_TASK_WARNING + text
             if office:
                 # Keep the result's final details and append every real confirmation
                 # code after any length limit, not before it.
