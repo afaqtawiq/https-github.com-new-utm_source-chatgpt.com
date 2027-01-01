@@ -877,11 +877,13 @@ async def office_tts(request: Request):
     if len(words) < 2 or not __import__('os').getenv('OPENAI_API_KEY'):
         raise HTTPException(503, 'الصوت غير متاح')
     try:
-        audio = await driver_voice.speak(words, lang, driver_voice.MANAGER_STYLE if lang == 'ar' else None)
+        style = driver_voice.MANAGER_STYLE if lang == 'ar' else None
+        mp3 = (body or {}).get('format') == 'mp3'
+        audio = await driver_voice.speak(words, lang, style, audio_format='mp3') if mp3 else await driver_voice.speak(words, lang, style)
     except Exception as exc:
         print('OFFICE_TTS', type(exc).__name__, str(exc)[:120], flush=True)
         raise HTTPException(503, 'الصوت غير متاح')
-    return Response(audio, media_type='audio/ogg', headers={'Cache-Control': 'no-store'})
+    return Response(audio, media_type='audio/mpeg' if mp3 else 'audio/ogg', headers={'Cache-Control': 'no-store'})
 
 
 MAX_UPLOAD = 15 * 1024 * 1024
@@ -1396,6 +1398,11 @@ def ask(key, text, author, manager=True, channel='المنصة', owner=None, att
     office_scope['history'] = past
     if meeting:
         office_scope['system'] += '\n' + MEETING_NOTE
+    if key == 'exchange' and channel == 'المنصة' and manager and not meeting:
+        office_scope['system'] += ('\nفي محادثتك المباشرة في المكتب يمكن للواجهة تحويل ردك إلى مقطع صوتي قابل للتشغيل عند طلب المالك أو استخدامه الميكروفون. '
+                                  'إذا طلب المالك ردًا صوتيًا، أجب عن سؤاله بمحتوى واضح ومناسب للنطق بدل رفض القدرة على الصوت. '
+                                  'إذا لم يذكر سؤالًا فاطلب منه ما يريد معرفته. لا تدّع نجاح توليد المقطع، فالواجهة تعرض النتيجة الفعلية. '
+                                  'هذه الخاصية للمحادثة داخل المكتب، وليست إذنًا بإرسال أي شيء إلى واتساب.')
     scope_token = command_agent.OFFICE.set(office_scope)
     doc_token = staff_documents.SENDER.set(owner) if owner else None
     from app import client_documents
