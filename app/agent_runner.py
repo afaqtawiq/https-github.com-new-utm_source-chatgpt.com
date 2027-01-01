@@ -959,12 +959,34 @@ def should_notify(kind, status, body):
 
 # ---------- FASAH results -> accounts (read here, record only after «نفذ CODE») ----------
 
+_NOTIFY_TASKS = set()
+
+
 def notify(text):
+    # Called both from plain threads and from inside the running event loop
+    # (e.g. the ODeX failure path). asyncio.run() fails inside a running loop,
+    # which silently dropped the owner's alert, so schedule it there instead.
     import asyncio
     from app.owner_briefing import deliver
     try:
-        asyncio.run(deliver(text))
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    try:
+        if loop is None:
+            asyncio.run(deliver(text))
+            return
+        task = loop.create_task(deliver(text))
+        _NOTIFY_TASKS.add(task)
+        task.add_done_callback(_notify_done)
     except Exception as exc:
+        print('RUNNER_NOTIFY', type(exc).__name__, str(exc)[:120], flush=True)
+
+
+def _notify_done(task):
+    _NOTIFY_TASKS.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        exc = task.exception()
         print('RUNNER_NOTIFY', type(exc).__name__, str(exc)[:120], flush=True)
 
 
