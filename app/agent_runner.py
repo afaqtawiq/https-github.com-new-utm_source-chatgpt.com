@@ -568,7 +568,7 @@ def violation(c, tid, url):
 
 
 _UPDATE_GAP = {}
-RUNNER_REV = '2026-12-31a'
+RUNNER_REV = '2027-01-01a'
 
 
 @router.post('/api/runner/claim')
@@ -597,6 +597,9 @@ def claim(request: Request):
         c.execute("""UPDATE runner_tasks SET status='stopped',finished_at=%s,
             result_json='{"error":"أُلغيت: مهمة فسح قديمة (أكثر من يوم بالانتظار)"}'
             WHERE status='queued' AND kind LIKE 'fasah%%' AND created_at<NOW()-INTERVAL '1 day'""", (utcnow(),))
+        c.execute("""UPDATE runner_tasks SET status='stopped',finished_at=%s,
+            result_json='{"error":"أُلغيت: انتظرت تسجيل الدخول في فسح أكثر من يوم"}'
+            WHERE status='waiting_login' AND created_at<NOW()-INTERVAL '1 day'""", (utcnow(),))
         c.execute("""UPDATE runner_tasks SET status='stopped',finished_at=%s,
             result_json='{"error":"مهمة سابر قديمة؛ يلزم طلب جديد"}'
             WHERE status='queued' AND kind LIKE 'saber%%' AND created_at<NOW()-INTERVAL '30 minutes'""", (utcnow(),))
@@ -669,6 +672,8 @@ async def step(tid: int, request: Request):
             url = ''  # login redirects may contain authorization parameters.
         c.execute('INSERT INTO runner_steps(task_id,ok,text,url,screenshot,created_at) VALUES(%s,%s,%s,%s,%s,%s)',
                   (tid, bool(body.get('ok', True)), str(body.get('text') or '')[:1000], url[:300] or None, data, utcnow()))
+    if body.get('login_required') == 'fasah' and task['kind'].startswith('fasah'):
+        login_alert(tid, task)  # request #31: an alert at once, not a silent 10-minute wait
     if task['kind'].startswith('wa_'):  # 15 Dec 2026: WhatsApp Web steps in the log, to see where a read/post stops
         print('RUNNER_STEP', tid, task['kind'], 'ok' if body.get('ok', True) else 'FAIL', str(body.get('text') or '')[:160], flush=True)
     return {'stop': task['status'] != 'running'}
@@ -813,9 +818,15 @@ async def finish(tid: int, request: Request):
         c.execute('UPDATE runner_tasks SET status=%s,result_json=%s,finished_at=%s WHERE id=%s',
                   (status, json.dumps(body.get('result') or {}, ensure_ascii=False)[:20000], utcnow(), tid))
     try:
+        parked = park_for_login(tid, task, status, body)
+    except Exception as exc:  # parking is a convenience: the finish itself is already saved
+        print('RUNNER_PARK_FAILED', tid, type(exc).__name__, str(exc)[:120], flush=True)
+        parked = False
+    try:
         import asyncio
         from app.owner_briefing import deliver
         auto = str(task.get('created_by') or '').startswith('متابعة تلقائية') or str(task.get('created_by') or '') == 'تلقائي'
+        auto = auto or parked  # a parked task is reported once by login_alert, not again as a failure
         p = json.loads(task.get('params_json') or '{}')
         # Owner (23 Nov 2026): «أوقف الإزعاج — رسالة واحدة تكفي». Batch reads report once (batch summary); the same
         # failure is reported once per 30 minutes with a count, not one WhatsApp per task.
@@ -838,7 +849,9 @@ async def finish(tid: int, request: Request):
         print('RUNNER_DETAILS_FAILED', tid, params.get('number'), status, repr(error), flush=True)
         if params.get('batch'):  # a failed read must not leave the batch summary waiting forever
             import threading
-            if status == 'failed' and int(params.get('retry') or 0) < 2:
+            if parked:
+                pass  # re-runs after the FASAH sign-in; the batch waits for that read
+            elif status == 'failed' and int(params.get('retry') or 0) < 2:
                 # FASAH screens are flaky (slow list, modal not closed): read the same declaration again, up to 2 retries.
                 create_task('fasah_details', {**params, 'retry': int(params.get('retry') or 0) + 1}, task.get('created_by') or 'تلقائي')
             else:
@@ -932,6 +945,64 @@ async def finish(tid: int, request: Request):
         from app import shipment_tracking
         threading.Thread(target=shipment_tracking.after_page, args=(tid, status), daemon=True).start()
     return {'status': status}
+
+
+# ---------- FASAH sign-in: alert at once, re-run after the sign-in (request #31, 1 Jan 2027) ----------
+
+_LOGIN_ALERT = [0.0]
+LOGIN_ALERT_GAP = 30 * 60
+
+
+def login_alert(tid, task):
+    """FASAH asked for a manual sign-in on the work computer. One short alert (at most every 30 minutes, whatever the
+    number of tasks waiting) so someone signs in now, instead of the task waiting silently and failing."""
+    now = time.time()
+    if now - _LOGIN_ALERT[0] < LOGIN_ALERT_GAP:
+        return False
+    _LOGIN_ALERT[0] = now
+    import threading
+    text = (f'🔐 فسح يطلب تسجيل الدخول على جهاز العمل (المهمة #{tid} — {KINDS.get(task["kind"], task["kind"])}). '
+            'سجّل الدخول بنفسك في نافذة فسح على الجهاز؛ المهام المنتظرة تُعاد تلقائيًا بعد الدخول.')
+    threading.Thread(target=notify, args=(text,), daemon=True).start()
+    print('RUNNER_FASAH_LOGIN_ALERT', tid, task['kind'], flush=True)
+    return True
+
+
+def park_for_login(tid, task, status, body):
+    """A FASAH task that ran out of time at the sign-in is not lost: a copy waits (status «waiting_login», never claimed)
+    and is queued again when the runner reports the sign-in done (/api/runner/login-ready). One copy per request, once:
+    a copy that hits the sign-in again fails for real. Copies older than a day are stopped in claim()."""
+    result = (body or {}).get('result') if isinstance((body or {}).get('result'), dict) else {}
+    if status != 'failed' or result.get('login_required') != 'fasah' or not str(task.get('kind') or '').startswith('fasah'):
+        return False
+    params = json.loads(task.get('params_json') or '{}')
+    if params.get('login_resume_of'):
+        return False
+    params['login_resume_of'] = tid
+    with db() as c:
+        dup = c.execute("SELECT 1 FROM runner_tasks WHERE status='waiting_login' AND kind=%s AND params_json::jsonb - 'login_resume_of' = %s::jsonb LIMIT 1",
+                        (task['kind'], json.dumps({k: v for k, v in params.items() if k != 'login_resume_of'}, ensure_ascii=False))).fetchone()
+        if dup:
+            return True
+        c.execute("INSERT INTO runner_tasks(kind,params_json,status,created_by,created_at) VALUES(%s,%s,'waiting_login',%s,%s)",
+                  (task['kind'], json.dumps(params, ensure_ascii=False), task.get('created_by') or '', utcnow()))
+    print('RUNNER_PARKED_FOR_LOGIN', tid, task['kind'], flush=True)
+    return True
+
+
+@router.post('/api/runner/login-ready')
+async def login_ready(request: Request):
+    """The runner saw FASAH signed in on the work computer: the tasks waiting for that sign-in are queued again."""
+    device_for(request)
+    body = await request.json()
+    if body.get('portal') != 'fasah':
+        raise HTTPException(400, 'unknown portal')
+    with db() as c:
+        rows = c.execute("""UPDATE runner_tasks SET status='queued' WHERE status='waiting_login' AND kind LIKE 'fasah%%'
+            AND created_at>NOW()-INTERVAL '1 day' RETURNING id""").fetchall()
+    _LOGIN_ALERT[0] = 0.0  # a later sign-in request is alerted again at once
+    print('RUNNER_LOGIN_READY', [r['id'] for r in rows], flush=True)
+    return {'queued': len(rows)}
 
 
 _LAST_FAILURE = {}
