@@ -62,16 +62,21 @@ def spoken_part(text):
     return lang, words.strip()[:1500]
 
 
-async def speak(text, lang, style=None):
+async def speak(text, lang, style=None, *, audio_format='opus'):
+    if audio_format not in ('opus', 'mp3'):
+        raise ValueError('unsupported speech format')
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post('https://api.openai.com/v1/audio/speech',
                               headers={'Authorization': 'Bearer ' + os.environ['OPENAI_API_KEY']},
                               json={'model': os.getenv('DRIVER_VOICE_MODEL', 'gpt-4o-mini-tts'),
                                     'voice': os.getenv('DRIVER_VOICE_NAME', 'onyx'), 'input': text,
-                                    'instructions': style or VOICE_STYLE.get(lang, VOICE_STYLE['en']), 'response_format': 'opus'})
+                                    'instructions': style or VOICE_STYLE.get(lang, VOICE_STYLE['en']), 'response_format': audio_format})
         r.raise_for_status()
-    if not r.content.startswith(b'OggS'):
+    if audio_format == 'opus' and not r.content.startswith(b'OggS'):
         raise ValueError('speech output is not OGG/Opus')
+    if audio_format == 'mp3' and not (r.content.startswith(b'ID3') or
+                                      (len(r.content) >= 2 and r.content[0] == 0xff and r.content[1] & 0xe0 == 0xe0)):
+        raise ValueError('speech output is not MP3')
     return r.content
 
 

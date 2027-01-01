@@ -33,3 +33,34 @@ def test_after_text_sends_voice_only_to_drivers(monkeypatch):
     monkeypatch.setattr(dv, 'is_driver', lambda phone: True)
     assert asyncio.run(dv.after_text(job)) is True
     assert sent[0][0] == '966539206035' and sent[0][1] == b'OggS-audio' and sent[0][2].startswith('wa-document-')
+
+
+def test_speak_keeps_opus_default_and_allows_mp3(monkeypatch):
+    calls = []
+
+    class Response:
+        def __init__(self, fmt):
+            self.content = b'ID3-synthetic' if fmt == 'mp3' else b'OggS-synthetic'
+
+        def raise_for_status(self):
+            pass
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, headers, json):
+            calls.append(json['response_format'])
+            return Response(json['response_format'])
+
+    monkeypatch.setenv('OPENAI_API_KEY', 'synthetic')
+    monkeypatch.setattr(dv.httpx, 'AsyncClient', Client)
+    assert asyncio.run(dv.speak('مرحبا', 'ar')).startswith(b'OggS')
+    assert asyncio.run(dv.speak('مرحبا', 'ar', audio_format='mp3')).startswith(b'ID3')
+    assert calls == ['opus', 'mp3']
