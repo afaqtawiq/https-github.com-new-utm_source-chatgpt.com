@@ -340,6 +340,12 @@ def party_report(name='', month=None, start_date=None, end_date=None):
     if len(lines) == 1:
         lines.append('لا توجد مطالبات أو مستحقات محتسبة لهذه الجهة.')
     lines.append('لا يعد هذا رصيدًا مستحقًا بعد السداد؛ السدادات غير مخصصة قيْدياً على المطالبات، والأرصدة القديمة معزولة عن التقرير. السجل الرسمي: /finance.')
+    from app import noura_confirmed as nc
+    with db() as c:
+        approved = nc.project(nc.read_rows(c), min(today(),end-dt.timedelta(days=1)))
+    matching = [a for a in approved if not name or name.casefold() in a['party_name'].casefold()]
+    if matching:
+        lines.insert(0, nc.text(matching))
     return '\n'.join(lines)
 
 
