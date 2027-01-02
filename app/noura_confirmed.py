@@ -18,6 +18,9 @@ def init(c):
        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
        UNIQUE(owner_id,party_id,currency,side,ref_key),
        CHECK(kind='checkpoint' OR amount_minor>0))""")
+    c.execute('ALTER TABLE noura_confirmed_movements ADD COLUMN IF NOT EXISTS after_checkpoint_id BIGINT')
+    c.execute('ALTER TABLE noura_confirmed_movements ADD COLUMN IF NOT EXISTS official_document_id BIGINT')
+    c.execute('CREATE UNIQUE INDEX IF NOT EXISTS noura_confirmed_official_doc_uq ON noura_confirmed_movements(official_document_id) WHERE official_document_id IS NOT NULL')
 
 def parse(form, today):
     kind = core.clean(form.get('kind'), 20, True)
@@ -61,11 +64,13 @@ def validate_history(row, previous):
     if any(r['ref_key']==row['ref_key'] for r in previous):
         raise ValueError('هذا المرجع مسجل مسبقاً؛ لم تتكرر الحركة')
     checkpoints = [r for r in previous if r['kind']=='checkpoint']
-    last = max((r['day'] for r in checkpoints),default=None)
+    latest = max(checkpoints,key=lambda r:(r['day'],r.get('id',0)),default=None)
+    last = latest['day'] if latest else None
     if row['kind']=='checkpoint':
         if previous and row['day'] <= max(r['day'] for r in previous):
             raise ValueError('لا يُستبدل الرصيد السابق؛ اعتماد كشف جديد لاحق فقط')
-    elif last is None or row['day']<=last:
+    elif last is None or row['day']<last or (row['day']==last and (
+            not latest.get('id') or row.get('after_checkpoint_id')!=latest['id'])):
         raise ValueError('الحركة يجب أن تكون بعد تاريخ آخر رصيد معتمد؛ لا تكرر ما شمله الكشف')
     if row['kind']=='increase' and row['declaration'] and any(
             r['kind']=='increase' and r['declaration']==row['declaration'] for r in previous):
@@ -84,7 +89,7 @@ def insert(form, actor):
         found={p['id']:(p['kind'],p['confirmed']) for p in parties}
         if found.get(row['owner_id'])!=('owner',True) or found.get(row['party_id'])!=('counterparty',True):
             raise ValueError('اختر أطرافاً مؤكدة')
-        prev=c.execute("""SELECT kind,day,ref_key,declaration FROM noura_confirmed_movements
+        prev=c.execute("""SELECT id,kind,day,ref_key,declaration FROM noura_confirmed_movements
             WHERE owner_id=%s AND party_id=%s AND currency=%s AND side=%s""",key_of(row)).fetchall()
         validate_history(row,prev)
         fields=tuple(row)
@@ -101,7 +106,9 @@ def project(rows, as_of):
         if row['kind']=='checkpoint':
             accounts[k]=dict(row, checkpoint_day=row['day'], checkpoint_minor=row['amount_minor'],
                              balance_minor=row['amount_minor'], increases=0, decreases=0, movements=0)
-        elif k in accounts and row['day']>accounts[k]['checkpoint_day']:
+        elif k in accounts and (row['day']>accounts[k]['checkpoint_day'] or (
+                row['day']==accounts[k]['checkpoint_day'] and row.get('after_checkpoint_id')==accounts[k]['id']
+                and row['id']>accounts[k]['id'])):
             a=accounts[k]
             kind=row['kind']
             a['balance_minor']+=row['amount_minor']*(1 if kind=='increase' else -1)

@@ -84,6 +84,47 @@ def record(vendor_name, amount, actor, *, currency='SAR', date=None, description
             + ' + '.join(out) + ' (مسودات). اعتمدها من صفحة المالية لترحيلها.')
 
 
+def record_existing_payment(vendor_name, amount, actor, *, currency='SAR', date=None,
+                            description='', ref='', method=''):
+    """A previously incurred debt is paid: no expense or new supplier identity."""
+    from app import finance_core as core, finance_service as service, noura_accounts as na, noura_confirmed as nc
+    if not na.enabled():
+        return 'حسابات نورة الجديدة غير مفعلة.'
+    try:
+        cur=core.currency_code(currency)
+        raw=str(amount or '').strip().translate(str.maketrans('٠١٢٣٤٥٦٧٨٩٫','0123456789.'))
+        minor=core.exact_minor(raw,cur)
+        day=date or na.today()
+        if not na.START<=day<=na.today():
+            raise ValueError('تاريخ السداد خارج نطاق الحسابات الجديدة')
+        name=' '.join(str(vendor_name or '').split())
+        with db() as c:
+            accounts=[a for a in nc.project(nc.read_rows(c),na.today())
+                if a['side']=='payable' and a['currency']==cur and a['party_name'].casefold()==name.casefold()]
+            if len(accounts)!=1:
+                raise ValueError('لم أجد حساب مورد مؤكداً واحداً بهذا الاسم والعملة؛ حددي الحساب من كشف نورة')
+            a=accounts[0]
+            if day<a['checkpoint_day'] or minor>a['balance_minor']:
+                raise ValueError('التاريخ أو مبلغ السداد لا يطابق الرصيد المعتمد')
+            prior=c.execute("""SELECT id,status FROM finance_documents WHERE owner_id=%s AND counterparty_id=%s
+                AND currency=%s AND document_date=%s AND amount_minor=%s AND kind='payment' AND status NOT IN ('void','reversed')""",
+                (a['owner_id'],a['party_id'],cur,day,minor)).fetchall()
+        if prior:
+            return 'لم أكرر السداد؛ توجد حركة مطابقة محتملة: '+', '.join(f"#{r['id']} ({r['status']})" for r in prior)+'. راجعيها واعتمدي رقم القيد الصحيح.'
+        desc=' '.join(str(description or 'سداد رصيد سابق').split())[:100]
+        value=core.display_minor(minor,cur)
+        base=f"{a['party_id']}:{day}:{value}:{cur}:{(ref or desc)[:80]}"
+        payment=service.create_document(dict(owner_id=str(a['owner_id']),counterparty_id=str(a['party_id']),
+            kind='payment',currency=cur,amount=value,document_date=day.isoformat(),amount_basis='net',
+            source_role='detail',source_ref=f"سداد: {desc} — {name} بتاريخ {day}"[:300],
+            source_locator=('إفادة المالك لنورة (المكتب الافتراضي) — '+ref)[:300],
+            economic_ref='PAYMENT:'+base,notes='سداد رصيد سابق دون إعادة تسجيل مصروف؛ '+method,
+            idempotency_key=str(uuid.uuid5(uuid.NAMESPACE_URL,'noura-existing-payment:'+str(a['owner_id'])+':'+base))),actor)
+        return f'✅ سند سداد #{payment} بمبلغ {value} {cur} لـ{name} بتاريخ {day} (مسودة فقط، لا مصروف جديد). يمكن اعتمادها وترحيلها من محادثة نورة بأداة finance_post بعد المعاينة.'
+    except (ValueError, service.HTTPException) as exc:
+        return 'تعذر تسجيل سند السداد: '+str(getattr(exc,'detail',None) or exc)[:200]
+
+
 def recent_text(days=30):
     with db() as c:
         rows = c.execute('''SELECT d.id,d.kind,d.document_date,d.amount_minor,d.currency,d.status,p.name FROM finance_documents d

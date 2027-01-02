@@ -43,6 +43,19 @@ class ConfirmedTests(unittest.TestCase):
             nc.validate_history(claim,[])
         nc.validate_history(claim,[r])
 
+    def test_same_day_only_with_exact_checkpoint_anchor(self):
+        checkpoint=row(10,side='payable',day=NEXT.isoformat(),amount='9000.25')
+        payment=row(11,side='payable',kind='decrease',day=NEXT.isoformat(),amount='2500',reference='FINANCE-DOC-77')
+        for candidate in (payment,payment | {'after_checkpoint_id':9}):
+            with self.assertRaises(ValueError):
+                nc.validate_history(candidate,[checkpoint])
+            self.assertEqual(nc.project([checkpoint,candidate],NEXT)[0]['balance_minor'],900025)
+        approved=payment | {'after_checkpoint_id':10,'official_document_id':77}
+        nc.validate_history(approved,[checkpoint])
+        self.assertEqual(nc.project([checkpoint,approved],NEXT)[0]['balance_minor'],650025)
+        with self.assertRaises(ValueError):
+            nc.validate_history(approved,[checkpoint,approved])
+
     def test_future_missing_confirmation_and_non_exact_fail(self):
         for changes in ({'confirmed':''},{'day':'2027-01-03'},{'amount':'1.001'},{'amount':'--5'},{'source_note':''}):
             with self.assertRaises(ValueError):

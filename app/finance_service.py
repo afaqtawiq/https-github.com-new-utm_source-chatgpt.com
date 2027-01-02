@@ -1,5 +1,6 @@
 """Transactional operational bookkeeping. No bank or outbound provider code."""
 import hashlib
+from contextlib import nullcontext
 import json
 import uuid
 from datetime import date, datetime
@@ -305,11 +306,11 @@ def guard_opening_period(c, item):
                 fail('الحركة ضمن فترة رصيد افتتاحي أو تصحيح صافٍ مرحّل؛ لا تُكرر الحركات التاريخية المشمولة',409)
 
 
-def review_document(doc_id, actor, form):
+def review_document(doc_id, actor, form, *, connection=None):
     reason = core.clean(form.get('reason'), 1000)
     if form.get('confirmation') != '1':
         fail('أكد مراجعة هوية الأطراف والمصدر وعدم تكرار الحركة')
-    with db() as c:
+    with (nullcontext(connection) if connection is not None else db()) as c:
         lock(c)
         item = document(c, doc_id)
         if item['status'] == 'reviewed':
@@ -332,12 +333,12 @@ def review_document(doc_id, actor, form):
         audit(c, actor, 'document_reviewed', 'document', doc_id, {'source_amount': item['source_amount'], 'amount_minor': item['amount_minor'], 'currency': item['currency'], 'rounding_ack': form.get('rounding_ack') == '1', 'opening_cutoff':item['opening_cutoff'], 'opening_confirmation_ref':item['opening_confirmation_ref'], 'opening_review_ack':opening_ack, 'reason': reason})
 
 
-def post_document(doc_id, actor, form):
+def post_document(doc_id, actor, form, *, connection=None):
     reason = core.clean(form.get('reason'), 1000)
     if form.get('confirmation') != '1':
         fail('يلزم اعتماد إداري صريح لترحيل الحركة')
     try:
-        with db() as c:
+        with (nullcontext(connection) if connection is not None else db()) as c:
             lock(c)
             item = document(c, doc_id)
             if item['status'] == 'posted':
@@ -386,6 +387,10 @@ def reverse_document(doc_id, actor, form):
             return
         if item['status'] != 'posted':
             fail('العكس متاح للحركات المرحّلة فقط', 409)
+        # Linked Noura movements must never silently diverge from the official journal.
+        linked = c.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='noura_confirmed_movements' AND column_name='official_document_id'").fetchone()
+        if linked and c.execute('SELECT id FROM noura_confirmed_movements WHERE official_document_id=%s',(doc_id,)).fetchone():
+            fail('القيد مرتبط بدفتر نورة المعتمد؛ يحتاج تصحيحاً متزامناً في الدفترين قبل العكس',409)
         if core.KINDS[item['kind']][0] == 'receivable' and c.execute('''SELECT id FROM finance_documents
             WHERE owner_id=%s AND counterparty_id=%s AND currency=%s AND status='posted'
             AND kind=%s AND document_date>=%s AND id<>%s LIMIT 1''',
@@ -406,9 +411,9 @@ def reverse_document(doc_id, actor, form):
         audit(c, actor, 'document_reversed', 'document', doc_id, {'reason':reason, 'allocations_reversed':[a['id'] for a in affected]})
 
 
-def void_document(doc_id, actor, form):
+def void_document(doc_id, actor, form, *, connection=None):
     reason = core.clean(form.get('reason'), 1000, True)
-    with db() as c:
+    with (nullcontext(connection) if connection is not None else db()) as c:
         lock(c)
         item = document(c, doc_id)
         if item['status'] == 'void':
