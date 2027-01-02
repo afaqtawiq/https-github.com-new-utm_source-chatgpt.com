@@ -268,3 +268,43 @@ jobs:
         env:
           AFAAQ_TEST_DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/afaaq_test
 
+  noura-finance-acceptance:
+    runs-on: ubuntu-latest
+    env:
+      WHATSAPP_UNDERSTAND: '0'
+      STAFF_CONSULT: '0'
+      MGMT_GROUP_ENABLED: '0'
+      QUOTE_CHASE: '0'
+      WA_BURST_GUARD: '0'
+      NOURA_TEST_DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/noura_finance_test
+      AFAAQ_TEST_DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/noura_finance_test
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: noura_finance_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt pytest
+      - name: Noura balance and cutover tests
+        run: python -m unittest discover -s tests -p 'test_noura*.py' -v
+      - name: Finance calculation and renderer regressions
+        run: python -m pytest tests/test_finance_core.py tests/test_finance_monthly_reports.py tests/test_finance_closing_core.py tests/test_finance_claim_core.py tests/test_finance_view.py -q
+      - name: Finance authenticated workspace and storage
+        run: python tests/finance_postgres_acceptance.py
+      - name: Finance opening and monthly reports
+        run: |
+          python tests/finance_opening_postgres_acceptance.py
+          python tests/finance_monthly_postgres_acceptance.py
+      - name: Command agent and office routing
+        run: |
+          python tests/command_agent_acceptance.py
+          python tests/virtual_office_acceptance.py
