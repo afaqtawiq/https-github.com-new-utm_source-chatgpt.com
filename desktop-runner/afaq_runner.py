@@ -86,6 +86,15 @@ def saber_has_anchor(text, labels, expected):
     return bool(re.match(re.escape(expected)+r'(?![\w/-])', rest))
 
 
+class FasahLoginRequired(ValueError):
+    """Request #31 (1 Jan 2027): FASAH asked for a manual sign-in and nobody signed in within the wait. The task is not
+    a real failure: the server parks it and runs it again by itself once the sign-in is done on this computer."""
+
+
+# True after a task gave up at the FASAH sign-in; cleared once the runner told the server the sign-in is done.
+_FASAH_LOGIN_PENDING = [False]
+
+
 class Stop(Exception):
     pass
 
@@ -124,7 +133,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-31a'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2027-01-01a'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -278,7 +287,7 @@ class Task:
         except Exception:
             return False
 
-    def step(self, text, ok=True, page=None):
+    def step(self, text, ok=True, page=None, login_required=None):
         _BEAT[0] = time.time()
         shot = None
         if page is not None and self.safe_for_screenshot(page):
@@ -287,8 +296,10 @@ class Task:
             except Exception:
                 shot = None
         print(('✓ ' if ok else '✗ ') + text, flush=True)
-        r = self.api.post(f'/api/runner/tasks/{self.id}/step', {'text': text, 'ok': ok, 'screenshot_b64': shot,
-                                                               'url': page.url if page is not None else ''})
+        payload = {'text': text, 'ok': ok, 'screenshot_b64': shot, 'url': page.url if page is not None else ''}
+        if login_required:  # the server alerts the clearance desk at once instead of a silent wait (request #31)
+            payload['login_required'] = login_required
+        r = self.api.post(f'/api/runner/tasks/{self.id}/step', payload)
         if r.get('stop'):
             self.stopped.set()
             raise Stop()
@@ -2884,6 +2895,31 @@ class Task:
         self.step('أُرسل النموذج بعد موافقتك', page=page)
         return True
 
+    def fasah_wait_login(self, page, ready):
+        """Wait for the FASAH home after a sign-in you do yourself (never a password or code from here).
+        Request #31 (1 Jan 2027): the first sign-in screen is reported with a marker so the server alerts the clearance
+        desk at once; a wait that runs out raises FasahLoginRequired, and the server re-runs the task after sign-in."""
+        asked = False
+        wait = self.login_wait()
+        end = time.time() + wait
+        start = time.time()
+        while time.time() < end:
+            self.wait(page, 3)
+            self.fasah_unstick(page, start)
+            if '/login' in page.url:
+                if not asked:
+                    self.step('فسح يطلب تسجيل الدخول: سجّل دخولك بنفسك في نافذة الجهاز (لن أكتب كلمة المرور أو الرمز). أنتظرك '
+                              + ('دقيقة' if wait < 600 else '10 دقائق') + '، وإن تأخرت أعيد المهمة تلقائيًا بعد دخولك.', False,
+                              login_required='fasah')
+                    asked = True
+                continue
+            if ready():
+                if _FASAH_LOGIN_PENDING[0]:  # a signed-in FASAH: the tasks parked at the sign-in can run again
+                    fasah_login_ready(self.api)
+                return
+        raise FasahLoginRequired('لم يكتمل تسجيل الدخول في فسح خلال ' + ('دقيقة (مهمة تلقائية)' if wait < 600 else '10 دقائق')
+                                 + '؛ ستُعاد المهمة تلقائيًا بعد تسجيل الدخول')
+
     def fasah_list(self, which):
         """Open FASAH (reusing the signed-in window) and show the import/export declaration list."""
         label = 'بيان التصدير' if which == 'export' else 'بيان الاستيراد'
@@ -2894,21 +2930,7 @@ class Task:
         else:
             page.bring_to_front()
         self.keep.add(page)
-        asked = False
-        end = time.time() + self.login_wait()  # time for you to sign in yourself in this window
-        start = time.time()
-        while time.time() < end:
-            self.wait(page, 3)
-            self.fasah_unstick(page, start)
-            if '/login' in page.url:
-                if not asked:
-                    self.step('فسح يطلب تسجيل الدخول: سجّل دخولك بنفسك في نافذة الجهاز (لن أكتب كلمة المرور أو الرمز). أنتظرك 10 دقائق.', False)
-                    asked = True
-                continue
-            if page.get_by_text(label, exact=True).count():
-                break
-        else:
-            raise ValueError('لم يكتمل تسجيل الدخول في فسح خلال ' + ('دقيقة (مهمة تلقائية)' if self.login_wait() < 600 else '10 دقائق'))
+        self.fasah_wait_login(page, lambda: page.get_by_text(label, exact=True).count())
         try:
             decline = page.get_by_role('button', name='رفض', exact=True)
             if decline.count() and decline.first.is_visible():
@@ -3042,20 +3064,9 @@ class Task:
         else:
             page.bring_to_front()
         self.keep.add(page)
-        asked = False
-        end = time.time() + self.login_wait()
-        start = time.time()
-        while time.time() < end:
-            self.wait(page, 3)
-            self.fasah_unstick(page, start)
-            if '/login' in page.url:
-                if not asked:
-                    self.step('فسح يطلب تسجيل الدخول: سجّل دخولك بنفسك في نافذة الجهاز (لن أكتب كلمة المرور أو الرمز). أنتظرك 10 دقائق.', False)
-                    asked = True
-                continue
-            if page.get_by_text('البيان الجمركي و الفسح', exact=True).count() or page.get_by_text('التفاويض').count():
-                return page
-        raise ValueError('لم يكتمل تسجيل الدخول في فسح خلال ' + ('دقيقة (مهمة تلقائية)' if self.login_wait() < 600 else '10 دقائق'))
+        self.fasah_wait_login(page, lambda: page.get_by_text('البيان الجمركي و الفسح', exact=True).count()
+                              or page.get_by_text('التفاويض').count())
+        return page
 
     def fasah_unstick(self, page, start):
         """15 Dec 2026: with the session expired, the broker page spins forever (isAuthenticated → 401) instead of going
@@ -3623,6 +3634,42 @@ def open_whatsapp(context):
         print('تعذر فتح واتساب ويب:', str(exc)[:100], flush=True)
 
 
+_fasah_seen_in = [0]
+
+
+def fasah_login_ready(api):
+    """Tell the server FASAH is signed in on this computer: the tasks parked at the sign-in are queued again."""
+    try:
+        api.post('/api/runner/login-ready', {'portal': 'fasah'})
+        _FASAH_LOGIN_PENDING[0] = False
+        _fasah_seen_in[0] = 0
+        print('فسح: اكتمل تسجيل الدخول — أعيدت المهام التي كانت تنتظره.', flush=True)
+    except Exception as exc:
+        print('تعذر إبلاغ النظام باكتمال دخول فسح:', str(exc)[:100], flush=True)
+
+
+def watch_fasah_login(context, api):
+    """Request #31: after a task gave up at the FASAH sign-in, watch the open FASAH window while idle. Two looks in a
+    row on a signed-in FASAH page (not /login, page has text) = the sign-in is done: the parked tasks run again."""
+    if not _FASAH_LOGIN_PENDING[0]:
+        return False
+    signed = False
+    for page in list(context.pages):
+        try:
+            if page.is_closed() or 'fasah.zatca.gov.sa' not in page.url or '/login' in page.url:
+                continue
+            if (page.evaluate("() => (document.body && document.body.innerText || '').trim().length") or 0) > 0:
+                signed = True
+                break
+        except Exception:
+            continue
+    _fasah_seen_in[0] = _fasah_seen_in[0] + 1 if signed else 0
+    if _fasah_seen_in[0] >= 2:
+        fasah_login_ready(api)
+        return True
+    return False
+
+
 def keep_fasah_alive(context):
     """Owner (23-24 Nov 2026): FASAH signs out when idle; any activity keeps the session. Every call moves the mouse
     and taps Shift on the FASAH window (no click, nothing that changes anything); every 4 minutes it also makes one
@@ -3846,6 +3893,9 @@ def run_one(api, got, context):
     except Exception as exc:
         msg = 'تعذر إكمال مهمة سابر؛ راجع الشاشة على الجهاز دون إعادة تلقائية.' if task.kind.startswith('saber_') else str(exc)[:300]
         result = {'error': msg}
+        if isinstance(exc, FasahLoginRequired) and not task.kind.startswith('saber_'):
+            result['login_required'] = 'fasah'  # the server parks the task and re-runs it after the sign-in
+            _FASAH_LOGIN_PENDING[0] = True
         try:
             task.step('توقفت المهمة: ' + msg[:200], False)
         except Exception:
@@ -3966,6 +4016,7 @@ def main():
             elif args.once:
                 break
             else:
+                watch_fasah_login(context, api)  # request #31: re-run FASAH tasks parked at the sign-in
                 if time.time() - last_ping > 50:
                     last_ping = time.time()
                     keep_fasah_alive(context)
