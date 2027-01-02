@@ -9,6 +9,7 @@ Claude picks tools and runs them; the reply states only what the tools actually 
 - Secrets (passwords, OTP codes, IBAN/card numbers) are never sent or stored by these tools.
 """
 import datetime as dt
+from fastapi import HTTPException
 import contextvars
 import json
 import os
@@ -85,9 +86,9 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'number': {'type': 'string'}, 'kind': {'type': 'string', 'enum': ['import', 'export']}, 'supplier': {'type': 'string'}, 'invoice_no': {'type': 'string'}, 'invoice_value': {'type': 'string'}, 'duty': {'type': 'string'}, 'other': {'type': 'string'}, 'party': {'type': 'string'}, 'date': {'type': 'string', 'description': 'YYYY-MM-DD, or just the day number if only a day was given'}}, 'required': ['number']}},
     {'name': 'customer_balance', 'description': 'Outstanding receivable balance of a customer/counterparty in finance (posted only), oldest claim, last payment, drafts awaiting approval. e.g. «كم على الياسمين».',
      'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string'}}, 'required': ['name']}},
-    {'name': 'record_expense', 'description': 'Record a company EXPENSE paid or owed to a supplier (rent, salaries, subscriptions like Anthropic/Railway/Zernio, fuel, government fees...) as finance drafts: an expense, plus its payment when already paid (paid=true default). currency SAR/USD/AED/EUR, date YYYY-MM-DD optional (today), method e.g. بطاقة/تحويل. e.g. «سددنا اليوم 100 دولار رصيد Anthropic بالبطاقة».',
+    {'name': 'record_expense', 'description': 'Record a company expense as a draft and its payment if paid. For an existing supplier balance («سداد رصيد/دين سابق»، e.g. مكتب البطحاء), existing_balance=true records ONLY a payment draft, never a new expense, in Noura private finance office. currency SAR/USD/AED/EUR, date YYYY-MM-DD optional (today), method e.g. بطاقة/تحويل.',
      'input_schema': {'type': 'object', 'properties': {'vendor': {'type': 'string'}, 'amount': {'type': 'string'}, 'currency': {'type': 'string'},
-        'date': {'type': 'string'}, 'description': {'type': 'string'}, 'ref': {'type': 'string'}, 'paid': {'type': 'boolean'}, 'method': {'type': 'string'}},
+        'date': {'type': 'string'}, 'description': {'type': 'string'}, 'ref': {'type': 'string'}, 'paid': {'type': 'boolean'}, 'method': {'type': 'string'}, 'existing_balance': {'type': 'boolean'}},
         'required': ['vendor', 'amount', 'description']}},
     {'name': 'expenses_list', 'description': 'Expenses recorded in the last N days (default 30), with draft/posted status.',
      'input_schema': {'type': 'object', 'properties': {'days': {'type': 'integer'}}}},
@@ -318,8 +319,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {}}},
     {'name': 'finance_checks', 'description': 'Accounting control check (read-only): possible duplicate documents, drafts unposted for more than 7 days, posted claims without invoice/declaration reference, receivables over 90 days. Use for «فحص الحسابات» «راجع الأخطاء في الحسابات» and before month-end close.',
      'input_schema': {'type': 'object', 'properties': {}}},
-    {'name': 'finance_post', 'description': 'Post (رحّل) draft accounting entries to the ledger — manager only, after his «نفذ» code. Without ids: prepares ALL clean drafts and holds back possible duplicates (same party/kind/amount/date) and opening/reconciliation entries. With ids: only those document numbers (manager decided). exclude = document numbers the manager wants left as drafts. Use for «رحّلي القيود» «رحّل الحسابات» «رحّلي القيد رقم 67» «رحّلي الكل ما عدا 12 و15».',
-     'input_schema': {'type': 'object', 'properties': {'ids': {'type': 'array', 'items': {'type': 'integer'}}, 'exclude': {'type': 'array', 'items': {'type': 'integer'}}}}},
+    {'name': 'finance_post', 'description': 'Noura: preview and approve/post ONE exact new accounting draft in the authenticated private finance office, after the owner’s «نفذ» code. ids=[exact document number]; mode=existing_balance for payment/receipt of an already-approved debt (never expense), mode=new_activity for a genuinely new claim/payable/expense. after_checkpoint=true ONLY if the owner confirmed that the movement on the same day was after the checkpoint and not included. No bulk or autonomous posting, no bank transfer. Legacy mode (only when Noura disabled) keeps the existing ids/exclude behavior.',
+     'input_schema': {'type': 'object', 'properties': {'ids': {'type': 'array', 'items': {'type': 'integer'}}, 'exclude': {'type': 'array', 'items': {'type': 'integer'}}, 'mode': {'type': 'string', 'enum': ['existing_balance','new_activity']}, 'after_checkpoint': {'type': 'boolean'}}}},
     {'name': 'advance_settlement', 'description': 'Settle an amount of cash received (e.g. «الـ41 ألف») against the ORIGINAL receipts and invoices THIS person sent on WhatsApp: counts proven payments only (payment receipts), matches each invoice to its receipt by reference without double counting, and gives 3 numbers: paid, remaining cash, unpaid invoices. Missing/unclear documents are named and the result is marked «مبدئية». Sends the line-by-line PDF to this chat. Read-only. Use for «تسوية الـ41 ألف» «سوي تسوية المبلغ المستلم مع الإيصالات» «كم دفعنا من الـ41 وكم باقي وكم فواتير ما انسددت». received = amount in SAR; day = YYYY-MM-DD of the files (default today); hours / count to narrow.',
      'input_schema': {'type': 'object', 'properties': {'received': {'type': 'string'}, 'day': {'type': 'string'}, 'hours': {'type': 'number'}, 'count': {'type': 'integer'}}}},
     {'name': 'split_import_statement', 'description': 'SPLIT an import statement table (image/PDF/Excel the requester just sent, e.g. سلة الرحائب monthly import declarations) BY PARTY: الياسمين = invoices starting with AB; Abid Fast Cargo = AFCT invoices; عمران = every other invoice; a declaration already claimed on another customer card (e.g. Abid Fast Cargo) is left out and named; invoices of the same series held «للتأكيد». Reads EVERY row (no truncation), checks VAT 15% / zakat 2% per row and the sheet total, sends one PDF per party. Use for «افرز حساب عمران والياسمين» «فرز الكشف». Read-only.',
@@ -797,6 +798,12 @@ def tool_record_expense(c, a):
         date = _dt.date.fromisoformat(str(a.get('date'))) if a.get('date') else None
     except ValueError:
         date = None
+    if _noura_active() and a.get('existing_balance') is True:
+        actor = _noura_post_actor()
+        if not actor:
+            return 'سجلي سداد الرصيد السابق من محادثة نورة الخاصة في المنصة فقط.'
+        return expenses_desk.record_existing_payment(a.get('vendor'), a.get('amount'), actor, currency=a.get('currency') or 'SAR', date=date,
+                    description=_clean(a.get('description'), 200), ref=_clean(a.get('ref'), 80), method=_clean(a.get('method'), 60))
     return expenses_desk.record(a.get('vendor'), a.get('amount'), system_user(), currency=a.get('currency') or 'SAR', date=date,
                                 description=_clean(a.get('description'), 200), ref=_clean(a.get('ref'), 80),
                                 paid=a.get('paid', True) is not False, method=_clean(a.get('method'), 60))
@@ -1336,10 +1343,31 @@ def tool_finance_checks(c, a):
     return finance_desk.checks()
 
 
+def _noura_post_actor():
+    from app import mgmt_group
+    scope = OFFICE.get() or {}
+    if (_member().get('manager') and scope.get('key')=='finance' and scope.get('channel')=='المنصة'
+            and not mgmt_group.IN_GROUP.get()):
+        return scope.get('finance_actor_id')
+    return None
+
+
 def tool_finance_post(c, a):
     """The «نفذ» code is printed only inside the PDF, after every entry and the per-currency totals."""
     if _noura_active():
-        return 'لا ترحيل جماعي من حسابات نورة الجديدة؛ راجع القيود الرسمية واعتمدها صراحة في /finance.'
+        from app import noura_posting
+        actor = _noura_post_actor()
+        if not actor:
+            return 'الترحيل الجديد متاح للمدير الموثق في محادثة نورة الخاصة على المنصة فقط.'
+        try:
+            plan, summary = noura_posting.preview(a.get('ids'), a.get('mode'), a.get('after_checkpoint') is True, actor)
+        except (ValueError, HTTPException) as exc:
+            return 'لم تُجهّز معاينة الترحيل: ' + str(getattr(exc, 'detail', None) or exc)[:400]
+        except Exception as exc:
+            print('NOURA_PREVIEW_FAILED', type(exc).__name__, flush=True)
+            return 'تعذرت معاينة الترحيل الآن؛ لم يُجهّز أي اعتماد.'
+        token = _pending(c, {'tool': 'noura_finance_post', 'plan': plan, 'actor': actor})
+        return summary + ('\nللاعتماد والترحيل بعد مراجعة القائمة: نفذ ' + token if token and len(token)==6 else '\nلم يُجهز رمز اعتماد.')
     from app import finance_desk
     if not _member().get('manager'):
         return 'ترحيل القيود يعتمده المدير فقط؛ أرسل له الطلب.'
@@ -2381,6 +2409,18 @@ def _execute_action(c, action, member):
     if action.get('tool') == 'driver_price_request':
         from app import driver_quotes
         return driver_quotes.start(action, member.get('name') or '')
+    if action.get('tool') == 'noura_finance_post':
+        from app import noura_posting
+        actor = _noura_post_actor()
+        if not actor or actor != action.get('actor') or action.get('dept') != 'finance':
+            return 'لم يُرحّل شيء؛ التأكيد لنفس المدير في محادثة نورة الخاصة فقط.'
+        try:
+            return noura_posting.execute(action['plan'], actor)
+        except (ValueError, HTTPException) as exc:
+            return 'أوقف الترحيل؛ لم يُعتمد أي تغيير: ' + str(getattr(exc, 'detail', None) or exc)[:400]
+        except Exception as exc:
+            print('NOURA_POST_FAILED', type(exc).__name__, flush=True)
+            return 'أوقف الترحيل؛ تعذر تنفيذ العملية. راجعي الرصيد وحالة القيد قبل إعادة المحاولة.'
     if action.get('tool') == 'finance_post':
         from app import noura_accounts as na
         if na.enabled():
