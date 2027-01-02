@@ -381,6 +381,29 @@ def run():
     assert one('SELECT name FROM finance_party_display WHERE id=%s',(owner,))['name']==next_rename['name']
     assert rows('SELECT * FROM finance_parties ORDER BY id')==preserved['finance_parties']
     for table,data in original.items():assert rows('SELECT * FROM '+table+' ORDER BY id')==data,table
+    # Noura report uses actual production schema and authenticated workspace, but only synthetic rows here.
+    from app import noura_accounts as na, noura_balances as nb
+    with patch.dict(os.environ, {'NOURA_ACCOUNTS_ENABLED':'1'}):
+        na.init()
+        current_day=na.today().isoformat()
+        posted('claim','123.45',document_date=current_day)
+        posted('receipt','23.45',document_date=current_day)
+        posted('payable','35.00',document_date=current_day,counterparty_id=other)
+        draft('claim','10.00',document_date=current_day)
+        before={table:rows('SELECT * FROM '+table+' ORDER BY id') for table in
+                ('finance_documents','finance_entries','finance_allocations','finance_audit')}
+        active=nb.read()
+        n=next(t for t in active['totals'] if t['owner_id']==owner and t['currency']=='SAR')
+        assert (n['receivable'],n['payable'],n['net'],n['draft_receivable'])==(10000,3500,6500,1000),n
+        for role in ('admin','finance'):
+            res=request(role,'GET',nb.LINK)
+            assert res.status_code==200 and res.headers['cache-control']=='no-store',(res.status_code,res.text[:600])
+            assert all(s in res.text for s in ('كشف الذمم لجميع الشركات','100.00 SAR','35.00 SAR','65.00 SAR','10.00 SAR'))
+        assert request(None,'GET',nb.LINK).status_code in (401,303)
+        for role in ('sales','viewer','transport','customs'):
+            assert request(role,'GET',nb.LINK).status_code==403
+        for table,value in before.items():
+            assert rows('SELECT * FROM '+table+' ORDER BY id')==value,table
     # Explicit deny overrides role; a grant never expands unsupported roles.
     with db() as c:
         c.execute('INSERT INTO role_permissions(role,permission,allowed,updated_at) VALUES(%s,%s,0,%s)',('finance','view_finance',utcnow()))

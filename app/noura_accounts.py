@@ -321,7 +321,7 @@ def report(day=None, month=None):
 
 
 def party_report(name='', month=None, start_date=None, end_date=None):
-    start, end = period(month=month or today().strftime('%Y-%m'))
+    start, end = period(month=month) if month else (START, today() + dt.timedelta(days=1))
     if start_date:
         start = dt.date.fromisoformat(str(start_date))
     if end_date:

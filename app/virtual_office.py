@@ -461,7 +461,7 @@ def scope(key):
         names.add('send_management_group')
         from app import noura_accounts as na
         if na.enabled():
-            names.update({'daily_profit', 'noura_import_statement'})
+            names.update({'daily_profit', 'noura_import_statement', 'noura_all_balances'})
     # Shared, tightly limited archive deletion permission for every virtual employee.
     names.add('archive_delete')
     names &= {t['name'] for t in TOOLS}
@@ -497,6 +497,8 @@ def scope(key):
         system += ('\nتعليمات المالك الأحدث (17 ديسمبر 2026): الحسابات القديمة مؤرشفة وغير نشطة. '
                    'اعتمدي الكشوف الجديدة فقط بأداة noura_import_statement عند طلب اعتماد ملف سابق من اليوم أو بعده. '
                    'استخدمي daily_profit للربح اليومي وmonthly_profit للشهري وparty_statement للمطالبات الجديدة. '
+                   'عندما يطلب المالك كم لنا وكم علينا أو كل الشركات، استدعي noura_all_balances أولاً دون طلب اسم أو شهر. '
+                   'اعرضي القيود الجديدة الرسمية كبند مراجعة مستقل والكشوف الجديدة كبند مستقل، ولا تجمعيهما أو تعتبري غياب البيانات صفرًا. '
                    'لا تعتمدي أرقام المحادثات السابقة أو أرصدة أو تقارير السجل الرسمي القديم في الحسابات الجديدة. '
                    'لا تحذفي قيودًا مالية، لا ترحلي، ولا تعتبري السداد إيراداً. أظهري نقص البيانات والمراجعة. '
                    'السجل الرسمي مستقل ولا يتغير برفع كشف جديد. التقرير والتفصيل المالي للمدير الموثق فقط.')

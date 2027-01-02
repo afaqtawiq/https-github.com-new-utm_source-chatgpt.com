@@ -298,6 +298,25 @@ async def closing_review(owner_id: int, month: str, request: Request):
     return RedirectResponse('/finance/monthly-closing?owner_id='+str(owner_id)+'&month='+month,303)
 
 
+@router.get('/finance/noura/balances', response_class=HTMLResponse)
+def noura_all_balances(request: Request):
+    import html
+    from app import noura_accounts as na, noura_balances as nb
+    auth(request)
+    if not na.enabled():
+        raise HTTPException(404, 'حسابات نورة الجديدة غير مفعّلة')
+    data = invoke(nb.read)
+    body = html.escape(nb.text(data))
+    return HTMLResponse(f'''<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>نورة — كشف الذمم الشامل</title>
+        <body style="font:17px system-ui;max-width:1100px;margin:32px auto;padding:18px;color:#152d31;background:#f4f7f7">
+        <nav><a href="/finance/noura/daily-profit">كشف الأرباح</a> · <a href="/finance">السجل الرسمي المستقل</a></nav>
+        <h1>كشف الذمم لجميع الشركات</h1>
+        <pre style="background:white;padding:20px;border:1px solid #d7e1e1;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:2">{body}</pre>
+        </body></html>''', headers={'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow'})
+
+
 @router.get('/finance/noura/daily-profit', response_class=HTMLResponse)
 def noura_daily_profit(request: Request, day: str = ''):
     import html
@@ -332,7 +351,7 @@ def noura_daily_profit(request: Request, day: str = ''):
         links += '</li>'
     return HTMLResponse(f'''<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
         <title>نورة — كشف الأرباح اليومي</title><body style="font:17px system-ui;max-width:900px;margin:40px auto;padding:20px">
-        <h1>كشف الأرباح اليومي — نورة</h1><form><label>التاريخ <input name="day" type="date" value="{start}"></label>
+        <h1>كشف الأرباح اليومي — نورة</h1><p><a href="/finance/noura/balances">كشف الذمم لجميع الشركات — لنا وعلينا</a></p><form><label>التاريخ <input name="day" type="date" value="{start}"></label>
         <button>عرض</button></form><p><a href="/finance/noura/daily-profit.pdf?day={start}">تنزيل PDF</a></p>
         <pre style="white-space:pre-wrap;font:inherit;line-height:2">{html.escape(body)}</pre>
         <h2>الأرشيف (نسخة من السجل السابق، للقراءة فقط)</h2><p>{archive}</p>
