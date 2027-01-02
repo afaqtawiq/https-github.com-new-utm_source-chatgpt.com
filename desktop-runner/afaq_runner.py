@@ -53,6 +53,33 @@ SABER_FIELDS = {
 SABER_ISSUE_LABELS = ('إصدار الشهادة', 'إصدار شهادة الإرسالية')
 
 
+PORT_MANUAL = {
+    'dpworld': ('https://www.dpworld.sa/Account/Login', ('www.dpworld.sa', 'dpworld.sa')),
+    'rsgt': ('https://portal.rsgt.com/', ('portal.rsgt.com',)),
+    'mawani': ('https://mawani.gov.sa/customerportal', ('mawani.gov.sa', 'www.mawani.gov.sa')),
+}
+PORT_MANUAL_LABELS = ('Generate Invoice', 'Issue Invoice', 'Get Invoice', 'إصدار الفاتورة', 'إنشاء فاتورة', 'إصدار فاتورة')
+PORT_INVOICE_NUMBER = re.compile(r'(?:Invoice\s*(?:No\.?|Number|#)|رقم\s*الفاتورة)\s*[:：]?\s+([A-Z0-9][A-Z0-9/-]{3,39})', re.I)
+
+
+def port_url(url, portal=None):
+    try:
+        p = urlparse(str(url or ''))
+        hosts = PORT_MANUAL[portal][1] if portal else tuple(h for _, pair in PORT_MANUAL.values() for h in pair)
+        return p.scheme == 'https' and p.hostname in hosts and not p.username and not p.password and p.port in (None, 443)
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def port_has_ref(text, ref):
+    return bool(re.fullmatch(r'[A-Z0-9][A-Z0-9/-]{4,39}', ref) and re.search(r'(?<![A-Z0-9/-])' + re.escape(ref) + r'(?![A-Z0-9/-])', text, re.I))
+
+
+def port_invoice_numbers(text, ref):
+    return {m.group(1).upper() for m in PORT_INVOICE_NUMBER.finditer(text)
+            if re.search(r'\d', m.group(1)) and m.group(1).upper() != ref}
+
+
 def saber_url(url, authenticated=False, blank=False):
     if blank and url == 'about:blank':
         return True
@@ -124,7 +151,7 @@ def reset_token(store=None):
 
 class Api:
     def __init__(self, base, token):
-        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2026-12-31a'}
+        self.base, self.headers = base.rstrip('/'), {'X-Runner-Token': token, 'X-Afaq-Secretary-Group': '1', 'X-Afaq-Secretary-Anchor': '1', 'X-Afaq-Secretary-Clean': '1', 'X-Afaq-Secretary-History': '1', 'X-Afaq-Runner-Rev': '2027-01-02a'}
 
     def _send(self, method, path, payload, timeout, tries):
         # The system can answer slowly while it reads a declaration: wait longer and try again instead of failing the task.
@@ -208,6 +235,7 @@ class Task:
         self.last_poll = 0
         self.active = False
         self.saber_targets, self.saber_guards, self.preserved_saber = set(), [], set()
+        self.preserved_ports = set()
 
     # control
     def poll(self, force=False):
@@ -232,6 +260,8 @@ class Task:
     def on_route(self, route):
         req = route.request
         try:
+            if req.frame.page in getattr(self, 'preserved_ports', set()):
+                return route.continue_()  # manual owner sign-in in an independently kept port tab
             if req.frame.page in self.preserved_saber:
                 return route.continue_()  # user-owned SABER tab during unrelated work
         except Exception:
@@ -330,6 +360,8 @@ class Task:
         return page
 
     def run(self):
+        if self.kind == 'port_manual':
+            return self.do_port_manual()  # independently guard only the selected port tab
         if self.kind.startswith('saber_'):
             # No global task routing; the SABER tab is independently guarded and kept open for manual login.
             self.active = True
@@ -345,6 +377,7 @@ class Task:
                         pass
         self.active = True
         self.preserved_saber = {p for p in self.context.pages if saber_url(p.url)}
+        self.preserved_ports = {p for p in self.context.pages if port_url(p.url)}
         self.context.route('**/*', self.on_route)
         self.context.on('page', self.on_page)
         try:
@@ -352,7 +385,7 @@ class Task:
         finally:
             self.active = False
             for p in list(self.context.pages)[1:]:
-                if p in self.keep or p in self.preserved_saber or 'web.whatsapp.com' in (p.url or ''):
+                if p in self.keep or p in self.preserved_saber or p in self.preserved_ports or 'web.whatsapp.com' in (p.url or ''):
                     continue
                 try:
                     p.close()
@@ -361,6 +394,141 @@ class Task:
             try:
                 self.context.remove_listener('page', self.on_page)
                 self.context.unroute('**/*')
+            except Exception:
+                pass
+
+    # ---------- Temporary port desk: manual sign-in and one selected visible record ----------
+    def port_report(self, text, ok=True):
+        path = self.dir / 'port-result.txt'
+        path.write_text(text, encoding='utf-8')
+        return bool(self.upload(path) and ok)  # no URL, screenshot, cookies or authentication data
+
+    def port_record(self, page, portal, ref):
+        if not port_url(page.url, portal) or not self.safe_for_screenshot(page):
+            raise ValueError('سجّل الدخول بنفسك وافتح السجل المطلوب على البوابة الرسمية.')
+        # Read only a unique visible row, not the body, login page or another customer's rows.
+        rows = page.locator('tr, [role=row]')
+        if rows.count() > 300:
+            raise ValueError('ضيّق القائمة إلى السجل المطلوب أولًا.')
+        found = []
+        for row in rows.all():
+            if row.is_visible():
+                text = row.inner_text(timeout=2000).strip()
+                if port_has_ref(text, ref):
+                    found.append((row, text))
+        if len(found) != 1 or len(found[0][1]) > 3000:
+            raise ValueError('لم أجد سجلًا واحدًا ظاهرًا يطابق المرجع؛ افتح نتيجة البحث المحددة وأعد القراءة.')
+        row, text = found[0]
+        if re.search(r'password|passcode|\bOTP\b|CVV|كلمة المرور|رمز التحقق|رقم البطاقة', text, re.I):
+            raise ValueError('السجل يتضمن حقولًا حساسة؛ لا يمكن قراءته.')
+        return row, text
+
+    def port_issue_button(self, row, label):
+        if label not in PORT_MANUAL_LABELS or SENSITIVE.search(label):
+            raise ValueError('زر غير مسموح: الإصدار المستقل فقط دون الدفع.')
+        buttons = row.locator('button')
+        matches = [b for b in buttons.all() if b.is_visible() and b.is_enabled()
+                   and b.inner_text(timeout=1000).strip() == label]
+        if len(matches) != 1:
+            raise ValueError('لم يظهر زر إصدار مستقل واحد في السجل؛ لن أضغط على رابط أو زر غير متحقق.')
+        return matches[0]
+
+    def do_port_manual(self):
+        portal, mode = self.params.get('portal'), self.params.get('mode')
+        if portal not in PORT_MANUAL or mode not in ('open', 'read', 'issue'):
+            return self.port_report('طلب البوابة غير صالح.', False)
+        ref = str(self.params.get('reference') or '')
+        if mode != 'open' and not re.fullmatch(r'[A-Z0-9][A-Z0-9/-]{4,39}', ref):
+            return self.port_report('مرجع السجل غير صالح.', False)
+        pages = [p for p in self.context.pages if not p.is_closed() and port_url(p.url, portal)]
+        if len(pages) > 1:
+            return self.port_report('اترك تبويبًا واحدًا فقط للبوابة المطلوبة.', False)
+        if not pages and mode != 'open':
+            return self.port_report('افتح البوابة من سلطان على جهاز العمل وسجّل الدخول يدويًا ثم افتح السجل.', False)
+        page = pages[0] if pages else self.context.new_page()
+        def guard(route):
+            req = route.request
+            if self.stopped.is_set():
+                return route.abort()
+            if req.is_navigation_request() and not port_url(req.url, portal):
+                self.blocked.append('انتقال خارج البوابة الرسمية')
+                return route.abort('blockedbyclient')
+            return route.continue_()
+        def popup(other):
+            self.blocked.append('نافذة إضافية تحتاج مراجعة يدوية')
+            try:
+                other.close()
+            except Exception:
+                pass
+        clicked = False
+        self.keep.add(page)
+        page.route('**/*', guard)
+        page.on('popup', popup)
+        try:
+            self.poll(force=True)
+            if mode == 'open':
+                if not pages:
+                    page.goto(PORT_MANUAL[portal][0], wait_until='domcontentloaded', timeout=60000)
+                if self.blocked or not port_url(page.url, portal):
+                    return self.port_report('تعذر فتح البوابة الرسمية؛ افتحها يدويًا في متصفح جهاز العمل.', False)
+                page.bring_to_front()
+                self.step('فتحت تبويب البوابة على جهاز العمل؛ سجّل الدخول بنفسك واتركه مفتوحًا.')
+                return self.port_report('تم فتح التبويب فقط. لا دليل بعد على تسجيل الدخول أو وضع الحاوية أو الفاتورة.')
+            row, before = self.port_record(page, portal, ref)
+            # Only unambiguous, separate native invoice buttons are listed. Navigation tabs and combined pay buttons are not.
+            labels = []
+            for label in PORT_MANUAL_LABELS:
+                try:
+                    self.port_issue_button(row, label)
+                    labels.append(label)
+                except ValueError:
+                    pass
+            proof = 'البوابة: ' + portal + '\nالمرجع: ' + ref + '\nالسجل الظاهر:\n' + before
+            if mode == 'read':
+                self.step('قُرئ سجل واحد مطابق للمرجع دون تنفيذ إجراء.')
+                return self.port_report(proof + '\nأزرار إصدار منفصلة مرئية (إن وجدت): ' + (' | '.join(labels) or 'غير مثبتة'))
+            label = self.params.get('button')
+            if label not in labels or port_invoice_numbers(before, ref):
+                return self.port_report(proof + '\nأوقفت الإصدار: لا يوجد زر منفصل واضح أو توجد فاتورة بالفعل. راجعها دون تكرار.', False)
+            old_url = page.url  # held locally only; never exported
+            if not self.approval('إصدار فاتورة فقط (بدون سداد)', portal + ' / ' + ref + ' / ' + label):
+                return self.port_report('لم تصدر فاتورة: لم تصل موافقة المالك على الإصدار.', False)
+            row, now = self.port_record(page, portal, ref)
+            if self.blocked or page.url != old_url or now != before:
+                return self.port_report('تغيّرت الشاشة بعد الموافقة؛ لم أضغط الإصدار. راجع السجل يدويًا.', False)
+            button = self.port_issue_button(row, label)
+            self.poll(force=True)
+            clicked = True  # even an exception may have sent the request; never retry
+            button.click(timeout=5000)
+            self.wait(page, 3)
+            _, after = self.port_record(page, portal, ref)
+            new_invoices = port_invoice_numbers(after, ref) - port_invoice_numbers(before, ref)
+            if not self.blocked and after != before and len(new_invoices) == 1:
+                self.step('ظهر رقم فاتورة جديد في السجل المطابق بعد موافقة المالك؛ لم تُنفّذ عملية سداد.')
+                return self.port_report('البوابة: ' + portal + '\nالمرجع: ' + ref + '\nرقم الفاتورة الظاهر: ' + next(iter(new_invoices)) + '\nالسجل بعد الإصدار:\n' + after)
+            return self.port_report('جرت محاولة إصدار واحدة بعد الموافقة؛ لم يثبت ظهور رقم فاتورة جديد. لا تكررها وافحص الموقع يدويًا.', False)
+        except Stop:
+            raise
+        except ValueError as exc:
+            # Our messages contain no URL or credentials; third-party exceptions must not be copied.
+            safe = {'سجّل الدخول بنفسك وافتح السجل المطلوب على البوابة الرسمية.',
+                    'ضيّق القائمة إلى السجل المطلوب أولًا.',
+                    'لم أجد سجلًا واحدًا ظاهرًا يطابق المرجع؛ افتح نتيجة البحث المحددة وأعد القراءة.',
+                    'السجل يتضمن حقولًا حساسة؛ لا يمكن قراءته.',
+                    'زر غير مسموح: الإصدار المستقل فقط دون الدفع.',
+                    'لم يظهر زر إصدار مستقل واحد في السجل؛ لن أضغط على رابط أو زر غير متحقق.'}
+            message = 'تعذر استكمال فحص البوابة؛ راجع التبويب يدويًا.'
+            if clicked:
+                message = 'حالة الإصدار غير مؤكدة بعد محاولة واحدة؛ لا تكررها قبل مراجعة البوابة.'
+            elif str(exc) in safe:
+                message = str(exc)
+            return self.port_report(message, False)
+        except Exception:
+            return self.port_report('حالة الإصدار غير مؤكدة؛ لا تكررها.' if clicked else 'تعذر فحص البوابة؛ راجع التبويب يدويًا.', False)
+        finally:
+            try:
+                page.remove_listener('popup', popup)
+                page.unroute('**/*', guard)
             except Exception:
                 pass
 

@@ -186,6 +186,8 @@ TOOLS = [
      'input_schema': {'type': 'object', 'properties': {'which': {'type': 'string', 'enum': ['import', 'export']}}}},
     {'name': 'runner_task', 'description': 'Manager only. Create a task for the WORK COMPUTER browser: download_test (first trial), read_page (url), download_file (url), fill_form (url + fields [{label,value}] + optional submit_label; submitting waits for the manager approval), fasah_declarations (which import/export, party = importer/exporter name filter e.g. «سلة», since YYYY-MM-DD, pages 1-20 — read-only list; new unbilled سلة الرحائب declarations are then prepared for billing with a confirmation code), fasah_details (number — read one declaration invoice and fees), inspect_form (describe the FASAH screen the manager already opened, e.g. «بيان جديد»: fields, types, drop-down options, buttons — read-only, no typing or clicking; use for «اقرأ شاشة البيان الجديد في فسح» «افحص خانات البيان»). Allowed sites only; never passwords/OTP.',
      'input_schema': {'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['download_test', 'read_page', 'download_file', 'fill_form', 'fasah_declarations', 'fasah_details', 'inspect_form']}, 'url': {'type': 'string'}, 'which': {'type': 'string'}, 'party': {'type': 'string'}, 'since': {'type': 'string'}, 'pages': {'type': 'string'}, 'number': {'type': 'string'}, 'fields': {'type': 'array', 'items': {'type': 'object', 'properties': {'label': {'type': 'string'}, 'value': {'type': 'string'}}}}, 'submit_label': {'type': 'string'}}, 'required': ['kind']}},
+    {'name': 'port_manual', 'description': ('سلطان — تشغيل مؤقت للبوابات الرسمية DP World / RSGT / Mawani على جهاز العمل. open يفتح تبويبًا رسميًا أو يعيد استخدامه؛ يسجل المالك الدخول بنفسه ثم يفتح سجل البوليصة/الحاوية المعني. read يقرأ السجل الظاهر المطابق للمرجع فقط ولا يكتب شيئًا؛ لا يدّعي الشمول. issue يتطلب طلب المالك الصريح ورقم السجل وزر إصدار مستقل من نتيجة read، وموافقة منفصلة على جهاز العمل قبل الضغط؛ لا دفع/سداد ولا إدخال كلمات مرور ولا إعادة إصدار. result يتحقق من رقم المهمة ودليلها. لا تخمن زرًا أو رقمًا أو حالة؛ إذا لم يظهر السجل أو كان الزر مدمجًا مع الدفع، يتوقف ويفتحه المالك يدويًا. الإنشاء لا يعني التنفيذ.'),
+     'input_schema': {'type': 'object', 'properties': {'portal': {'type': 'string', 'enum': ['dpworld', 'rsgt', 'mawani']}, 'mode': {'type': 'string', 'enum': ['open', 'read', 'issue', 'result']}, 'reference': {'type': 'string'}, 'button': {'type': 'string', 'enum': ['Generate Invoice', 'Issue Invoice', 'Get Invoice', 'إصدار الفاتورة', 'إنشاء فاتورة', 'إصدار فاتورة']}, 'task': {'type': 'integer'}}, 'required': ['mode']}},
     {'name': 'delivery_order_chain', 'description': 'سلطان — سلسلة إذن التسليم لبوليصة واحدة: requested → invoice → paid → linked → returned → closed. Without step: shows what is done, the open link and the containers\' free day. With step: records that this link is DONE — only when the owner/team states it or a document proves it (never guess; a D/O is linked only when FASAH shows it). note = invoice number/amount, SADAD or payment reference. Records internally; pays and sends nothing.',
      'input_schema': {'type': 'object', 'properties': {'query': {'type': 'string'}, 'step': {'type': 'string', 'enum': ['requested', 'invoice', 'paid', 'linked', 'returned', 'closed']}, 'note': {'type': 'string'}}, 'required': ['query']}},
     {'name': 'payment_papers', 'description': 'نورة — فواتير الشحنة وإيصالات سدادها أولًا بأول لبوليصة واحدة، بالترتيب: line (الوكيل الملاحي) → operator (موانئ دبي أو بوابة البحر الأحمر: الفحص والمناولة) → mawani (أجور الهيئة العامة للموانئ) → storage (الأرضيات، تصدر من الهيئة العامة للموانئ). Without side: shows what arrived and what is missing. side=invoice or receipt records one document and REQUIRES doc_id = number of the file the team sent (team_documents); read it with ask_document first and copy amount, ref (invoice number) and receipt_ref (SADAD/transfer reference) exactly. side=none only when the owner/team states that this cost does not exist. Records internally; pays and sends nothing.',
@@ -1934,6 +1936,16 @@ def tool_runner_task(c, a):
     return agent_runner.create_task(a.get('kind'), {'url': a.get('url'), 'which': a.get('which'), 'fields': a.get('fields'),
                                                     'submit_label': a.get('submit_label'), 'party': a.get('party'), 'since': a.get('since'),
                                                     'pages': a.get('pages'), 'number': a.get('number')}, _member().get('name') or '')[1]
+
+
+def tool_port_manual(c, a):
+    from app import agent_runner
+    if not _member().get('manager'):
+        return 'مهام بوابات الموانئ للمالك المخول فقط.'
+    if a.get('mode') == 'result':
+        m = re.fullmatch(r'\d+', str(a.get('task') or ''))
+        return agent_runner.port_manual_result(int(m.group())) if m else 'اذكر رقم مهمة البوابة.'
+    return agent_runner.create_task('port_manual', {k: a.get(k) for k in ('portal', 'mode', 'reference', 'button')}, _member().get('name') or '')[1]
 
 
 def tool_shipping_agents_directory(c, a):
