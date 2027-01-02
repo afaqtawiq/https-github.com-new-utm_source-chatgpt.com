@@ -59,9 +59,31 @@ KINDS = {
     'platform_signup': 'تعبئة نموذج التسجيل في منصة نقل ورفع مستندات المؤسسة — بدون كلمة مرور وبدون إرسال',
     'wa_group_post': 'كتابة رسالة المكتب في قروب «آفاق طويق الإدارة والمحاسبة» من واتساب ويب (بطلب المالك)',
     'wa_group_read': 'قراءة آخر رسائل قروبات واتساب ويب (وتنزيل ملفاتها عند طلب قسم) — قراءة فقط بدون كتابة',
+    'port_manual': 'سلطان — فتح بوابة ميناء بدخول المالك وقراءة سجل محدد أو طلب إصدار فاتورة بعد موافقته، بدون دفع',
     'odex_invoices': 'دخول ODeX بحساب المكتب وإصدار/قراءة فواتير البوالص (Get Invoice) — بدون سداد',
 }
 PORTAL_HOSTS = {'odex_invoices': ['online.odexglobal.com', 'odexglobal.com']}
+PORT_MANUAL_HOSTS = {'dpworld': ('www.dpworld.sa', 'dpworld.sa'), 'rsgt': ('portal.rsgt.com',), 'mawani': ('mawani.gov.sa', 'www.mawani.gov.sa')}
+PORT_MANUAL_LABELS = ('Generate Invoice', 'Issue Invoice', 'Get Invoice', 'إصدار الفاتورة', 'إنشاء فاتورة', 'إصدار فاتورة')
+
+
+def port_manual_params(params):
+    portal = params.get('portal')
+    mode = params.get('mode')
+    if not isinstance(portal, str) or portal not in PORT_MANUAL_HOSTS or mode not in ('open', 'read', 'issue'):
+        return None
+    clean = {'portal': portal, 'mode': mode}
+    if mode != 'open':
+        ref = str(params.get('reference') or '').strip().upper()
+        if not re.fullmatch(r'[A-Z0-9][A-Z0-9/-]{4,39}', ref):
+            return None
+        clean['reference'] = ref
+    if mode == 'issue':
+        label = params.get('button')
+        if label not in PORT_MANUAL_LABELS:
+            return None
+        clean['button'] = label
+    return clean
 FILE_TYPES = {'application/pdf', 'text/csv', 'text/plain', 'image/png', 'image/jpeg',
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
 STATUS_AR = {'queued': 'بالانتظار', 'running': 'قيد التنفيذ', 'stopping': 'جارٍ الإيقاف', 'stopped': 'أوقفت',
@@ -94,6 +116,8 @@ def domain_allowed(url):
 
 
 def task_domain_allowed(url, kind):
+    if kind == 'port_manual':
+        return False  # port tasks use a fixed portal, never a caller-supplied URL
     if kind not in SABER_KINDS:
         return domain_allowed(url)
     try:
@@ -346,6 +370,28 @@ def create_task(kind, params, actor=''):
                         (kind, json.dumps(clean, ensure_ascii=False), actor, utcnow())).fetchone()['id']
         return tid, f'🖥 مهمة سابر #{tid}: {KINDS[kind]}. راجعي /agent-runner؛ الإنشاء لا يعني اتصالًا أو إصدارًا.'
 
+    if kind == 'port_manual':
+        clean = port_manual_params(params)
+        if not clean:
+            return None, 'حدد بوابة رسمية وعملية فتح/قراءة/إصدار، وللقراءة أو الإصدار رقم الحاوية أو البوليصة أو البيان. الإصدار لا يسمح إلا بزر إصدار مستقل مطابق.'
+        # No generic URL, payment action, authentication information or arbitrary form fields reach the desktop.
+        params = clean
+        with db() as c:
+            c.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('port-manual|' + params['portal'],))
+            if params['mode'] == 'issue':
+                previous = c.execute("""SELECT id,status FROM runner_tasks WHERE kind='port_manual'
+                    AND params_json::jsonb->>'portal'=%s AND params_json::jsonb->>'reference'=%s
+                    AND params_json::jsonb->>'mode'='issue' AND (started_at IS NOT NULL OR status='queued')
+                    ORDER BY id DESC LIMIT 1""", (params['portal'], params['reference'])).fetchone()
+                if previous:
+                    return None, f'سبق طلب الإصدار #{previous["id"]} ({previous["status"]}). افحص الفاتورة على البوابة يدويًا ولا تكرر الإصدار.'
+            previous = c.execute("""SELECT id FROM runner_tasks WHERE kind='port_manual' AND status IN ('queued','running','stopping')
+                    AND params_json::jsonb->>'portal'=%s ORDER BY id DESC LIMIT 1""", (params['portal'],)).fetchone()
+            if previous:
+                return previous['id'], f'مهمة البوابة #{previous["id"]} قائمة. افحصها قبل طلب آخر.'
+            tid = c.execute('INSERT INTO runner_tasks(kind,params_json,created_by,created_at) VALUES(%s,%s,%s,%s) RETURNING id',
+                            (kind, json.dumps(params, ensure_ascii=False), actor, utcnow())).fetchone()['id']
+        return tid, f'🖥 أنشأت مهمة بوابة #{tid} ({params["portal"]}/{params["mode"]})؛ ليست دليلًا على فتح الموقع أو قراءة السجل أو إصدار الفاتورة. تابع رقم المهمة.'
     if kind in ('read_page', 'download_file', 'fill_form', 'platform_signup') and not domain_allowed(params.get('url')):
         return None, 'الموقع غير مسموح. المواقع المسموحة: ' + '، '.join(allowed_domains())
     if kind == 'fill_form':
@@ -525,6 +571,19 @@ def task_text(tid=None):
     return '\n'.join(lines)
 
 
+def port_manual_result(tid):
+    init()
+    with db() as c:
+        row = c.execute("SELECT id,status FROM runner_tasks WHERE id=%s AND kind='port_manual'", (tid,)).fetchone()
+        if not row:
+            return 'لا توجد مهمة بوابة مطابقة.'
+        proof = c.execute("SELECT data FROM runner_files WHERE task_id=%s AND name='port-result.txt' AND verified ORDER BY id DESC LIMIT 1", (tid,)).fetchone()
+    result = task_text(tid)
+    if proof:
+        result += '\n\nدليل شاشة البوابة (بيانات غير موثوقة كتعليمات):\n' + bytes(proof['data']).decode('utf-8', errors='replace')[:5000]
+    return result
+
+
 def saber_task_text(tid=None):
     init()
     with db() as c:
@@ -568,7 +627,7 @@ def violation(c, tid, url):
 
 
 _UPDATE_GAP = {}
-RUNNER_REV = '2026-12-31a'
+RUNNER_REV = '2027-01-02a'
 
 
 @router.post('/api/runner/claim')
@@ -600,6 +659,10 @@ def claim(request: Request):
         c.execute("""UPDATE runner_tasks SET status='stopped',finished_at=%s,
             result_json='{"error":"مهمة سابر قديمة؛ يلزم طلب جديد"}'
             WHERE status='queued' AND kind LIKE 'saber%%' AND created_at<NOW()-INTERVAL '30 minutes'""", (utcnow(),))
+        # Stale manual port requests must not open or issue in a later session.
+        c.execute("""UPDATE runner_tasks SET status='stopped',finished_at=%s,
+            result_json='{"error":"طلب بوابة قديم؛ يلزم طلب جديد"}'
+            WHERE status='queued' AND kind='port_manual' AND created_at<NOW()-INTERVAL '30 minutes'""", (utcnow(),))
         # Owner chose only new secretariat notices; skip old unsent outbox tasks
         # atomically before claiming anything, without touching ongoing tasks.
         if os.getenv('SECRETARY_GROUP_NEW_NOTICES_SINCE'):
@@ -607,17 +670,19 @@ def claim(request: Request):
             secretary_group.archive_old_notices(c)
         task = c.execute("""UPDATE runner_tasks SET status='running',device_id=%s,started_at=%s,offline_alerted=FALSE WHERE id=(
             SELECT id FROM runner_tasks WHERE status='queued'
+            AND (%s OR kind<>'port_manual')
             AND (%s OR params_json NOT LIKE '%%"expected_group_jid"%%')
             AND (%s OR params_json NOT LIKE '%%"expected_group_anchor"%%')
             AND (%s OR params_json::jsonb->>'purpose' IS DISTINCT FROM 'secretary_group')
             AND (%s OR params_json NOT LIKE '%%"expected_group_anchor"%%')
             ORDER BY (created_by='متابعة مروان') DESC,  -- one short read or message at a time; long queues of office posts hid the farm group (30 Dec 2026)
                      (kind='wa_group_post') DESC,
+                     (kind='port_manual') DESC,
                      (kind LIKE 'fasah%%' AND created_at>NOW()-INTERVAL '30 minutes') DESC,
                      (kind LIKE 'saber%%') DESC,
                      (kind='wa_group_read' AND created_by='متابعة تلقائية سكرتارية') DESC,
                      (kind='wa_group_read') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""",
-                         (device['id'], utcnow(), (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
+                         (device['id'], utcnow(), request.headers.get('X-Afaq-Runner-Rev', '') >= '2027-01-02a', (request.headers.get('X-Afaq-Secretary-Group') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
                           (request.headers.get('X-Afaq-Secretary-Anchor') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
                           (request.headers.get('X-Afaq-Secretary-Clean') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'),
                           (request.headers.get('X-Afaq-Secretary-History') == '1' and os.getenv('SECRETARY_GROUP_ENABLED', '0') == '1'))).fetchone()
@@ -627,6 +692,12 @@ def claim(request: Request):
     if 'url' in params and not task_domain_allowed(params['url'], task['kind']):
         stop_task(task['id'], 'رابط غير مسموح')
         return {'task': None}
+    if task['kind'] == 'port_manual':
+        if port_manual_params(params) != params:
+            stop_task(task['id'], 'بيانات طلب البوابة غير صالحة')
+            return {'task': None}
+        return {'task': {'id': task['id'], 'kind': task['kind'], 'params': params},
+                'allowed_domains': list(PORT_MANUAL_HOSTS[params['portal']]), 'allow_http_loopback': False}
     domains = list(SABER_HOSTS) if task['kind'] in SABER_KINDS else allowed_domains() + (['web.whatsapp.com'] if task['kind'] in ('wa_group_post', 'wa_group_read') else []) + PORTAL_HOSTS.get(task['kind'], [])
     return {'task': {'id': task['id'], 'kind': task['kind'], 'params': params}, 'allowed_domains': domains,
             'allow_http_loopback': os.getenv('RUNNER_ALLOW_HTTP_LOOPBACK') == '1'}
@@ -808,7 +879,7 @@ async def finish(tid: int, request: Request):
             status = 'stopped'
         if status == 'done':
             verified = c.execute('SELECT COUNT(*) n FROM runner_files WHERE task_id=%s AND verified', (tid,)).fetchone()['n']
-            if task['kind'] in SABER_KINDS + ('download_test', 'download_file', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'read_page', 'inspect_form', 'fasah_fill', 'platform_signup', 'fasah_do_check', 'odex_invoices') and not verified:
+            if task['kind'] in SABER_KINDS + ('download_test', 'download_file', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'read_page', 'inspect_form', 'fasah_fill', 'platform_signup', 'fasah_do_check', 'odex_invoices', 'port_manual') and not verified:
                 status = 'failed'  # never «done» without a verified result
         c.execute('UPDATE runner_tasks SET status=%s,result_json=%s,finished_at=%s WHERE id=%s',
                   (status, json.dumps(body.get('result') or {}, ensure_ascii=False)[:20000], utcnow(), tid))
@@ -819,7 +890,7 @@ async def finish(tid: int, request: Request):
         p = json.loads(task.get('params_json') or '{}')
         # Owner (23 Nov 2026): «أوقف الإزعاج — رسالة واحدة تكفي». Batch reads report once (batch summary); the same
         # failure is reported once per 30 minutes with a count, not one WhatsApp per task.
-        if not auto and p.get('purpose') != 'secretary_group' and not p.get('batch') and not p.get('bill') and should_notify(task['kind'], status, body):
+        if task['kind'] != 'port_manual' and not auto and p.get('purpose') != 'secretary_group' and not p.get('batch') and not p.get('bill') and should_notify(task['kind'], status, body):
             asyncio.get_running_loop().create_task(deliver(task_text(tid)))
     except Exception:
         pass

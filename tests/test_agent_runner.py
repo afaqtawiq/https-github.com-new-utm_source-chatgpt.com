@@ -28,7 +28,7 @@ def test_create_task_refusals_before_any_storage():
 
 
 def test_only_known_kinds():
-    assert set(ar.KINDS) == {'download_test', 'read_page', 'download_file', 'fill_form', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'inspect_form', 'fasah_fill', 'fasah_items', 'fasah_declaration', 'fasah_copy', 'fasah_do_check', 'platform_signup', 'wa_group_post', 'wa_group_read', 'saber_connect', 'saber_inspect', 'saber_prepare', 'saber_issue', 'odex_invoices'}
+    assert set(ar.KINDS) == {'download_test', 'read_page', 'download_file', 'fill_form', 'fasah_declarations', 'fasah_details', 'fasah_release_notice', 'fasah_authorizations', 'inspect_form', 'fasah_fill', 'fasah_items', 'fasah_declaration', 'fasah_copy', 'fasah_do_check', 'platform_signup', 'wa_group_post', 'wa_group_read', 'saber_connect', 'saber_inspect', 'saber_prepare', 'saber_issue', 'odex_invoices', 'port_manual'}
     assert 'application/x-msdownload' not in ar.FILE_TYPES
 
 
@@ -164,3 +164,101 @@ def test_a_short_silence_is_not_an_outage_and_queued_alert_is_unchanged():
 def test_a_claimed_task_can_be_reported_again():
     import inspect
     assert 'offline_alerted=FALSE' in inspect.getsource(ar.claim)
+
+
+def test_port_manual_params_use_only_fixed_portals_and_modes():
+    assert ar.port_manual_params({'portal': 'rsgt', 'mode': 'open', 'url': 'https://evil.example'}) == {'portal': 'rsgt', 'mode': 'open'}
+    assert ar.port_manual_params({'portal': 'dpworld', 'mode': 'read', 'reference': 'mscu1234565'}) == {'portal': 'dpworld', 'mode': 'read', 'reference': 'MSCU1234565'}
+    for params in [
+        {'portal': 'other', 'mode': 'open'}, {'portal': 'rsgt', 'mode': 'pay'}, {'portal': ['rsgt'], 'mode': 'open'},
+        {'portal': 'rsgt', 'mode': 'read', 'reference': 'abc'}, {'portal': 'rsgt', 'mode': 'issue', 'reference': 'ABC1234', 'button': 'Generate Invoice and Pay'},
+        {'portal': 'rsgt', 'mode': 'issue', 'reference': 'ABC1234', 'button': 'سداد'},
+    ]:
+        assert ar.port_manual_params(params) is None
+        assert ar.create_task('port_manual', params)[0] is None
+    assert not ar.task_domain_allowed('https://portal.rsgt.com/', 'port_manual')
+    assert not ar.domain_allowed('https://portal.rsgt.com/')  # no general browsing allowance
+
+
+def _port_runner():
+    # Isolated AST: no browser, network, Windows storage, live credentials or startup.
+    import ast, re
+    from urllib.parse import urlparse
+    path = pathlib.Path(__file__).resolve().parents[1] / 'desktop-runner' / 'afaq_runner.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    names = {'PORT_MANUAL', 'PORT_MANUAL_LABELS', 'PORT_INVOICE_NUMBER', 'SENSITIVE'}
+    funcs = {'port_url', 'port_has_ref', 'port_invoice_numbers'}
+    nodes = [n for n in tree.body if (isinstance(n, ast.Assign) and any(isinstance(x, ast.Name) and x.id in names for x in n.targets))
+             or (isinstance(n, ast.FunctionDef) and n.name in funcs)]
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'Task')
+    cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in {'port_record', 'port_issue_button', 'do_port_manual'}]
+    nodes.append(cls)
+    ns = {'re': re, 'urlparse': urlparse, 'Stop': type('Stop', (Exception,), {})}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), str(path), 'exec'), ns)
+    return ns
+
+
+def test_port_manual_runner_scope_reference_and_invoice_evidence():
+    ns = _port_runner()
+    assert {k: tuple(v[1]) for k, v in ns['PORT_MANUAL'].items()} == ar.PORT_MANUAL_HOSTS
+    assert ns['PORT_MANUAL_LABELS'] == ar.PORT_MANUAL_LABELS
+    for url in ('http://portal.rsgt.com/', 'https://portal.rsgt.com.evil.test/', 'https://x@portal.rsgt.com/', 'https://portal.rsgt.com:444/'):
+        assert not ns['port_url'](url, 'rsgt')
+    assert ns['port_url']('https://portal.rsgt.com/', 'rsgt')
+    assert not ns['port_url']('https://www.dpworld.sa/', 'rsgt')
+    assert ns['port_has_ref']('MSCU1234565 | Gate hold', 'MSCU1234565')
+    assert not ns['port_has_ref']('MSCU12345650', 'MSCU1234565')
+    assert ns['port_invoice_numbers']('Invoice Number: Pending', 'ABC1234') == set()
+    assert ns['port_invoice_numbers']('Invoice Number: INV-12344', 'ABC1234') == {'INV-12344'}
+
+
+def _port_simulation(approve=True, result=True, change=False, mode='issue'):
+    ns = _port_runner()
+    task = ns['Task']()
+    task.params = {'portal': 'rsgt', 'mode': mode, 'reference': 'MSCU1234565', 'button': 'Generate Invoice'}
+    page = Mock()
+    page.url = 'https://portal.rsgt.com/invoices'
+    page.is_closed.return_value = False
+    task.context = types.SimpleNamespace(pages=[page])
+    task.keep, task.blocked = set(), []
+    task.poll, task.wait, task.step = Mock(), Mock(), Mock()
+    task.approval = Mock(return_value=approve)
+    reports = []
+    task.port_report = lambda text, ok=True: (reports.append(text), ok)[1]
+    task.safe_for_screenshot = Mock(return_value=True)
+    row, button = Mock(), Mock()
+    row.is_visible.return_value = True
+    button.is_visible.return_value = button.is_enabled.return_value = True
+    button.inner_text.return_value = 'Generate Invoice'
+    row.locator.return_value.all.return_value = [button]
+    page.locator.return_value.all.return_value = [row]
+    page.locator.return_value.count.return_value = 1
+    before = 'MSCU1234565 | Generate Invoice'
+    after = before + ' | Invoice Number: INV-4567' if result else before
+    row.inner_text.side_effect = [before, before + ' changed' if change else before, after]
+    ok = task.do_port_manual()
+    return ok, task, button, reports
+
+
+def test_port_read_only_never_approves_or_clicks():
+    ok, task, button, reports = _port_simulation(mode='read')
+    assert ok and 'MSCU1234565' in reports[0]
+    task.approval.assert_not_called()
+    button.click.assert_not_called()
+
+
+def test_port_issue_approval_denied_or_changed_screen_never_clicks():
+    for opts in [{'approve': False}, {'change': True}]:
+        ok, task, button, reports = _port_simulation(**opts)
+        assert not ok
+        task.approval.assert_called_once()
+        button.click.assert_not_called()
+
+
+def test_port_issue_single_attempt_and_requires_new_invoice_proof():
+    ok, task, button, reports = _port_simulation()
+    assert ok and 'INV-4567' in reports[0]
+    button.click.assert_called_once()
+    ok, task, button, reports = _port_simulation(result=False)
+    assert not ok and 'لم يثبت' in reports[0]
+    button.click.assert_called_once()

@@ -51,6 +51,8 @@ def run():
     assert reply.startswith('🚢 سلطان — مدير الحاويات والملاحة:') and 'MSCU1234565' in reply, reply
     first = calls[0]
     assert 'containers_status' in first['tools'] and 'record_payment' not in first['tools'] and 'broadcast_load' not in first['tools']
+    assert 'port_manual' in first['tools'] and 'runner_task' not in first['tools']
+    assert 'port_manual' not in vo.scope('finance')['tools'] and 'port_manual' not in vo.scope('clearance')['tools']
     assert 'مدير الحاويات والملاحة' in first['system'] and 'سلطان' in first['system'] and 'متأخرة عن آخر يوم مجاني: 1' in first['system'], first['system'][-600:]
     assert first['messages'][0]['content'] == 'وش المتأخر عندك؟'
     with db() as c:
