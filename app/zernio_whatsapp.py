@@ -649,6 +649,65 @@ async def send_document(recipient, content, filename, caption='', *, expected_ac
                                   expected_conversation, idempotency_key, takeover)
 
 
+def validate_xlsx_locally(content):
+    """Noura generated plain OOXML only: no external relationships, macro payloads, or zip expansion bombs."""
+    import io
+    import zipfile
+    import re as _re
+    if not isinstance(content,bytes) or not content.startswith(b'PK\x03\x04') or len(content)>MAX_DOCUMENT_BYTES:
+        raise ValueError('invalid XLSX bytes')
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            items=archive.infolist()
+            names=[item.filename for item in items]
+            if (len(items)>1000 or len(set(names))!=len(names) or sum(i.file_size for i in items)>64*1024*1024
+                    or not {'[Content_Types].xml','xl/workbook.xml'}.issubset(names)
+                    or not any(_re.fullmatch(r'xl/worksheets/sheet[1-9]\d*\.xml',n) for n in names)):
+                raise ValueError('invalid XLSX structure')
+            for item in items:
+                name=item.filename
+                if (name.startswith(('/', '\\')) or '\\' in name or '..' in name.split('/') or item.flag_bits&1
+                        or name.lower().endswith(('.bin','.exe','.dll','.vbs','.js')) or name.startswith(('xl/externalLinks/','xl/embeddings/'))):
+                    raise ValueError('unsafe XLSX content')
+                if name.endswith('.rels') and b'TargetMode="External"' in archive.read(item):
+                    raise ValueError('external XLSX relationship')
+        from openpyxl import load_workbook
+        wb=load_workbook(io.BytesIO(content),read_only=True,keep_links=False)
+        try:
+            if not wb.sheetnames:
+                raise ValueError('empty workbook')
+        finally:
+            wb.close()
+    except (zipfile.BadZipFile,KeyError,OSError) as exc:
+        raise ValueError('invalid XLSX document') from exc
+
+
+async def send_spreadsheet(recipient,content,filename,caption='',*,expected_account,expected_conversation,idempotency_key):
+    """Direct multipart XLSX transport with the same recipient, window and receipt checks as PDF."""
+    import unicodedata
+    target=phone(recipient)
+    if (not target or not isinstance(expected_account,str) or not expected_account or expected_account!=account_id()
+            or not isinstance(expected_conversation,str) or not expected_conversation or len(expected_conversation)>255
+            or expected_conversation in ('.','..') or any(ord(ch)<32 or ord(ch)==127 for ch in expected_conversation)):
+        raise WhatsAppBlocked('هوية المستلم أو الحساب أو المحادثة غير صالحة؛ لم يُرسل الملف')
+    if not isinstance(idempotency_key,str) or not re.fullmatch(r'wa-document-[0-9a-f]{64}',idempotency_key):
+        raise WhatsAppBlocked('معرف محاولة إرسال الملف غير صالح')
+    if (not isinstance(filename,str) or not 5<len(filename)<=180 or len(filename.encode('utf-8',errors='replace'))>255
+            or filename!=filename.strip() or not filename.lower().endswith('.xlsx')
+            or any(ch in '/\\' or unicodedata.category(ch).startswith('C') for ch in filename)):
+        raise WhatsAppBlocked('اسم ملف Excel غير صالح؛ لم يُرسل الملف')
+    if not isinstance(caption,str) or len(caption)>1024 or _dispatch_guard.get() is None:
+        raise WhatsAppBlocked('صلاحية إرسال Excel أو الوصف غير صالح')
+    takeover=await automated_snapshot(expected_account,target)
+    from starlette.concurrency import run_in_threadpool
+    try:
+        await run_in_threadpool(validate_xlsx_locally,content)
+    except Exception:
+        raise WhatsAppBlocked('تعذر التحقق المحلي من ملف Excel؛ لم يُرسل الملف') from None
+    return await _post_attachment(target,content,filename,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        caption,expected_account,expected_conversation,idempotency_key,takeover)
+
+
 async def _post_attachment(target, content, filename, mime, caption, expected_account, expected_conversation,
                            idempotency_key, takeover):
     async with transport_batch() as batch:

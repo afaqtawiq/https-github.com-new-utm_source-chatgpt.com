@@ -464,8 +464,8 @@ document.getElementById('close').onclick = () => {
 };
 // Only allow known, authenticated internal financial document paths in chat.
 function chatText(value) {
-  return esc(value).replace(/(^|\s)(\/(?:office\/invoices\/\d+\.pdf|finance\/documents\/\d+(?:\/claim\.pdf)?|finance\/(?:supplier|customer)-statement\/\d+\/\d+\/[A-Z]{3}\/\d{4}-\d{2}-\d{2}\/\d{4}-\d{2}-\d{2}\.pdf))(?=$|\s|[،.])/g,
-    (_,prefix,path)=>prefix+'<a class="doc-link" href="'+path+'" target="_blank" rel="noopener noreferrer">'+(path.endsWith('.pdf')?'تحميل PDF':'فتح المستند المالي')+'</a>')
+  return esc(value).replace(/(^|\s)(\/(?:office\/invoices\/\d+\.pdf|finance\/documents\/\d+(?:\/claim\.pdf)?|finance\/(?:supplier|customer)-statement\/\d+\/\d+\/[A-Z]{3}\/\d{4}-\d{2}-\d{2}\/\d{4}-\d{2}-\d{2}\.pdf|finance\/noura\/confirmed-exports\/[a-f0-9]{32}\.(?:pdf|xlsx)|finance\/noura\/confirmed-balances\.(?:pdf|xlsx)))(?=$|\s|[،.])/g,
+    (_,prefix,path)=>prefix+'<a class="doc-link" href="'+path+'" target="_blank" rel="noopener noreferrer">'+(path.endsWith('.pdf')?'📎 تحميل PDF':path.endsWith('.xlsx')?'📎 تحميل Excel':'فتح المستند المالي')+'</a>')
     .replace(/(^|\s)(?:https:\/\/[a-z0-9.-]+)?(\/(?:media\/team-video\/\d+|media-exports\/[a-f0-9]{48})\.mp4)(?=$|\s|[،.])/gi,
     (match,prefix,path)=> {
       const raw=match.slice(prefix.length);

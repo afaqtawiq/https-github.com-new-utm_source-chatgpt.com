@@ -102,6 +102,7 @@ def read():
         confirmed = nc.read_rows(c)
     data = project(docs, entries, as_of)
     data['confirmed'] = nc.project(confirmed, as_of)
+    data['confirmed_rows'] = confirmed
     data['statements'] = na.project(batches, na.START, as_of + na.dt.timedelta(days=1))
     data['as_of'] = as_of
     return data
