@@ -270,3 +270,35 @@ def test_document_account_change_during_parser_never_reads_or_posts(document_pro
     monkeypatch.setattr(inbox,'validate_pdf_locally',parser)
     with pytest.raises(z.WhatsAppBlocked): send(document_provider)
     assert not document_provider['requests']
+
+
+def test_spreadsheet_direct_multipart_and_pdf_guard_unchanged(document_provider):
+    from openpyxl import Workbook
+    buf=io.BytesIO()
+    wb=Workbook();wb.active.append(['Synthetic amount',12.34]);wb.save(buf)
+    content=buf.getvalue()
+    async def run():
+        with z.dispatch_guard(document_provider['guard']):
+            return await z.send_spreadsheet(**document_arguments(document_provider,content=content,filename='test.xlsx'))
+    result=asyncio.run(run())
+    assert result['status']=='accepted'
+    request=document_provider['posts'][0]
+    envelope=BytesParser(policy=policy.default).parsebytes(
+        ('Content-Type: '+request.headers['content-type']+'\r\nMIME-Version: 1.0\r\n\r\n').encode()+request.content)
+    attachment=next(part for part in envelope.iter_parts() if part.get_param('name',header='content-disposition')=='attachment')
+    assert attachment.get_content_type()=='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    assert attachment.get_filename()=='test.xlsx'
+    assert attachment.get_payload(decode=True)==content
+    with pytest.raises(z.WhatsAppBlocked):send(document_provider,content=content,filename='test.xlsx')
+    assert len(document_provider['posts'])==1
+
+
+def test_spreadsheet_invalid_file_and_wrong_conversation_never_posts(document_provider):
+    from openpyxl import Workbook
+    buf=io.BytesIO(); Workbook().save(buf)
+    async def attempt(content,cid,filename):
+        with z.dispatch_guard(document_provider['guard']):
+            return await z.send_spreadsheet(**document_arguments(document_provider,content=content,filename=filename,expected_conversation=cid))
+    for args in [(b'PK\x03\x04invalid','c1','test.xlsx'),(buf.getvalue(),'c2','test.xlsx'),(buf.getvalue(),'c1','bad.xls')]:
+        with pytest.raises(z.WhatsAppBlocked):asyncio.run(attempt(*args))
+    assert not document_provider['posts']

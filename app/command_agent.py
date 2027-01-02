@@ -26,6 +26,7 @@ from app import whatsapp_admin as admin
 MODEL = os.getenv('COMMAND_AGENT_MODEL') or os.getenv('COMMAND_AI_MODEL', 'claude-sonnet-5')
 CHAT = contextvars.ContextVar('afaq_command_chat', default=None)   # (sender, conversation_id)
 OFFICE = contextvars.ContextVar('afaq_office_department', default=None)  # virtual office: {'key','tools','system'}
+NOURA_EXPORT_CACHE = contextvars.ContextVar('noura_export_cache', default=None)
 AUTO_SENT = contextvars.ContextVar('afaq_standing_sent', default=None)  # {token: result} sent under standing approval
 CONFIRM_PREFIX = '__agent_action__:'
 SECRET = re.compile(r'كلمة\s*(?:ال)?سر|كلمة\s*المرور|password|passcode|رمز\s*(?:ال)?تحقق|\bOTP\b|IBAN|ايبان|آيبان|\bSA\d{2}[0-9A-Z]{18,22}\b|\b(?:\d[ -]?){13,19}\b', re.I)
@@ -311,8 +312,10 @@ TOOLS = [
          'required': ['action']}},
     {'name': 'billing_contract', 'description': 'Put specific declarations on the NEW عمران contract, or on Abid Fast Cargo (contract = abid) when the manager says a سلة الرحائب declaration is for Abid (registry 500 + VAT 15% from عمران; Afaq pays سلة الرحائب the full registry 600 + half the VAT) or back to the standard rule. Only for the declarations the manager names — not all عمران shipments. Already-recorded drafts are re-drafted; posted ones need a reversal. contract = omran_500 | abid | standard. e.g. «البيان 462130 على عقد عمران الجديد».',
      'input_schema': {'type': 'object', 'properties': {'numbers': {'type': 'array', 'items': {'type': 'string'}}, 'contract': {'type': 'string', 'enum': ['omran_500', 'abid', 'standard']}}, 'required': ['numbers', 'contract']}},
-    {'name': 'noura_all_balances', 'description': 'Read-only all-company receivables AND payables for Noura since the new-account cutoff through today, including owner-approved independent balance checkpoints and subsequent movements (use these first when available), separate posted new journal movements, unposted draft IDs, separate new statement-file claims/receipts/payables, and missing-data notices. Never sum sources. Use FIRST for «كم لنا وكم علينا»، «كم نطلب الشركات»، «الديون علينا»، «كل الشركات»، «كشف شامل». No company name required, no month restriction, no fake zero, no mixing legacy accounts or duplicate sources. Manager only. Full authenticated page linked in result.',
-     'input_schema': {'type': 'object', 'properties': {}}},
+    {'name': 'noura_all_balances', 'description': 'Read-only all-company receivables and payables, owner-approved balances first. For an explicit account-summary request attach PDF and Excel of the approved register in the private conversation and send those actual files to the verified owner private WhatsApp (attachments=true by default; false for internal checks or if the owner wants text only). Never sum separate sources or infer missing zero. Use FIRST for «كم لنا وكم علينا»، «كل الشركات»، «كشف شامل». For a named approved company or PDF/Excel of the approved register use noura_confirmed_statement; do not return only a details-page link.',
+     'input_schema': {'type': 'object', 'properties': {'attachments': {'type':'boolean'}, 'whatsapp': {'type':'boolean'}}}},
+    {'name':'noura_confirmed_statement','description':'Generate the actual PDF AND Excel files of the approved Noura balance register, all companies or one exact company (party). Show both authenticated downloads in this chat and send both files to the verified owner private WhatsApp by default (whatsapp=false only if explicitly no WhatsApp). Use for «كشف الحساب المعتمد»، «ارسلي كشف الاكسل والبي دي اف»، «كشف مكتب البطحاء» or follow-up «ارسلي الكشف» without a period; never mix legacy records. Do not claim delivered unless actual status reports it.',
+     'input_schema': {'type':'object','properties':{'party':{'type':'string'},'whatsapp':{'type':'boolean'}}}},
     {'name': 'finance_overview', 'description': 'Finance management summary for a month (default this month): billed (posted claims), collected (posted receipts), expenses, collection rate, receivables now and over 90 days, drafts waiting for the owner to post, unbilled FASAH declarations. Use for «ملخص المالية» «وضع الحسابات» «تقرير الشهر المالي». month = YYYY-MM.',
      'input_schema': {'type': 'object', 'properties': {'month': {'type': 'string'}}}},
     {'name': 'receivables_aging', 'description': 'Receivables aging per customer (posted only; payments settle the oldest claims first): total, 0–30 / 31–60 / 61–90 / over 90 days, oldest open claim, advances. Use for «أعمار الذمم» «مين متأخر في السداد» «الديون القديمة».',
@@ -1254,6 +1257,8 @@ def _noura_statement(name='', month=None, start_date=None, end_date=None):
     from app import noura_accounts as na
     if not _noura_private():
         return 'الكشف الجديد للمدير الموثق في المحادثة الخاصة أو منصة المالية فقط.'
+    if not (month or start_date or end_date):
+        return tool_noura_confirmed_statement(None,{'party':name or ''})
     try:
         return na.party_report(name, month, start_date, end_date)
     except ValueError as exc:
@@ -1310,35 +1315,89 @@ def tool_billing_contract(c, a):
     return billing_rules.set_contract(a.get('numbers') or [], a.get('contract') or '', m.get('name') or 'المدير', system_user())
 
 
+def _noura_export_context():
+    """Financial files never go to a group, meeting, colleague or unidentified requester."""
+    from app import mgmt_group, secretary_group, noura_confirmed_export as ex
+    if not _noura_active() or not _member().get('manager') or mgmt_group.IN_GROUP.get() or secretary_group.AUTHORIZED.get():
+        return False,None
+    scope=OFFICE.get() or {}
+    chat=CHAT.get()
+    if scope.get('key')=='finance' and scope.get('channel')=='المنصة' and scope.get('finance_actor_id'):
+        from app.virtual_office import owner_chat
+        return True, ex.verified_chat(chat) or ex.verified_chat(owner_chat())
+    if (not scope or (scope.get('key')=='finance' and scope.get('channel') in ('واتساب','واتساب مباشر'))) and ex.verified_chat(chat):
+        return True, ex.verified_chat(chat)
+    return False,None
+
+
+def _noura_files(data,chat,send=True):
+    from app import noura_confirmed_export as ex
+    cache=NOURA_EXPORT_CACHE.get()
+    key=(data['party'],str(data['as_of']),bool(send))
+    if cache is not None and key in cache:
+        return cache[key]
+    result=ex.package(data,chat,send)
+    if cache is not None:
+        cache[key]=result
+    return result
+
+
+def tool_noura_confirmed_statement(c,a):
+    from app import noura_confirmed_export as ex
+    allowed,chat=_noura_export_context()
+    if not allowed:
+        return 'ملفات كشف نورة المالي للمالك الموثق في محادثته الخاصة على المنصة أو واتساب فقط؛ لا إرسال للقروبات.'
+    try:
+        data=ex.read(_clean(a.get('party'),200))
+        return _noura_files(data,chat,a.get('whatsapp') is not False)
+    except ValueError as exc:
+        return 'تعذر إعداد الكشف المعتمد: '+str(exc)
+    except Exception as exc:
+        print('NOURA_EXPORT_FAILED',type(exc).__name__,flush=True)
+        return 'تعذر إنشاء ملفات الكشف المعتمد الآن؛ لم يُرسل ملف.'
+
+
 def tool_noura_all_balances(c, a):
     if not _noura_active() or not _noura_private():
         return 'كشف الذمم الجديدة الشامل للمدير الموثق من المالية فقط.'
     from app import noura_balances as nb
     try:
-        return nb.text(nb.read(), limit=30)
+        data=nb.read()
+        body=nb.text(data,limit=30)
     except Exception:
         return 'تعذر قراءة كشف الذمم من قاعدة البيانات؛ الرصيد غير معلوم. راجع ' + nb.LINK
+    if a.get('attachments') is not False:
+        allowed,chat=_noura_export_context()
+        if allowed:
+            try:
+                from app import noura_confirmed_export as ex
+                package=_noura_files(ex.report(data['confirmed_rows'],data['as_of']),chat,a.get('whatsapp') is not False)
+                return package+'\n\n'+body
+            except Exception as exc:
+                print('NOURA_EXPORT_FAILED',type(exc).__name__,flush=True)
+                return 'تعذر إنشاء ملفات الكشف الآن؛ لم يُرسل ملف.\n'+body
+    return body
 
 
 def tool_finance_overview(c, a):
     if _noura_active():
         if a.get('month'):
-            return tool_monthly_profit(c, a) + '\n\n' + tool_noura_all_balances(c, {})
-        return tool_noura_all_balances(c, a)
+            return tool_monthly_profit(c, a) + '\n\n' + tool_noura_all_balances(c, {'attachments':False})
+        return tool_noura_all_balances(c, {'attachments':False})
     from app import finance_desk
     return finance_desk.overview(_clean(a.get('month'), 7))
 
 
 def tool_receivables_aging(c, a):
     if _noura_active():
-        return 'أعمار الذمم غير مؤكدة دون تخصيص السدادات وتواريخ الاستحقاق.\n' + tool_noura_all_balances(c, a)
+        return 'أعمار الذمم غير مؤكدة دون تخصيص السدادات وتواريخ الاستحقاق.\n' + tool_noura_all_balances(c, {'attachments':False})
     from app import finance_desk
     return finance_desk.aging_text()
 
 
 def tool_finance_checks(c, a):
     if _noura_active():
-        return tool_noura_all_balances(c, a)
+        return tool_noura_all_balances(c, {'attachments':False})
     from app import finance_desk
     return finance_desk.checks()
 
@@ -2593,6 +2652,13 @@ def confirm_codes(text, messages):
     for path in paths:
         if path not in text:
             text += '\nتحميل الكشف PDF: ' + path
+    export_paths=list(dict.fromkeys(re.findall(r'/finance/noura/confirmed-exports/[a-f0-9]{32}\.(?:pdf|xlsx)',tool_text)))
+    for path in export_paths:
+        if not re.search(r'(?<!\S)'+re.escape(path)+r'(?=$|\s|[،.])',text):
+            text += '\n📎 تحميل '+('PDF' if path.endswith('.pdf') else 'Excel')+': '+path
+    for line in dict.fromkeys(re.findall(r'^واتساب (?:PDF|Excel):[^\n]+',tool_text,re.M)):
+        if line not in text:
+            text+='\n'+line
     codes = list(dict.fromkeys(CODE_RE.findall(tool_text)))
     missing = [code for code in codes if code not in text]
     if missing:
@@ -2615,6 +2681,19 @@ def office_partial_result(messages, reason):
 
 
 def run_agent(c, raw):
+    if NOURA_EXPORT_CACHE.get() is not None:
+        return _run_agent(c,raw)
+    token=NOURA_EXPORT_CACHE.set({})
+    try:
+        return _run_agent(c,raw)
+    finally:
+        NOURA_EXPORT_CACHE.reset(token)
+
+
+def _run_agent(c, raw):
+    # The dedicated office quick action is deterministic and does not need a model round trip.
+    if str(raw or '').strip()=='أرسلي كشف الأرصدة المعتمدة لجميع الشركات PDF وExcel في المحادثة وعلى واتساب الخاص' and _noura_active():
+        return tool_noura_confirmed_statement(c,{})
     if command_ai.LEGACY_MODEL_DISABLED.get():
         return None
     # Do not allow the team model to guess product conformity from static text.

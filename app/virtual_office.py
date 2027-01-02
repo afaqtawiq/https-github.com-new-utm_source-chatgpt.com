@@ -252,7 +252,8 @@ DEPARTMENTS = {
         'actions': (('🖥️ افتح فسح على جهاز آفاق طويق', 'افتح فسح على جهاز آفاق طويق، وأنا أدخل معلومات الدخول'),
                     ('📋 سجّل كشوفات سلة الرحائب من فسح', 'سجل حسابات سلة الرحائب من فسح'),
                     ('📤 أرسل كشف الياسمين للقروب', 'أرسل كشف الياسمين لهذا الشهر إلى قروب الياسمين'),
-                    ('📄 الكشوفات', 'ارسل الكشوفات لهذا الشهر'))},
+                    ('📄 الكشوفات', 'ارسل الكشوفات لهذا الشهر'),
+                    ('📎 كشف الأرصدة PDF وExcel', 'أرسلي كشف الأرصدة المعتمدة لجميع الشركات PDF وExcel في المحادثة وعلى واتساب الخاص'))},
     'sales': {
         'person': 'ريم', 'model': 'casual_female',
         'name': 'المبيعات والتسويق', 'manager': 'مدير المبيعات والتسويق', 'icon': '📈',
@@ -461,7 +462,7 @@ def scope(key):
         names.add('send_management_group')
         from app import noura_accounts as na
         if na.enabled():
-            names.update({'daily_profit', 'noura_import_statement', 'noura_all_balances'})
+            names.update({'daily_profit', 'noura_import_statement', 'noura_all_balances','noura_confirmed_statement'})
     # Shared, tightly limited archive deletion permission for every virtual employee.
     names.add('archive_delete')
     names &= {t['name'] for t in TOOLS}
@@ -497,7 +498,7 @@ def scope(key):
         system += ('\nتعليمات المالك الأحدث (17 ديسمبر 2026): الحسابات القديمة مؤرشفة وغير نشطة. '
                    'اعتمدي الكشوف الجديدة فقط بأداة noura_import_statement عند طلب اعتماد ملف سابق من اليوم أو بعده. '
                    'استخدمي daily_profit للربح اليومي وmonthly_profit للشهري وparty_statement للمطالبات الجديدة. '
-                   'عندما يطلب المالك كم لنا وكم علينا أو كل الشركات، استدعي noura_all_balances أولاً دون طلب اسم أو شهر. '
+                   'عندما يطلب المالك كم لنا وكم علينا أو كل الشركات، استدعي noura_all_balances أولاً دون طلب اسم أو شهر. قرار المالك الأحدث 2 يناير 2027: أي طلب كشف معتمد أو كشف حساب حالي لجهة أو لكل الشركات بصيغة ملف، شغلي noura_confirmed_statement (اسم الجهة من السياق أو بدون اسم للجميع). أنشئي PDF وExcel فعليين من دفتر الأرصدة المعتمدة، اعرضي رابطَي تحميل الملفين في المحادثة نفسها وأرسليهما فعلياً لواتساب المالك الخاص بالأداة، إلا إذا طلب عدم الإرسال. لا تكتفي برابط صفحة التفاصيل ولا تختلقي مساراً أو تقولين تم التسليم من مجرد قبول المزود. انقلي حالة واتساب لكل ملف كما رجعت من الأداة. '
                    'إذا ظهر رصيد في دفتر الأرصدة المعتمدة من صاحب الحساب، فهو مرجعها الأول حتى تاريخ الحركات المسجلة بعد الكشف؛ لا تجمعيه مع أي مصدر آخر. '
                    'اعرضي القيود الجديدة الرسمية كبند مراجعة مستقل والكشوف الجديدة كبند مستقل، ولا تجمعيهما أو تعتبري غياب البيانات صفرًا. '
                    'لا تعتمدي أرقام المحادثات السابقة أو أرصدة أو تقارير السجل الرسمي القديم في الحسابات الجديدة. '
@@ -1171,6 +1172,14 @@ def office(request: Request):
     return _page('المكتب الافتراضي', body)
 
 
+
+def _office_reply_html(value):
+    """Only the allowlisted authenticated generated-report links become buttons."""
+    escaped=html.escape(str(value or ''))
+    return re.sub(r'(?<!\S)(/finance/noura/confirmed-exports/[a-f0-9]{32}\.(?:pdf|xlsx)|/finance/noura/confirmed-balances\.(?:pdf|xlsx))(?=$|\s|[،.])',
+        lambda m:'<a class="btn" download href="'+m.group(1)+'">📎 تحميل '+('PDF' if m.group(1).endswith('.pdf') else 'Excel')+'</a>',escaped)
+
+
 @router.get('/office/{key}', response_class=HTMLResponse)
 def department_page(key: str, request: Request):
     session = _admin(request)
@@ -1188,9 +1197,9 @@ def department_page(key: str, request: Request):
         author = (session.get('name') or 'المدير') if key == 'agriculture' else m['author']
         msgs += (f'<div class="msg me"><span class="muted">{e(author)} · {e(m["channel"])} · '
                  f'{e(m["created_at"].astimezone(RIYADH).strftime("%d/%m %H:%M"))}</span>\n{e(m["command"])}</div>'
-                 f'<div class="msg him">{e(m["reply"])}</div>')
+                 f'<div class="msg him">{_office_reply_html(m["reply"])}</div>')
     kpis = ''.join(f'<div class="kpi"><span>{e(label)}</span><b>{"—" if v is None else e(str(v))}</b></div>' for label, v in snapshot(key))
-    active_links = ('<p><a href="/finance/noura/daily-profit">كشف الأرباح اليومي والأرشيف</a></p>' if active else '')
+    active_links = ('<p><a href="/finance/noura/daily-profit">كشف الأرباح اليومي والأرشيف</a> · <a href="/finance/noura/confirmed-balances.pdf" download>تحميل PDF المعتمد</a> · <a href="/finance/noura/confirmed-balances.xlsx" download>تحميل Excel المعتمد</a></p>' if active else '')
     if key == 'service':
         active_links += '<p><a class="btn" href="/office/service/requests">سجل طلبات التعديل — سكرتارية لمى</a></p>'
     if key == 'archive':

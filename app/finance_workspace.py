@@ -328,6 +328,8 @@ def noura_confirmed_balances(request: Request):
     esc=lambda v: html.escape(str(v), quote=True)
     options=lambda kind: ''.join(f'<option value="{p["id"]}">{esc(p["name"])}</option>' for p in parties if p['kind']==kind)
     accounts=esc(nc.text(nc.project(rows,na.today())))
+    downloads=('<p><a href="/finance/noura/confirmed-balances.pdf" download>تحميل كشف PDF</a> · '
+               '<a href="/finance/noura/confirmed-balances.xlsx" download>تحميل كشف Excel</a></p>' if session.get('role')=='admin' else '')
     history=''.join(f'<tr><td>{r["id"]}</td><td>{esc(r["owner_name"])} / {esc(r["party_name"])} · {esc("لنا" if r["side"]=="receivable" else "علينا")}</td><td>{esc(r["day"])}</td><td>{esc({"checkpoint":"رصيد معتمد","increase":"زيادة","decrease":"تخفيض"}[r["kind"]])}</td><td>{esc(nc.money(r["amount_minor"],r["currency"]))}</td><td>{esc(r["reference"])}</td><td>{esc(r["source_note"])}</td><td>{esc(r["actor"])} · {esc(r["created_at"])}</td></tr>' for r in reversed(rows))
     form=''
     if session['can_approve_finance']:
@@ -356,8 +358,53 @@ def noura_confirmed_balances(request: Request):
     td,th{{padding:9px;border-bottom:1px solid #d3e1e1;text-align:right}}table{{border-collapse:collapse;width:100%}}section{{overflow-x:auto}}</style>
     <a href="/finance/noura/balances">← كشف الذمم لجميع الشركات</a><h1>دفتر الأرصدة المعتمدة</h1>
     <p>سجل مستقل عن القيود الرسمية وعن حساب الأرباح. يعتمد صافي كشف موثق ثم الحركات التالية فقط. لا يرسل رسائل ولا ينفذ تحويلات.</p>
-    <pre>{accounts}</pre>{form}<section><h2>سجل المراجعة والحركات</h2><table><thead><tr><th>رقم</th><th>الجهة</th><th>التاريخ</th><th>النوع</th><th>المبلغ</th><th>المرجع</th><th>الدليل</th><th>المعتمد ووقت التسجيل</th></tr></thead><tbody>{history}</tbody></table></section></html>''',
+    {downloads}<pre>{accounts}</pre>{form}<section><h2>سجل المراجعة والحركات</h2><table><thead><tr><th>رقم</th><th>الجهة</th><th>التاريخ</th><th>النوع</th><th>المبلغ</th><th>المرجع</th><th>الدليل</th><th>المعتمد ووقت التسجيل</th></tr></thead><tbody>{history}</tbody></table></section></html>''',
     headers={'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow'})
+
+
+
+def _noura_export_auth(request):
+    from app import noura_accounts as na
+    session=auth(request)
+    if session.get('role')!='admin':
+        raise HTTPException(403,'تنزيل كشف نورة للمدير الموثق فقط')
+    if not na.enabled():
+        raise HTTPException(404,'حسابات نورة الجديدة غير مفعّلة')
+    return session
+
+
+def _noura_file(content,name,kind):
+    from app import noura_confirmed_export as ex
+    return Response(content,media_type=ex.MIMES[kind],
+        headers={'Content-Disposition':f'attachment; filename="{name}"','Cache-Control':'no-store, private',
+                 'X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow'})
+
+
+@router.get('/finance/noura/confirmed-balances.pdf')
+def noura_confirmed_pdf(request: Request, party: str=''):
+    from app import noura_confirmed_export as ex
+    _noura_export_auth(request)
+    data=invoke(ex.read,party)
+    return _noura_file(ex.pdf(data),ex.filename(data['as_of'],'pdf'),'pdf')
+
+
+@router.get('/finance/noura/confirmed-balances.xlsx')
+def noura_confirmed_xlsx(request: Request, party: str=''):
+    from app import noura_confirmed_export as ex
+    _noura_export_auth(request)
+    data=invoke(ex.read,party)
+    return _noura_file(ex.xlsx(data),ex.filename(data['as_of'],'xlsx'),'xlsx')
+
+
+@router.get('/finance/noura/confirmed-exports/{export_id}.{kind}')
+def noura_confirmed_snapshot(export_id: str,kind: str,request: Request):
+    from app import noura_confirmed_export as ex
+    _noura_export_auth(request)
+    item=ex.get(export_id,kind)
+    if not item:
+        raise HTTPException(404,'نسخة الكشف غير موجودة')
+    name,content=item
+    return _noura_file(content,name,kind)
 
 
 @router.post('/finance/noura/confirmed-balances')
