@@ -4,7 +4,7 @@ No imports, posting, FX conversion, allocation, or opening balance inference.
 """
 from decimal import Decimal
 from app import finance_core as core, finance_monthly_core as monthly
-from app import noura_accounts as na
+from app import noura_accounts as na, noura_confirmed as nc
 from app.storage import db
 
 LINK = '/finance/noura/balances'
@@ -99,7 +99,9 @@ def read():
             FROM finance_entries e WHERE e.document_id=ANY(%s::bigint[])
             AND e.created_at <= %s ORDER BY e.id""",
             ([d['id'] for d in docs], na.dt.datetime.now(na.RIYADH))).fetchall()
+        confirmed = nc.read_rows(c)
     data = project(docs, entries, as_of)
+    data['confirmed'] = nc.project(confirmed, as_of)
     data['statements'] = na.project(batches, na.START, as_of + na.dt.timedelta(days=1))
     data['as_of'] = as_of
     return data
@@ -112,6 +114,7 @@ def money(value, currency):
 def text(data, limit=None):
     lines = [f'نورة — كشف الذمم لجميع الشركات من {na.START} حتى {data["as_of"]}',
         'مصدران مستقلان، لا تُجمع أرقامهما (قد يمثلان نفس العملية).',
+        nc.text(data.get('confirmed', [])),
         '1. القيود الجديدة في السجل الرسمي (للمراجعة فقط؛ ليست رصيد الكشوف الجديدة):']
     for t in data['totals']:
         f = lambda key: money(t[key], t['currency'])

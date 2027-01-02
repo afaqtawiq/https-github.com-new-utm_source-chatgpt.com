@@ -311,10 +311,61 @@ def noura_all_balances(request: Request):
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <title>نورة — كشف الذمم الشامل</title>
         <body style="font:17px system-ui;max-width:1100px;margin:32px auto;padding:18px;color:#152d31;background:#f4f7f7">
-        <nav><a href="/finance/noura/daily-profit">كشف الأرباح</a> · <a href="/finance">السجل الرسمي المستقل</a></nav>
+        <nav><a href="/finance/noura/confirmed-balances">الأرصدة المعتمدة وإضافة حركة</a> · <a href="/finance/noura/daily-profit">كشف الأرباح</a> · <a href="/finance">السجل الرسمي المستقل</a></nav>
         <h1>كشف الذمم لجميع الشركات</h1>
         <pre style="background:white;padding:20px;border:1px solid #d7e1e1;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:2">{body}</pre>
         </body></html>''', headers={'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow'})
+
+
+@router.get('/finance/noura/confirmed-balances', response_class=HTMLResponse)
+def noura_confirmed_balances(request: Request):
+    import html
+    from app import noura_accounts as na, noura_confirmed as nc
+    session = auth(request)
+    if not na.enabled():
+        raise HTTPException(404, 'حسابات نورة الجديدة غير مفعلة')
+    parties, rows = nc.workspace()
+    esc=lambda v: html.escape(str(v), quote=True)
+    options=lambda kind: ''.join(f'<option value="{p["id"]}">{esc(p["name"])}</option>' for p in parties if p['kind']==kind)
+    accounts=esc(nc.text(nc.project(rows,na.today())))
+    history=''.join(f'<tr><td>{r["id"]}</td><td>{esc(r["owner_name"])} / {esc(r["party_name"])} · {esc("لنا" if r["side"]=="receivable" else "علينا")}</td><td>{esc(r["day"])}</td><td>{esc({"checkpoint":"رصيد معتمد","increase":"زيادة","decrease":"تخفيض"}[r["kind"]])}</td><td>{esc(nc.money(r["amount_minor"],r["currency"]))}</td><td>{esc(r["reference"])}</td><td>{esc(r["source_note"])}</td><td>{esc(r["actor"])} · {esc(r["created_at"])}</td></tr>' for r in reversed(rows))
+    form=''
+    if session['can_approve_finance']:
+        form=f'''<form method="post" action="/finance/noura/confirmed-balances">
+        <input type="hidden" name="csrf" value="{esc(session.get('csrf') or '')}">
+        <h2>تسجيل حركة معتمدة</h2>
+        <label>صاحب الحساب<select name="owner_id" required>{options('owner')}</select></label>
+        <label>الجهة المقابلة<select name="party_id" required>{options('counterparty')}</select></label>
+        <label>نوع الذمة<select name="side"><option value="receivable">لنا</option><option value="payable">علينا</option></select></label>
+        <label>نوع الحركة<select name="kind"><option value="checkpoint">رصيد صافي حتى تاريخ الكشف</option><option value="increase">مطالبة أو التزام جديد</option><option value="decrease">قبض أو سداد</option></select></label>
+        <label>تاريخ الحركة<input name="day" type="date" required min="{na.START}" max="{na.today()}"></label>
+        <label>العملة<select name="currency">{''.join(f'<option>{c}</option>' for c in core.CURRENCIES)}</select></label>
+        <label>المبلغ (بدقة العملة، بدون فواصل)<input name="amount" inputmode="decimal" required></label>
+        <label>مرجع الكشف أو المطالبة أو السداد<input name="reference" maxlength="160" required></label>
+        <label>رقم البيان (إن وجد)<input name="declaration" maxlength="80"></label>
+        <label>مرجع الدليل وملاحظات المطابقة<textarea name="source_note" maxlength="1000" required></textarea></label>
+        <label><input type="checkbox" name="confirmed" value="yes" required> أقر باعتماد صاحب الحساب والمطابقة وعدم إدراج الحركة مسبقاً ضمن الكشف.</label>
+        <button>حفظ الحركة في دفتر نورة المستقل</button></form>'''
+    return HTMLResponse(f'''<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>نورة — دفتر الأرصدة المعتمدة</title><style>
+    body{{font:16px system-ui;max-width:1100px;margin:24px auto;padding:16px;background:#f4f7f7;color:#152d31}}
+    form,pre,section{{background:white;padding:20px;border:1px solid #d3e1e1;border-radius:12px;margin:16px 0}}
+    pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}}
+    label{{display:block;margin:12px 0}}input:not([type=checkbox]),select,textarea{{display:block;width:min(100%,460px);box-sizing:border-box;padding:9px;font:inherit;border:1px solid #9ab1b7;border-radius:5px}}
+    button{{background:#006977;color:white;border:0;padding:12px;font:inherit;border-radius:7px}}
+    td,th{{padding:9px;border-bottom:1px solid #d3e1e1;text-align:right}}table{{border-collapse:collapse;width:100%}}section{{overflow-x:auto}}</style>
+    <a href="/finance/noura/balances">← كشف الذمم لجميع الشركات</a><h1>دفتر الأرصدة المعتمدة</h1>
+    <p>سجل مستقل عن القيود الرسمية وعن حساب الأرباح. يعتمد صافي كشف موثق ثم الحركات التالية فقط. لا يرسل رسائل ولا ينفذ تحويلات.</p>
+    <pre>{accounts}</pre>{form}<section><h2>سجل المراجعة والحركات</h2><table><thead><tr><th>رقم</th><th>الجهة</th><th>التاريخ</th><th>النوع</th><th>المبلغ</th><th>المرجع</th><th>الدليل</th><th>المعتمد ووقت التسجيل</th></tr></thead><tbody>{history}</tbody></table></section></html>''',
+    headers={'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow'})
+
+
+@router.post('/finance/noura/confirmed-balances')
+async def noura_confirmed_record(request: Request):
+    from app import noura_confirmed as nc
+    session, form = await mutation(request,'approve_finance')
+    invoke(nc.insert,form,session['user_id'])
+    return RedirectResponse(nc.LINK,303)
 
 
 @router.get('/finance/noura/daily-profit', response_class=HTMLResponse)
