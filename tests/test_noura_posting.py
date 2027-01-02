@@ -70,8 +70,7 @@ class PostingTest(unittest.TestCase):
                     self.assertEqual(c.execute('SELECT count(*) n FROM finance_entries').fetchone()['n'],0)
                     self.assertEqual(len(nc.read_rows(c)),1)
                 # Confirmation fails if evidence changes after preview.
-                with database() as c:
-                    c.execute("UPDATE finance_documents SET notes='changed after preview' WHERE id=%s",(payment,))
+                ledger.review_document(payment,7,{'confirmation':'1','reason':'reviewed after preview'})
                 with self.assertRaises(ValueError):
                     np.execute(plan,7)
                 plan,preview=np.preview([payment],'existing_balance',True,7)
