@@ -504,19 +504,42 @@ class DeferredFileTest(unittest.TestCase):
 def test_reanchor_moves_proof_only_from_the_current_one_and_normalized_text_matches():
     """Owner 25 Dec 2026: the proof drifted out of reach and every secretary post failed for two days."""
     import hashlib
+    import os
+    import uuid
+    from contextlib import contextmanager
+    import pytest
+    url = os.getenv('SECRETARY_GROUP_TEST_URL')
+    if not url:
+        pytest.skip('isolated secretary PostgreSQL not available')
+    import psycopg
+    from psycopg import sql
+    from psycopg.rows import dict_row
+    schema = 'secretary_test_' + uuid.uuid4().hex
+    @contextmanager
+    def isolated_db():
+        with psycopg.connect(url, row_factory=dict_row) as conn:
+            conn.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))
+            yield conn
     from app import secretary_group as sg
     h = lambda v: hashlib.sha256(v.encode()).hexdigest()
     msgs = [{'id': 'ID-NEW', 'text': 'إشعار المكتب\nسطر  ثاني'}]
     new = 'anchor:' + h('ID-NEW') + ':' + h('إشعار المكتب سطر ثاني')
     assert sg.anchor_position(new, msgs) == 0
     old = 'anchor:' + h('ID-OLD') + ':' + h('phrase')
-    with sg.db() as c:
-        sg.init(c)
-        c.execute('DELETE FROM secretary_group_identity')
-        c.execute("INSERT INTO secretary_group_identity(singleton,jid,verified_at,display_title) VALUES(1,%s,NOW(),'x')", (old,))
-    assert sg.reanchor('anchor:' + 'a' * 64 + ':' + 'b' * 64, new) is False
-    assert sg.reanchor(old, 'not-an-anchor') is False
-    assert sg.reanchor(old, new) is True
-    with sg.db() as c:
-        assert c.execute('SELECT jid FROM secretary_group_identity').fetchone()['jid'] == new
-        c.execute('DELETE FROM secretary_group_identity')
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(sql.SQL('CREATE SCHEMA {}').format(sql.Identifier(schema)))
+    try:
+        with patch.object(sg, 'db', isolated_db):
+            with sg.db() as c:
+                sg.init(c)
+                c.execute('DELETE FROM secretary_group_identity')
+                c.execute("INSERT INTO secretary_group_identity(singleton,jid,verified_at,display_title) VALUES(1,%s,NOW(),'x')", (old,))
+            assert sg.reanchor('anchor:' + 'a' * 64 + ':' + 'b' * 64, new) is False
+            assert sg.reanchor(old, 'not-an-anchor') is False
+            assert sg.reanchor(old, new) is True
+            with sg.db() as c:
+                assert c.execute('SELECT jid FROM secretary_group_identity').fetchone()['jid'] == new
+                c.execute('DELETE FROM secretary_group_identity')
+    finally:
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(schema)))
