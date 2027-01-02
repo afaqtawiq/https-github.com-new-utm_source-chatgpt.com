@@ -2474,12 +2474,19 @@ def _execute_action(c, action, member):
         if not actor or actor != action.get('actor') or action.get('dept') != 'finance':
             return 'لم يُرحّل شيء؛ التأكيد لنفس المدير في محادثة نورة الخاصة فقط.'
         try:
-            return noura_posting.execute(action['plan'], actor)
+            posted=noura_posting.execute(action['plan'], actor)
         except (ValueError, HTTPException) as exc:
             return 'أوقف الترحيل؛ لم يُعتمد أي تغيير: ' + str(getattr(exc, 'detail', None) or exc)[:400]
         except Exception as exc:
             print('NOURA_POST_FAILED', type(exc).__name__, flush=True)
             return 'أوقف الترحيل؛ تعذر تنفيذ العملية. راجعي الرصيد وحالة القيد قبل إعادة المحاولة.'
+        # The accounting transaction is committed. Report creation / WhatsApp
+        # failures must not be reported as failed posting or retry it.
+        try:
+            return posted+'\n\n'+tool_noura_confirmed_statement(c,{})
+        except Exception as exc:
+            print('NOURA_POST_REPORT_FAILED',type(exc).__name__,flush=True)
+            return posted+'\nتم الترحيل؛ تعذر إعداد ملفات الكشف الآن. اطلب الكشف فقط دون إعادة الترحيل.'
     if action.get('tool') == 'finance_post':
         from app import noura_accounts as na
         if na.enabled():
