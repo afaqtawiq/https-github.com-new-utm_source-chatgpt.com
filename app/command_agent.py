@@ -310,6 +310,8 @@ TOOLS = [
          'required': ['action']}},
     {'name': 'billing_contract', 'description': 'Put specific declarations on the NEW عمران contract, or on Abid Fast Cargo (contract = abid) when the manager says a سلة الرحائب declaration is for Abid (registry 500 + VAT 15% from عمران; Afaq pays سلة الرحائب the full registry 600 + half the VAT) or back to the standard rule. Only for the declarations the manager names — not all عمران shipments. Already-recorded drafts are re-drafted; posted ones need a reversal. contract = omran_500 | abid | standard. e.g. «البيان 462130 على عقد عمران الجديد».',
      'input_schema': {'type': 'object', 'properties': {'numbers': {'type': 'array', 'items': {'type': 'string'}}, 'contract': {'type': 'string', 'enum': ['omran_500', 'abid', 'standard']}}, 'required': ['numbers', 'contract']}},
+    {'name': 'noura_all_balances', 'description': 'Read-only all-company receivables AND payables for Noura since the new-account cutoff through today, including separate posted new journal movements, unposted draft IDs, separate new statement-file claims/receipts/payables, and missing-data notices. Use FIRST for «كم لنا وكم علينا»، «كم نطلب الشركات»، «الديون علينا»، «كل الشركات»، «كشف شامل». No company name required, no month restriction, no fake zero, no mixing legacy accounts or duplicate sources. Manager only. Full authenticated page linked in result.',
+     'input_schema': {'type': 'object', 'properties': {}}},
     {'name': 'finance_overview', 'description': 'Finance management summary for a month (default this month): billed (posted claims), collected (posted receipts), expenses, collection rate, receivables now and over 90 days, drafts waiting for the owner to post, unbilled FASAH declarations. Use for «ملخص المالية» «وضع الحسابات» «تقرير الشهر المالي». month = YYYY-MM.',
      'input_schema': {'type': 'object', 'properties': {'month': {'type': 'string'}}}},
     {'name': 'receivables_aging', 'description': 'Receivables aging per customer (posted only; payments settle the oldest claims first): total, 0–30 / 31–60 / 61–90 / over 90 days, oldest open claim, advances. Use for «أعمار الذمم» «مين متأخر في السداد» «الديون القديمة».',
@@ -1301,23 +1303,35 @@ def tool_billing_contract(c, a):
     return billing_rules.set_contract(a.get('numbers') or [], a.get('contract') or '', m.get('name') or 'المدير', system_user())
 
 
+def tool_noura_all_balances(c, a):
+    if not _noura_active() or not _noura_private():
+        return 'كشف الذمم الجديدة الشامل للمدير الموثق من المالية فقط.'
+    from app import noura_balances as nb
+    try:
+        return nb.text(nb.read(), limit=30)
+    except Exception:
+        return 'تعذر قراءة كشف الذمم من قاعدة البيانات؛ الرصيد غير معلوم. راجع ' + nb.LINK
+
+
 def tool_finance_overview(c, a):
     if _noura_active():
-        return tool_monthly_profit(c, a)
+        if a.get('month'):
+            return tool_monthly_profit(c, a) + '\n\n' + tool_noura_all_balances(c, {})
+        return tool_noura_all_balances(c, a)
     from app import finance_desk
     return finance_desk.overview(_clean(a.get('month'), 7))
 
 
 def tool_receivables_aging(c, a):
     if _noura_active():
-        return 'أعمار الذمم الرسمية منفصلة في /finance؛ لا يمكن حساب أرصدة جديدة مؤكدة دون تخصيص السدادات. ' + _noura_statement()
+        return 'أعمار الذمم غير مؤكدة دون تخصيص السدادات وتواريخ الاستحقاق.\n' + tool_noura_all_balances(c, a)
     from app import finance_desk
     return finance_desk.aging_text()
 
 
 def tool_finance_checks(c, a):
     if _noura_active():
-        return tool_monthly_profit(c, a)
+        return tool_noura_all_balances(c, a)
     from app import finance_desk
     return finance_desk.checks()
 
