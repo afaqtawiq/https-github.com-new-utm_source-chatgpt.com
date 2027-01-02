@@ -14,8 +14,10 @@ class PostingTest(unittest.TestCase):
         from psycopg import sql
         from psycopg.rows import dict_row
         from contextlib import contextmanager, ExitStack
-        from app import finance_schema as schema, finance_service as ledger
-        from app import noura_confirmed as nc, noura_posting as np
+        # Import production storage against the isolated CI connection only.
+        with patch.dict(os.environ,{'DATABASE_URL':os.environ['NOURA_TEST_DATABASE_URL']}):
+            from app import finance_schema as schema, finance_service as ledger
+            from app import noura_confirmed as nc, noura_posting as np
 
         namespace='noura_posting_'+uuid.uuid4().hex
         url=os.environ['NOURA_TEST_DATABASE_URL']
